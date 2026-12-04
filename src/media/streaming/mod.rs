@@ -555,7 +555,7 @@ impl TranscodeSession {
         }
     }
 
-    /// Spawn ffmpeg to write an fMP4 HLS playlist into the work dir.
+    /// Spawn ffmpeg to write an HLS playlist into the work dir.
     pub fn start_hls(&mut self, input: &str) -> Result<(), Error> {
         self.start_hls_with_options(input, Quality::Auto, Speed::Balanced)
     }
@@ -597,14 +597,13 @@ impl TranscodeSession {
                 // the playlist as segments appear and still ends it with
                 // #EXT-X-ENDLIST when ffmpeg finishes.
                 "event",
-                "-hls_segment_type",
-                "fmp4",
                 "-hls_flags",
                 // Segments are renamed into place only when complete, so a client never
-                // downloads a partially written .m4s file.
+                // downloads a partially written .ts file. MPEG-TS is the HLS container
+                // every browser demuxer understands; fMP4 HLS is not portable.
                 "independent_segments+temp_file",
                 "-hls_segment_filename",
-                "seg_%05d.m4s",
+                "seg_%05d.ts",
                 "master.m3u8",
             ])
             .stdin(Stdio::null())
@@ -856,11 +855,9 @@ impl PlaybackService {
         let Ok(playlist) = std::fs::read_to_string(path) else {
             return false;
         };
-        let Some(segment) = playlist
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.starts_with('#') && line.ends_with(".m4s"))
-        else {
+        let Some(segment) = playlist.lines().map(str::trim).find(|line| {
+            !line.starts_with('#') && (line.ends_with(".ts") || line.ends_with(".m4s"))
+        }) else {
             return false;
         };
         path.parent().is_some_and(|dir| dir.join(segment).is_file())
