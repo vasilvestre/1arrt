@@ -84,6 +84,14 @@ fn build_player(state: &mut State) {
         state.playback.error = Some("no stream URL returned".to_string());
         return;
     };
+    // A new session reuses the same quality URL. A nonce keeps Chrome's media cache from
+    // replaying a playlist whose segments belonged to the previous transcode.
+    let nonce = state.client.next_seq();
+    let url = if url.contains('?') {
+        format!("{url}&_={nonce}")
+    } else {
+        format!("{url}?_={nonce}")
+    };
     let previous = state.playback.player.take();
     let volume = previous.as_ref().map(Player::volume).unwrap_or(0.8);
     let muted = previous.as_ref().map(Player::muted).unwrap_or(true);

@@ -600,7 +600,9 @@ impl TranscodeSession {
                 "-hls_segment_type",
                 "fmp4",
                 "-hls_flags",
-                "independent_segments",
+                // Segments are renamed into place only when complete, so a client never
+                // downloads a partially written .m4s file.
+                "independent_segments+temp_file",
                 "-hls_segment_filename",
                 "seg_%05d.m4s",
                 "master.m3u8",
@@ -848,6 +850,22 @@ impl PlaybackService {
         PlaybackPlan { mode, ..plan }
     }
 
+    /// A playlist is ready to serve once its first media segment is complete. ffmpeg adds the
+    /// segment entry before it finishes writing the file; `temp_file` renames the file into place.
+    fn playlist_ready(path: &std::path::Path) -> bool {
+        let Ok(playlist) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        let Some(segment) = playlist
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.starts_with('#') && line.ends_with(".m4s"))
+        else {
+            return false;
+        };
+        path.parent().is_some_and(|dir| dir.join(segment).is_file())
+    }
+
     /// Start or reuse the HLS session for `id`, then wait for ffmpeg to write
     /// the playlist. Returns the playlist path.
     pub async fn hls_playlist(
@@ -860,7 +878,7 @@ impl PlaybackService {
         self.ensure_hls(id, input, quality, speed)?;
         for attempt in 0..100 {
             if let Some(path) = self.playlist_path(id)
-                && path.exists()
+                && Self::playlist_ready(&path)
             {
                 return Ok(path);
             }
