@@ -8,6 +8,10 @@ pub(crate) struct PlaybackOptions {
     mode: Option<String>,
     quality: Option<String>,
     speed: Option<String>,
+    /// Per-player cache buster. It also tags every segment URL so a new transcode session
+    /// cannot reuse byte ranges cached for the previous one.
+    #[serde(rename = "_")]
+    nonce: Option<String>,
 }
 
 impl PlaybackOptions {
@@ -90,6 +94,7 @@ pub(crate) async fn playback_info(
         "width": plan.summary.width,
         "height": plan.summary.height,
         "duration_seconds": plan.summary.duration_seconds,
+        "encoded_seconds": s.playback.encoded_seconds(&id),
         "resume_seconds": resume_seconds,
         "watched": watched,
         "stream_url": format!("/api/v1/items/{id}/stream"),
@@ -117,6 +122,13 @@ pub(crate) async fn playback_stream(
     Ok(crate::media::streaming::serve_file(std::path::Path::new(&path), range.as_deref()).await)
 }
 
+pub(crate) async fn playback_status(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    Json(json!({"encoded_seconds": s.playback.encoded_seconds(&id)}))
+}
+
 pub(crate) async fn playback_master(
     State(s): State<AppState>,
     Path(id): Path<String>,
@@ -129,17 +141,19 @@ pub(crate) async fn playback_master(
             "media file is missing: {path}"
         )));
     }
-    let playlist = s
-        .playback
+    s.playback
         .hls_playlist(&id, &path, options.quality(), options.speed())
         .await
         .map_err(|e| {
             tracing::warn!(item = %id, error = %e, "HLS playlist failed");
             ApiError::service_unavailable(e.to_string())
         })?;
-    let body = tokio::fs::read_to_string(&playlist)
-        .await
-        .map_err(|e| ApiError::from(Error::Other(e.to_string())))?;
+    let body = s
+        .playback
+        .ready_playlist(&id, options.nonce.as_deref())
+        .ok_or_else(|| {
+            ApiError::service_unavailable(format!("transcode for '{id}' has no complete segment"))
+        })?;
     Ok((
         [
             (
