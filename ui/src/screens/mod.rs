@@ -1,0 +1,13 @@
+pub mod calendar;
+pub mod detail;
+pub mod discover;
+pub mod downloads;
+pub mod home;
+pub mod library;
+pub mod login;
+pub mod player;
+pub mod requests;
+pub mod search;
+pub mod seasons;
+pub mod settings;
+pub mod tasks;

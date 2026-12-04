@@ -1,0 +1,26 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "onerarrt API",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/healthz": { "get": { "summary": "Health check", "responses": { "200": { "description": "OK" } } } },
+    "/readyz": { "get": { "summary": "Readiness check", "responses": { "200": { "description": "OK" }, "503": { "description": "Unavailable" } } } },
+    "/metrics": { "get": { "summary": "Prometheus metrics", "responses": { "200": { "description": "Metrics text" } } } },
+    "/api/v1/version": { "get": { "summary": "Version", "responses": { "200": { "description": "Version JSON" } } } },
+    "/api/v1/capabilities": { "get": { "summary": "Capabilities", "responses": { "200": { "description": "Capabilities JSON" } } } },
+    "/api/v1/debug/config": { "get": { "summary": "Debug config", "responses": { "200": { "description": "Redacted config" } } } },
+    "/api/v1/debug/routes": { "get": { "summary": "Route list", "responses": { "200": { "description": "Routes" } } } },
+    "/api/v1/debug/schema": { "get": { "summary": "Database schema", "responses": { "200": { "description": "Schema" } } } },
+    "/api/v1/debug/health": { "get": { "summary": "Component health", "responses": { "200": { "description": "Health" } } } },
+    "/api/v1/audit": { "get": { "summary": "Audit log", "responses": { "200": { "description": "Audit entries" } } } },
+    "/api/v1/indexers": {
+      "get": { "summary": "List indexers", "responses": { "200": { "description": "Indexers" } } },
+      "post": { "summary": "Add indexer", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/search": { "get": { "summary": "Search releases", "responses": { "200": { "description": "Results" } } } },
+    "/api/v1/items": { "get": { "summary": "List items", "responses": { "200": { "description": "Items" } } } },
+    "/api/v1/stats": { "get": { "summary": "Stats", "responses": { "200": { "description": "Stats" } } } }
+  }
+}

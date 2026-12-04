@@ -1,0 +1,100 @@
+name = "HD 1080p"
+cutoff = "1080p"
+upgrade_allowed = true
+allowed = ["480p", "576p", "720p", "1080p"]
+languages = ["en", "multi"]
+language_strict = false
+
+[sizes.480p]
+min = "200MB"
+max = "4GB"
+
+[sizes.576p]
+min = "300MB"
+max = "6GB"
+
+[sizes.720p]
+min = "700MB"
+max = "10GB"
+
+[sizes.1080p]
+min = "1GB"
+max = "20GB"
+
+[[custom_formats]]
+name = "x265"
+score = 15
+video_codec = "x265"
+
+[[custom_formats]]
+name = "x264"
+score = 5
+video_codec = "x264"
+
+[[custom_formats]]
+name = "hdr10"
+score = 8
+hdr = "hdr10"
+
+[[custom_formats]]
+name = "dolby-vision"
+score = 12
+hdr = "dv"
+
+[[custom_formats]]
+name = "bluray"
+score = 10
+source = "bluray"
+
+[[custom_formats]]
+name = "web-dl"
+score = 6
+source = "web-dl"
+
+[[custom_formats]]
+name = "remux"
+score = 20
+source = "remux"
+
+[[custom_formats]]
+name = "proper"
+score = 5
+regex = "(?i)\\bproper\\b"
+
+[[custom_formats]]
+name = "group-ntb"
+score = 7
+release_group = "ntb"
+
+[[custom_formats]]
+name = "extended"
+score = 4
+edition = "extended"
+
+[[custom_formats]]
+name = "english"
+score = 3
+language = "en"
+
+[[custom_formats]]
+name = "multi"
+score = 2
+language = "multi"
+
+[[custom_formats]]
+name = "cam"
+score = 0
+forbidden = true
+source = "cam"
+
+[[custom_formats]]
+name = "telesync"
+score = 0
+forbidden = true
+source = "ts"
+
+[[custom_formats]]
+name = "screener"
+score = 0
+forbidden = true
+source = "screener"

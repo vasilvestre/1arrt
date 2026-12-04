@@ -1,0 +1,618 @@
+use std::sync::Mutex;
+
+use crate::domain::Error;
+use reqwest::header::{COOKIE, SET_COOKIE};
+use serde::Deserialize;
+
+/// A qBittorrent Web API capability that may be gated behind a minimum
+/// Web API version, mirroring the version checks used by qui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Capability {
+    SetTags,
+    SetComment,
+    TorrentCreation,
+    TorrentExport,
+    TrackerEditing,
+    TrackerHealth,
+    AnnounceFlags,
+    FilePriority,
+    RenameTorrent,
+    RenameFile,
+    RenameFolder,
+    Subcategories,
+    SubcategoriesAlwaysEnabled,
+    CategorySavePathNesting,
+    CategoryFileNames,
+    TorrentTmpPath,
+    PathAutocomplete,
+    TestEmail,
+    SetRssFeedUrl,
+    ShareLimitsAction,
+    ShareLimitsMode,
+    LiveReannounce,
+    ListFieldsV5,
+    ListCreatedBy,
+    PartialCategoryEdit,
+    ProcessInfo,
+    FreeSpaceAtPath,
+    ExportOmitsTrackers,
+    TransferAndShare,
+    RemoveCategoryToParent,
+}
+
+/// Alias types so callers can use whichever name they prefer.
+pub type QbitCapability = Capability;
+pub type QbittorrentCapability = Capability;
+pub type QBitCapability = Capability;
+
+/// Compare two dotted version strings (major.minor.patch). Missing parts
+/// default to zero.
+fn parse_version_tuple(version: &str) -> (u64, u64, u64) {
+    let mut parts = version.trim().split('.');
+    let major = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    parse_version_tuple(a).cmp(&parse_version_tuple(b))
+}
+
+/// Return true when `version` satisfies the range for `capability`.
+pub fn version_supports(version: &str, capability: Capability) -> bool {
+    // (lowest, highest) inclusive bounds, mirroring qui's capabilityVersions.
+    let (lowest, highest): (&str, Option<&str>) = match capability {
+        Capability::SetTags => ("2.11.4", None),
+        Capability::SetComment => ("2.12.1", None),
+        Capability::TorrentCreation => ("2.11.2", None),
+        Capability::TorrentExport => ("2.8.11", None),
+        Capability::TrackerEditing => ("2.2.0", None),
+        Capability::TrackerHealth => ("2.11.4", None),
+        Capability::AnnounceFlags => ("2.11.7", None),
+        Capability::FilePriority => ("2.2.0", None),
+        Capability::RenameTorrent => ("2.0.0", None),
+        Capability::RenameFile => ("2.4.0", None),
+        Capability::RenameFolder => ("2.7.0", None),
+        Capability::Subcategories => ("2.9.0", None),
+        Capability::SubcategoriesAlwaysEnabled => ("2.15.0", None),
+        Capability::CategorySavePathNesting => ("2.10.0", None),
+        Capability::CategoryFileNames => ("2.15.4", None),
+        Capability::TorrentTmpPath => ("2.8.4", None),
+        Capability::PathAutocomplete => ("2.11.2", None),
+        Capability::TestEmail => ("2.11.2", None),
+        Capability::SetRssFeedUrl => ("2.9.1", None),
+        Capability::ShareLimitsAction => ("2.15.1", None),
+        Capability::ShareLimitsMode => ("2.16.0", None),
+        Capability::LiveReannounce => ("2.10.0", None),
+        Capability::ListFieldsV5 => ("2.11.2", None),
+        Capability::ListCreatedBy => ("2.15.1", None),
+        Capability::PartialCategoryEdit => ("2.16.1", None),
+        Capability::RemoveCategoryToParent => ("2.15.0", None),
+        Capability::ProcessInfo => ("2.15.1", None),
+        Capability::FreeSpaceAtPath => ("2.15.2", None),
+        Capability::TransferAndShare => ("2.11.3", None),
+        Capability::ExportOmitsTrackers => ("2.9.1", Some("2.9.3")),
+    };
+    if cmp_versions(version, lowest) == std::cmp::Ordering::Less {
+        return false;
+    }
+    if let Some(h) = highest
+        && cmp_versions(version, h) == std::cmp::Ordering::Greater
+    {
+        return false;
+    }
+    true
+}
+
+/// Convenience: true when `version` >= `required`.
+pub fn version_at_least(version: &str, required: &str) -> bool {
+    cmp_versions(version, required) != std::cmp::Ordering::Less
+}
+
+/// A value that can be checked against the cached qBittorrent version.
+#[derive(Debug, Clone)]
+pub enum VersionRequirement {
+    Capability(Capability),
+    Version(String),
+}
+
+impl From<Capability> for VersionRequirement {
+    fn from(c: Capability) -> Self {
+        Self::Capability(c)
+    }
+}
+
+impl From<&str> for VersionRequirement {
+    fn from(s: &str) -> Self {
+        Self::Version(s.to_string())
+    }
+}
+
+impl From<String> for VersionRequirement {
+    fn from(s: String) -> Self {
+        Self::Version(s)
+    }
+}
+
+/// State of a torrent as reported by qBittorrent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueState {
+    Downloading,
+    Seeding,
+    Paused,
+    Error,
+    Unknown,
+}
+
+impl QueueState {
+    /// Map a raw qBittorrent state string to a queue state.
+    pub fn from_qbit_state(state: &str) -> Self {
+        match state.to_ascii_lowercase().as_str() {
+            "downloading" | "stalleddl" | "metadl" | "forceddl" | "allocating" | "queueddl"
+            | "checkingdl" | "checkingresumedata" | "moving" => Self::Downloading,
+            "uploading" | "stalledup" | "forcedup" | "queuedup" | "checkingup" => Self::Seeding,
+            "pauseddl" | "pausedup" | "stoppeddl" | "stoppedup" => Self::Paused,
+            "error" | "missingfiles" => Self::Error,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Torrent {
+    pub hash: String,
+    pub name: String,
+    pub progress: f64,
+    pub state: QueueState,
+    pub eta: i64,
+    pub size: u64,
+}
+
+#[async_trait::async_trait]
+pub trait DownloadClient: Send + Sync {
+    async fn add(&self, url: &str) -> Result<String, Error>;
+    async fn list(&self) -> Result<Vec<Torrent>, Error>;
+    async fn remove(&self, hash: &str, delete_files: bool) -> Result<(), Error>;
+
+    async fn webapi_version(&self) -> Result<String, Error> {
+        Err(Error::Other(
+            "qBittorrent Web API version not available".to_string(),
+        ))
+    }
+
+    async fn app_version(&self) -> Result<String, Error> {
+        Err(Error::Other(
+            "qBittorrent version not available".to_string(),
+        ))
+    }
+
+    fn supports_version(&self, _required: &str) -> bool {
+        false
+    }
+
+    fn version_known(&self) -> bool {
+        false
+    }
+}
+
+/// qBittorrent Web API v2 client.
+///
+/// The session cookie is stored after `login` and sent on every request.
+/// `add`, `list` and `remove` log in lazily when no session exists.
+pub struct QBittorrentClient {
+    pub base_url: String,
+    pub username: String,
+    pub password: String,
+    pub save_path: Option<String>,
+    pub category: Option<String>,
+    pub client: reqwest::Client,
+    session_cookie: Mutex<Option<String>>,
+    webapi_version: Mutex<Option<String>>,
+}
+
+impl QBittorrentClient {
+    pub fn new(
+        base_url: impl Into<String>,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            username: username.into(),
+            password: password.into(),
+            save_path: None,
+            category: None,
+            client: reqwest::Client::new(),
+            session_cookie: Mutex::new(None),
+            webapi_version: Mutex::new(None),
+        }
+    }
+
+    fn endpoint(&self, path: &str) -> String {
+        format!("{}/{}", self.base_url.trim_end_matches('/'), path)
+    }
+
+    fn session_cookie(&self) -> Option<String> {
+        self.session_cookie
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set_session_cookie(&self, cookie: Option<String>) {
+        *self
+            .session_cookie
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = cookie;
+    }
+
+    /// Log in and store the SID cookie for later requests.
+    pub async fn login(&self) -> Result<(), Error> {
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/auth/login"))
+            .form(&[
+                ("username", self.username.as_str()),
+                ("password", self.password.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent login request failed: {e}")))?;
+
+        let status = resp.status();
+        let session_cookie = resp
+            .headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find_map(session_cookie_from_set_cookie);
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent login response failed: {e}")))?;
+
+        if !status.is_success() || body.trim().eq_ignore_ascii_case("fails.") {
+            return Err(Error::Other(format!(
+                "qBittorrent login failed: {status} {}",
+                body.trim()
+            )));
+        }
+
+        let session_cookie = session_cookie.ok_or_else(|| {
+            Error::Other("qBittorrent login returned no session cookie".to_string())
+        })?;
+        self.set_session_cookie(Some(session_cookie));
+        Ok(())
+    }
+
+    async fn ensure_session(&self) -> Result<String, Error> {
+        if let Some(cookie) = self.session_cookie() {
+            return Ok(cookie);
+        }
+        self.login().await?;
+        self.session_cookie()
+            .ok_or_else(|| Error::Other("qBittorrent session missing after login".to_string()))
+    }
+
+    fn unauthorized(&self, action: &str, status: reqwest::StatusCode) -> Error {
+        self.set_session_cookie(None);
+        Error::Other(format!("qBittorrent {action} failed: {status}"))
+    }
+
+    fn cached_webapi_version(&self) -> Option<String> {
+        self.webapi_version
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set_webapi_version(&self, version: Option<String>) {
+        *self
+            .webapi_version
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = version;
+    }
+
+    /// Fetch (and cache) the qBittorrent Web API version.
+    pub async fn fetch_webapi_version(&self) -> Result<String, Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .get(self.endpoint("api/v2/app/webapiVersion"))
+            .header(COOKIE, cookie.clone())
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent webapiVersion request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("webapiVersion", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!(
+                "qBittorrent webapiVersion failed: {status}"
+            )));
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent webapiVersion response failed: {e}")))?;
+        let version = body.trim().to_string();
+        if version.is_empty() {
+            return Err(Error::Other(
+                "qBittorrent returned empty Web API version".to_string(),
+            ));
+        }
+        self.set_webapi_version(Some(version.clone()));
+        Ok(version)
+    }
+
+    /// Fetch (and cache) the qBittorrent application version.
+    pub async fn fetch_app_version(&self) -> Result<String, Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .get(self.endpoint("api/v2/app/version"))
+            .header(COOKIE, cookie.clone())
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent version request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("version", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!(
+                "qBittorrent version failed: {status}"
+            )));
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent version response failed: {e}")))?;
+        let version = body.trim().to_string();
+        Ok(version)
+    }
+
+    /// Refresh cached capabilities by fetching the Web API version.
+    pub async fn refresh_capabilities(&self) -> Result<(), Error> {
+        self.fetch_webapi_version().await.map(|_| ())
+    }
+
+    /// Ensure capabilities are known, fetching if needed.
+    pub async fn ensure_capabilities(&self) -> Result<(), Error> {
+        if self.cached_webapi_version().is_some() {
+            return Ok(());
+        }
+        self.refresh_capabilities().await
+    }
+
+    /// True when a cached Web API version is available.
+    pub fn version_known(&self) -> bool {
+        self.cached_webapi_version().is_some()
+    }
+
+    pub fn webapi_version_cached(&self) -> Option<String> {
+        self.cached_webapi_version()
+    }
+
+    pub fn cached_webapi_version_string(&self) -> Option<String> {
+        self.cached_webapi_version()
+    }
+
+    /// Check a capability/version requirement against the cached version.
+    pub fn supports(&self, req: impl Into<VersionRequirement>) -> bool {
+        let Some(version) = self.cached_webapi_version() else {
+            return false;
+        };
+        match req.into() {
+            VersionRequirement::Capability(c) => version_supports(&version, c),
+            VersionRequirement::Version(required) => version_at_least(&version, &required),
+        }
+    }
+
+    pub fn supports_capability(&self, capability: Capability) -> bool {
+        self.supports(capability)
+    }
+
+    pub fn supports_version(&self, required: &str) -> bool {
+        self.supports(required)
+    }
+
+    pub fn version_at_least(&self, required: &str) -> bool {
+        self.supports(required)
+    }
+
+    pub fn is_version_at_least(&self, required: &str) -> bool {
+        self.supports(required)
+    }
+
+    // Async aliases that fetch first.
+    pub async fn webapi_version(&self) -> Result<String, Error> {
+        if let Some(v) = self.cached_webapi_version() {
+            return Ok(v);
+        }
+        self.fetch_webapi_version().await
+    }
+
+    pub async fn get_webapi_version(&self) -> Result<String, Error> {
+        self.webapi_version().await
+    }
+
+    pub async fn get_cached_webapi_version(&self) -> Option<String> {
+        self.cached_webapi_version()
+    }
+
+    pub async fn current_webapi_version(&self) -> Option<String> {
+        self.cached_webapi_version()
+    }
+
+    pub async fn app_version(&self) -> Result<String, Error> {
+        self.fetch_app_version().await
+    }
+
+    pub async fn get_app_version(&self) -> Result<String, Error> {
+        self.app_version().await
+    }
+
+    pub async fn version(&self) -> Result<String, Error> {
+        self.app_version().await
+    }
+}
+
+#[async_trait::async_trait]
+impl DownloadClient for QBittorrentClient {
+    async fn add(&self, url: &str) -> Result<String, Error> {
+        let cookie = self.ensure_session().await?;
+        let mut form: Vec<(String, String)> = vec![("urls".to_string(), url.to_string())];
+        if let Some(p) = &self.save_path {
+            form.push(("savepath".to_string(), p.clone()));
+        }
+        if let Some(c) = &self.category {
+            form.push(("category".to_string(), c.clone()));
+        }
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/torrents/add"))
+            .header(COOKIE, cookie.clone())
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent add request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("add", status));
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent add response failed: {e}")))?;
+        if !status.is_success() || body.trim().eq_ignore_ascii_case("fails.") {
+            return Err(Error::Other(format!(
+                "qBittorrent add failed: {status} {}",
+                body.trim()
+            )));
+        }
+
+        // qBittorrent normally answers "Ok." with no hash. Some proxies and
+        // newer versions return the hash, so use it when present.
+        Ok(parse_torrent_hash(&body).unwrap_or_default())
+    }
+
+    async fn list(&self) -> Result<Vec<Torrent>, Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .get(self.endpoint("api/v2/torrents/info"))
+            .header(COOKIE, cookie.clone())
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent list request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("list", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!("qBittorrent list failed: {status}")));
+        }
+
+        let raw: Vec<RawTorrent> = resp
+            .json()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent list response failed: {e}")))?;
+
+        Ok(raw
+            .into_iter()
+            .map(|torrent| Torrent {
+                hash: torrent.hash,
+                name: torrent.name,
+                progress: torrent.progress,
+                state: QueueState::from_qbit_state(&torrent.state),
+                eta: torrent.eta,
+                size: torrent.size,
+            })
+            .collect())
+    }
+
+    async fn remove(&self, hash: &str, delete_files: bool) -> Result<(), Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/torrents/delete"))
+            .header(COOKIE, cookie.clone())
+            .form(&[
+                ("hashes", hash),
+                ("deleteFiles", if delete_files { "true" } else { "false" }),
+            ])
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent remove request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("remove", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!("qBittorrent remove failed: {status}")));
+        }
+        Ok(())
+    }
+
+    async fn webapi_version(&self) -> Result<String, Error> {
+        QBittorrentClient::webapi_version(self).await
+    }
+
+    async fn app_version(&self) -> Result<String, Error> {
+        QBittorrentClient::app_version(self).await
+    }
+
+    fn supports_version(&self, required: &str) -> bool {
+        self.supports(required)
+    }
+
+    fn version_known(&self) -> bool {
+        self.version_known()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTorrent {
+    #[serde(default)]
+    hash: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    progress: f64,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    eta: i64,
+    #[serde(default)]
+    size: u64,
+}
+
+fn session_cookie_from_set_cookie(value: &str) -> Option<String> {
+    let first = value.split(';').next()?.trim();
+    if !first.contains('=') {
+        return None;
+    }
+    let name = first.split('=').next()?.trim();
+    if name == "SID" || name.starts_with("QBT_SID") {
+        return Some(first.to_string());
+    }
+    // Fall back to the first cookie if nothing more specific matched.
+    Some(first.to_string())
+}
+
+fn parse_torrent_hash(body: &str) -> Option<String> {
+    body.split_whitespace()
+        .map(|token| token.trim_matches(|c: char| !c.is_ascii_hexdigit()))
+        .find(|token| {
+            matches!(token.len(), 40 | 64) && token.chars().all(|c| c.is_ascii_hexdigit())
+        })
+        .map(|token| token.to_ascii_lowercase())
+}

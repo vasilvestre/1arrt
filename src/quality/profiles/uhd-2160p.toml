@@ -1,0 +1,77 @@
+name = "UHD 2160p"
+cutoff = "2160p"
+upgrade_allowed = true
+allowed = ["2160p"]
+languages = ["en", "multi"]
+language_strict = false
+
+[sizes.2160p]
+min = "8GB"
+max = "80GB"
+
+[[custom_formats]]
+name = "x265"
+score = 15
+video_codec = "x265"
+
+[[custom_formats]]
+name = "av1"
+score = 18
+video_codec = "av1"
+
+[[custom_formats]]
+name = "hdr10"
+score = 10
+hdr = "hdr10"
+
+[[custom_formats]]
+name = "dolby-vision"
+score = 15
+hdr = "dv"
+
+[[custom_formats]]
+name = "remux"
+score = 20
+source = "remux"
+
+[[custom_formats]]
+name = "bluray"
+score = 10
+source = "bluray"
+
+[[custom_formats]]
+name = "web-dl"
+score = 5
+source = "web-dl"
+
+[[custom_formats]]
+name = "truehd"
+score = 8
+audio_codec = "truehd"
+
+[[custom_formats]]
+name = "dts-hd"
+score = 6
+audio_codec = "dts-hd"
+
+[[custom_formats]]
+name = "atmos"
+score = 10
+regex = "(?i)\\batmos\\b"
+
+[[custom_formats]]
+name = "surround"
+score = 4
+channels = "7.1"
+
+[[custom_formats]]
+name = "cam"
+score = 0
+forbidden = true
+source = "cam"
+
+[[custom_formats]]
+name = "telesync"
+score = 0
+forbidden = true
+source = "ts"

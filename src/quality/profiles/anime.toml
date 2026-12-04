@@ -1,0 +1,55 @@
+name = "Anime"
+cutoff = "1080p"
+upgrade_allowed = true
+allowed = ["720p", "1080p"]
+languages = ["ja", "multi", "en"]
+language_strict = false
+
+[sizes.720p]
+min = "50MB"
+max = "3GB"
+
+[sizes.1080p]
+min = "100MB"
+max = "8GB"
+
+[[custom_formats]]
+name = "x265"
+score = 10
+video_codec = "x265"
+
+[[custom_formats]]
+name = "x264"
+score = 5
+video_codec = "x264"
+
+[[custom_formats]]
+name = "bluray"
+score = 10
+source = "bluray"
+
+[[custom_formats]]
+name = "web-dl"
+score = 5
+source = "web-dl"
+
+[[custom_formats]]
+name = "japanese"
+score = 3
+language = "ja"
+
+[[custom_formats]]
+name = "dual-audio"
+score = 8
+regex = "(?i)dual[ ._-]?audio"
+
+[[custom_formats]]
+name = "subbed"
+score = 2
+regex = "(?i)\\bsubbed\\b"
+
+[[custom_formats]]
+name = "cam"
+score = 0
+forbidden = true
+source = "cam"

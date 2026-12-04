@@ -1,0 +1,262 @@
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode, header};
+use onerarrt::api::{AppState, router_with_state};
+use onerarrt::config::{Config, Database, Downloads, Roots};
+use onerarrt::db::{self, SqlitePool};
+use onerarrt::media::metadata::{MetadataCache, TmdbProvider};
+use tempfile::TempDir;
+use tower::ServiceExt;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const SEARCH_MOVIE_JSON: &str = r#"{
+    "page": 1,
+    "results": [
+        {
+            "id": 603,
+            "title": "The Matrix",
+            "original_title": "The Matrix",
+            "release_date": "1998-03-31",
+            "overview": "A hacker learns the truth.",
+            "poster_path": "/poster.jpg",
+            "vote_average": 8.2
+        }
+    ],
+    "total_results": 1,
+    "total_pages": 1
+}"#;
+
+const SEARCH_EMPTY_JSON: &str = r#"{
+    "page": 1,
+    "results": [],
+    "total_results": 0,
+    "total_pages": 0
+}"#;
+
+async fn test_pool() -> (TempDir, SqlitePool) {
+    let directory = TempDir::new().unwrap();
+    let config = Config {
+        bind: "127.0.0.1:0".into(),
+        roots: Roots::default(),
+        database: Database {
+            path: directory.path().join("metadata-api.db"),
+        },
+        downloads: Downloads::default(),
+        tmdb_api_key: None,
+        completed_downloads: None,
+    };
+    db::migrate(&config).await.unwrap();
+    let pool = db::connect(&config).await.unwrap();
+    (directory, pool)
+}
+
+async fn app_with(pool: &SqlitePool, base_url: Option<&str>) -> Router {
+    let mut state = AppState::from_pool(pool.clone()).await.unwrap();
+    if let Some(url) = base_url {
+        let provider = TmdbProvider::with_base_url("test-key", url)
+            .unwrap()
+            .with_cache(MetadataCache::new(pool.clone()));
+        state.tmdb = Some(Arc::new(provider));
+    }
+    router_with_state(state)
+}
+
+async fn mount_searches(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(SEARCH_MOVIE_JSON, "application/json"),
+        )
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/search/tv"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(SEARCH_EMPTY_JSON, "application/json"),
+        )
+        .mount(server)
+        .await;
+}
+
+async fn body_json(response: axum::response::Response) -> serde_json::Value {
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn get(uri: &str) -> Request<Body> {
+    Request::builder().uri(uri).body(Body::empty()).unwrap()
+}
+
+fn json_request(method: Method, uri: &str, body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+async fn match_filename(app: &Router, filename: &str) -> serde_json::Value {
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/api/v1/metadata/match",
+            serde_json::json!({ "filename": filename }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    body_json(response).await
+}
+
+#[tokio::test]
+async fn movie_search_returns_candidates() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    mount_searches(&server).await;
+
+    let app = app_with(&pool, Some(&server.uri())).await;
+    let response = app
+        .oneshot(get("/api/v1/metadata/movie/search?q=The%20Matrix"))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let results = body.as_array().expect("search returns an array");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["title"], "The Matrix");
+    assert_eq!(results[0]["ids"]["tmdb"], 603);
+    assert_eq!(results[0]["year"], 1998);
+}
+
+#[tokio::test]
+async fn search_without_api_key_returns_503() {
+    let (_directory, pool) = test_pool().await;
+    let app = app_with(&pool, None).await;
+
+    let response = app
+        .oneshot(get("/api/v1/metadata/movie/search?q=The%20Matrix"))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = body_json(response).await;
+    let message = body["error"].as_str().expect("error message");
+    assert!(message.contains("ONERARRT_TMDB_API_KEY"), "got: {message}");
+}
+
+#[tokio::test]
+async fn match_persists_needs_confirmation() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    mount_searches(&server).await;
+
+    let app = app_with(&pool, Some(&server.uri())).await;
+    let body = match_filename(&app, "The Matrix (1999)").await;
+
+    let confirmations = body["needs_confirmation"]
+        .as_array()
+        .expect("needs_confirmation array");
+    assert_eq!(confirmations.len(), 1);
+    let item = &confirmations[0];
+    assert_eq!(item["filename"], "The Matrix (1999)");
+    assert_eq!(item["kind"], "movie");
+    assert_eq!(item["best"]["candidate"]["ids"]["tmdb"], 603);
+    let confidence = item["confidence"].as_f64().unwrap();
+    assert!(
+        (0.6..0.9).contains(&confidence),
+        "confidence {confidence} outside confirmation band"
+    );
+    let id = item["id"].as_i64().expect("persisted id");
+
+    let listed = app
+        .clone()
+        .oneshot(get("/api/v1/confirmations"))
+        .await
+        .unwrap();
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = body_json(listed).await;
+    let rows = listed.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], id);
+    assert_eq!(rows[0]["filename"], "The Matrix (1999)");
+    assert_eq!(rows[0]["kind"], "movie");
+
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM confirmations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count.0, 1);
+}
+
+#[tokio::test]
+async fn accept_and_delete_confirmations() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    mount_searches(&server).await;
+
+    let app = app_with(&pool, Some(&server.uri())).await;
+    let first = match_filename(&app, "The Matrix (1999)").await;
+    let first_id = first["needs_confirmation"][0]["id"].as_i64().unwrap();
+    let second = match_filename(&app, "The Matrix (1999)").await;
+    let second_id = second["needs_confirmation"][0]["id"].as_i64().unwrap();
+
+    let accepted = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            &format!("/api/v1/confirmations/{first_id}/accept"),
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = body_json(accepted).await;
+    assert_eq!(accepted["id"], first_id);
+
+    let listed = app
+        .clone()
+        .oneshot(get("/api/v1/confirmations"))
+        .await
+        .unwrap();
+    let listed = body_json(listed).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    let deleted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/v1/confirmations/{second_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+
+    let listed = app
+        .clone()
+        .oneshot(get("/api/v1/confirmations"))
+        .await
+        .unwrap();
+    assert_eq!(body_json(listed).await.as_array().unwrap().len(), 0);
+
+    let missing = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/api/v1/confirmations/99999")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}

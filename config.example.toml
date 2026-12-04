@@ -1,0 +1,18 @@
+bind = "127.0.0.1:8096"
+
+[database]
+path = "onerarrt.db"
+
+[roots]
+movies = "/media/movies"
+tv = "/media/tv"
+anime = "/media/anime"
+music = "/media/music"
+trash = "/media/.trash"
+
+# Real grabs are sent here. Leave the block out to browse/search only.
+[downloads.qbittorrent]
+url = "http://127.0.0.1:8080"
+username = "admin"
+# Prefer the environment: ONERARRT_QBIT_PASSWORD
+password = "change-me"

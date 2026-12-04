@@ -1,0 +1,186 @@
+//! Backup/restore and Prometheus metrics integration tests.
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use onerarrt::api::AppState;
+use onerarrt::config::{Config, Database, Downloads, Roots};
+use onerarrt::db;
+use onerarrt::web::{self, Metrics};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+fn test_config(dir: &TempDir) -> Config {
+    Config {
+        bind: "127.0.0.1:0".into(),
+        roots: Roots::default(),
+        database: Database {
+            path: dir.path().join("onerarrt.db"),
+        },
+        downloads: Downloads::default(),
+        tmdb_api_key: None,
+        completed_downloads: None,
+    }
+}
+
+async fn migrated_pool(cfg: &Config) -> db::SqlitePool {
+    db::migrate(cfg).await.expect("migrations run");
+    db::connect(cfg).await.expect("database connects")
+}
+
+async fn count_indexers(pool: &db::SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM indexers")
+        .fetch_one(pool)
+        .await
+        .expect("count query")
+}
+
+#[tokio::test]
+async fn backup_creates_file_and_restore_recovers_rows() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    let pool = migrated_pool(&cfg).await;
+
+    sqlx::query("INSERT INTO indexers (name, kind, url) VALUES ('backup-test', 'torznab', 'http://example.test')")
+        .execute(&pool)
+        .await
+        .expect("insert indexer");
+    assert_eq!(count_indexers(&pool).await, 1);
+
+    let out = dir.path().join("backups");
+    let snapshot = db::backup(&cfg, &out).await.expect("backup succeeds");
+    assert!(snapshot.is_file(), "backup file missing: {snapshot:?}");
+    assert!(
+        std::fs::metadata(&snapshot).unwrap().len() > 0,
+        "backup file is empty"
+    );
+
+    sqlx::query("DELETE FROM indexers")
+        .execute(&pool)
+        .await
+        .expect("delete indexers");
+    pool.close().await;
+
+    let safety = db::restore(&cfg, &snapshot)
+        .await
+        .expect("restore succeeds");
+    let safety = safety.expect("current database was copied aside");
+    assert!(safety.is_file(), "safety copy missing: {safety:?}");
+    assert!(
+        safety
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains(".bak-"),
+        "unexpected safety copy name: {safety:?}"
+    );
+
+    let restored = db::connect(&cfg).await.expect("reconnect after restore");
+    assert_eq!(count_indexers(&restored).await, 1);
+    let name: String = sqlx::query_scalar("SELECT name FROM indexers LIMIT 1")
+        .fetch_one(&restored)
+        .await
+        .expect("read restored row");
+    assert_eq!(name, "backup-test");
+}
+
+#[tokio::test]
+async fn restore_rejects_missing_backup() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    let missing = dir.path().join("nope.db");
+    let error = db::restore(&cfg, &missing).await.unwrap_err();
+    assert!(error.to_string().contains("backup file not found"));
+}
+
+#[tokio::test]
+async fn metrics_and_readyz_are_served() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    let pool = migrated_pool(&cfg).await;
+
+    let metrics = Metrics::new().expect("registry builds");
+    metrics.inc_jobs();
+    metrics.set_downloads_active(2);
+    metrics.set_transcodes_active(1);
+
+    let app = web::router(AppState::default(), pool, metrics);
+
+    let health = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let ready = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ready.status(),
+        StatusCode::OK,
+        "/readyz with a live database"
+    );
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let content_type = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        content_type.starts_with("text/plain"),
+        "unexpected content type: {content_type}"
+    );
+
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+
+    for name in [
+        "jobs_total",
+        "downloads_active",
+        "transcodes_active",
+        "api_requests_total",
+        "api_latency_seconds",
+    ] {
+        assert!(text.contains(name), "missing metric {name} in:\n{text}");
+    }
+    assert!(text.contains("jobs_total 1"), "jobs_total not counted");
+    assert!(
+        text.contains("downloads_active 2"),
+        "downloads gauge not set"
+    );
+    assert!(
+        text.contains("transcodes_active 1"),
+        "transcodes gauge not set"
+    );
+    assert!(
+        text.contains("api_requests_total{"),
+        "request middleware did not record anything"
+    );
+    assert!(
+        text.contains(r#"path="/readyz""#),
+        "readiness request was not recorded"
+    );
+}

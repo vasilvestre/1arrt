@@ -1,0 +1,121 @@
+# Interoperability and Replacement Design
+
+How onerarrt works with existing products and replaces parts of them. One Rust process, one SQLite index, one config, one binary. No cross-process RPC between internal components.
+
+## 1. Design goals
+
+- Replace Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Overseerr/Jellyseerr and Jellyfin/Emby with one process.
+- Keep the external contracts that clients and tools depend on (Jellyfin REST API, *arr REST API, Prowlarr API, Seerr API).
+- Reuse external services that are not worth reimplementing: qBittorrent, indexers (Torznab/Newznab), metadata providers (TMDB/TVDB/IMDb/MusicBrainz), FlareSolverr.
+- Allow gradual migration: run alongside existing apps, import their state, then cut over.
+
+## 2. What we replace vs what we keep external
+
+| Capability | Replaced in-process | Kept external |
+|---|---|---|
+| Library scan and catalog | yes (src/media) | - |
+| Metadata and images | yes (src/media, providers) | TMDB/TVDB/etc. over HTTP |
+| Naming and import | yes (src/naming, src/import) | - |
+| Quality profiles and scoring | yes (src/quality) | TRaSH guide templates (optional sync) |
+| Release search and RSS | yes (src/indexers, src/rss) | indexer endpoints (Torznab) |
+| Download client control | adapter (src/download) | qBittorrent process |
+| Playback and transcode | yes (src/streaming) | ffmpeg binary |
+| Requests and discovery | yes (src/api) | TMDB for discovery |
+| Subtitles | yes (src/media) | OpenSubtitles provider |
+| Users and auth | yes (src/auth) | reverse proxy / OIDC (optional) |
+| Web UI | yes (ui/, rust-embed) | - |
+
+Rule: if a capability needs a long-running external process with its own state (qBittorrent, ffmpeg), keep it external and talk to it over its API. Everything else lives in-process.
+
+## 3. Coexistence modes
+
+### 3.1 Full replacement (target)
+
+onerarrt is the only media app. Jellyfin clients, *arr scripts and Seerr users point at onerarrt. External: qBittorrent, indexers, metadata providers.
+
+### 3.2 Hybrid (transition)
+
+onerarrt runs alongside an existing Sonarr/Radarr/Jellyfin. Uses:
+- Indexer proxy mode: onerarrt exposes Torznab endpoints (Prowlarr-style) for the legacy apps to reuse, so indexers are defined once.
+- Download client reuse: both apps point at the same qBittorrent instance; onerarrt uses categories/tags to avoid collisions.
+- Library read-only import: onerarrt scans the same media roots and builds its own index; legacy apps keep theirs.
+
+### 3.3 Migration
+
+Import from existing apps into onerarrt's SQLite:
+- Series/movies/episodes: read Sonarr/Radarr SQLite or export JSON; map to media_items and metadata.
+- Quality profiles and custom formats: import from Sonarr/Radarr or from Recyclarr/TRaSH JSON.
+- Indexers: import Prowlarr JSON or re-add via API.
+- Users: import Jellyfin/Emby users (passwords cannot be migrated; require reset or OIDC).
+- Watched state and resume positions: import from Jellyfin/Emby.
+- NFO files: read existing NFO for metadata interop.
+
+## 4. API compatibility layers
+
+onerarrt exposes adapter routers over the same domain services. Internal components never call these HTTP endpoints; they call `Arc<DomainServices>` directly.
+
+### 4.1 Jellyfin/Emby adapter (src/jellyfin)
+
+- REST endpoints: `/System/Info`, `/Users/AuthenticateByName`, `/Items`, `/Videos/{id}/master.m3u8`, images, sessions, playback reporting.
+- WebSocket: `/socket` for session and library events.
+- Emby-compatible subset for Emby clients.
+- Goal: Jellyfin/Emby clients (web, mobile, TV) work unchanged.
+
+### 4.2 *arr adapter (src/api)
+
+- Sonarr/Radarr-compatible endpoints for scripts and tools that expect them: series/movies, queue, history, calendar, wanted, commands.
+- Prowlarr-compatible indexer endpoints for indexer management and search.
+- Seerr-compatible request endpoints.
+
+### 4.3 Webhooks and notifications
+
+- Outbound webhooks (Discord, Telegram, email, ntfy, etc.) for events: grab, import, failure, request, playback.
+- Inbound webhooks for download client completion (optional; we also poll).
+
+## 5. In-process architecture
+
+- Single process, single SQLite database (WAL), single config.
+- `Arc<DomainServices>` shared by API, Jellyfin adapter, scheduler, importer.
+- `tokio::sync::broadcast` for events (scan finished, grab, import, play state).
+- Watch channels for live queue and session state.
+- No serialization between internal components.
+- Database is the durable event log; in-memory state is derived.
+
+Feature flags (Cargo): `media`, `arr`, `platform`. Trim builds with `--no-default-features`.
+
+## 6. Replacing features across products
+
+Because one app owns everything, some features collapse:
+
+- Indexer sync (Prowlarr -> apps): becomes an in-memory update to the shared catalog. No HTTP, no API keys between apps.
+- App-to-app requests (Seerr -> Sonarr/Radarr): direct function calls to the release pipeline.
+- Subtitles (Bazarr): reads the same library index; no separate process or polling Sonarr/Radarr APIs.
+- Playback state (Jellyfin) feeds availability (Seerr) directly.
+- Quality profiles (Configarr/TRaSH): built-in templates updated by a scheduled task, not a separate container.
+
+## 7. Migration and import plan
+
+1. Read existing configs and databases (read-only) from Sonarr/Radarr/Prowlarr/Jellyfin.
+2. Map entities to onerarrt domain types.
+3. Write to SQLite in a transaction; keep a backup of originals.
+4. Re-scan media roots to reconcile paths and metadata.
+5. Verify counts (series, movies, episodes, indexers, users) before cutover.
+6. Switch clients to onerarrt endpoints; keep legacy apps read-only for a grace period.
+
+## 8. Testing and verification
+
+- Unit tests for naming, scoring, import safety, matching.
+- Wiremock tests for indexers and download clients.
+- Playwright smoke tests for UI.
+- Jellyfin client compatibility matrix (docs/jellyfin-compat.md).
+- Benchmark: 20k files scan under 60s, idle RSS under 120MB.
+
+## 9. Open questions
+
+- Whether to implement Live TV/DVR (out of V1).
+- Whether to support books/Readarr (out of V1).
+- Plugin system: compile-time features only; no runtime plugins.
+
+## Next
+
+Review this design, then implement the adapter routers and migration importers per PLAN.md phases. Run `./check.sh` before reporting completion.
