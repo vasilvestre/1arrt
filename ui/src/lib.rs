@@ -171,6 +171,11 @@ pub struct PlaybackState {
     pub resume_seconds: f64,
     pub stream_url: Option<String>,
     pub hls_url: Option<String>,
+    /// Last sampled playback position, in seconds. The player element advances on its own;
+    /// `poll` copies it here so the controls redraw while the video plays.
+    pub position: f64,
+    /// Next clock time at which `poll` should ask for another redraw.
+    pub next_tick: f64,
     pub player: Option<rune::Player>,
     pub error: Option<String>,
     pub loading: bool,
@@ -1025,6 +1030,52 @@ fn disable_async_pipeline_warm() {
     );
 }
 
+/// Sample the web player's clock while it plays. The `<video>` element advances on its own, so
+/// without this the controls keep the position they had when the screen was last built.
+fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+    if state.screen != Screen::Player {
+        return false;
+    }
+    let Some(player) = state.playback.player.clone() else {
+        return false;
+    };
+    if state.playback.loading {
+        return match player.state() {
+            rune::PlayerState::Playing => {
+                state.playback.loading = false;
+                state.playback.next_tick = clock + 0.2;
+                true
+            }
+            rune::PlayerState::Failed(error) => {
+                state.playback.loading = false;
+                state.playback.error = Some(error);
+                true
+            }
+            _ => {
+                tx.wake_after(std::time::Duration::from_millis(100));
+                false
+            }
+        };
+    }
+    let mut changed = false;
+    let position = player.time();
+    if (position - state.playback.position).abs() > 0.05 {
+        state.playback.position = position;
+        changed = true;
+    }
+    if let Some(duration) = player.duration().filter(|duration| *duration > 0.0)
+        && (duration - state.playback.duration).abs() > 0.5
+    {
+        state.playback.duration = duration;
+        changed = true;
+    }
+    if player.is_playing() && clock >= state.playback.next_tick {
+        state.playback.next_tick = clock + 0.2;
+        tx.wake_after(std::time::Duration::from_millis(200));
+    }
+    changed
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
     #[cfg(target_arch = "wasm32")]
@@ -1074,12 +1125,10 @@ pub fn start() {
             }
         }
     }
-    let app = rune::App::new(rune::AppSpec::new(
-        "onerarrt",
-        (1200.0, 800.0),
-        State::default,
-        view,
-    ));
+    let app = rune::App::new(rune::AppSpec {
+        poll: Some(poll),
+        ..rune::AppSpec::new("onerarrt", (1200.0, 800.0), State::default, view)
+    });
     set_handle(app.handle());
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("indexers", |s, body| {
