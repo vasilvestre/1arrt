@@ -53,12 +53,13 @@ pub fn load(state: &mut State) {
 }
 
 fn apply_info(state: &mut State, body: &str) {
-    state.playback.loading = false;
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        state.playback.loading = false;
         state.playback.error = Some("playback info failed".to_string());
         return;
     };
     if let Some(error) = value["error"].as_str() {
+        state.playback.loading = false;
         state.playback.error = Some(error.to_string());
         return;
     }
@@ -70,6 +71,8 @@ fn apply_info(state: &mut State, body: &str) {
     state.playback.direct_capable = value["direct_capable"].as_bool().unwrap_or(false);
     state.playback.duration = value["duration_seconds"].as_f64().unwrap_or(0.0);
     state.playback.resume_seconds = value["resume_seconds"].as_f64().unwrap_or(0.0);
+    state.playback.position = state.playback.resume_seconds;
+    state.playback.next_tick = 0.0;
     state.playback.stream_url = value["stream_url"].as_str().map(str::to_string);
     state.playback.hls_url = value["hls_url"].as_str().map(str::to_string);
     state.status = format!("{} / {}", state.playback.mode, state.playback.quality);
@@ -102,6 +105,9 @@ fn build_player(state: &mut State) {
     } else {
         state.playback.resume_seconds
     };
+    state.playback.position = resume;
+    state.playback.next_tick = 0.0;
+    state.playback.loading = true;
     if resume > 1.0 {
         player.seek(resume);
     }
@@ -156,6 +162,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     }
 
     let player = state.playback.player.as_ref();
+    // Do not hand the surface to the renderer until the browser has a decoded frame. Importing
+    // a video element before its first frame throws inside wgpu on WebGPU.
+    let showing = player.filter(|_| !state.playback.loading);
     let mode_badge = match state.playback.mode.as_str() {
         "direct" => Badge::new("Direct play")
             .variant(BadgeVariant::Accent)
@@ -215,7 +224,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .radius(kit.radius.md)
         .fill(kit.c.bg_deep)
         .border(1.0, kit.c.border_muted);
-    if let Some(player) = player {
+    if let Some(player) = showing {
         video = video.video(player, SurfaceFit::Fit);
     } else {
         video = video.center().child(
@@ -256,7 +265,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         })
         .unwrap_or_else(|| "Idle".to_string());
 
-    let current = player.map(Player::time).unwrap_or(0.0);
+    let current = state.playback.position;
     let duration = player
         .and_then(Player::duration)
         .filter(|value| *value > 0.0)
@@ -289,7 +298,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .variant(ButtonVariant::Ghost)
         .on_press(|state: &mut State| {
             if let Some(player) = state.playback.player.as_ref() {
-                player.seek((player.time() - 10.0).max(0.0));
+                let target = (player.time() - 10.0).max(0.0);
+                player.seek(target);
+                state.playback.position = target;
             }
         })
         .build(kit);
@@ -297,7 +308,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .variant(ButtonVariant::Ghost)
         .on_press(|state: &mut State| {
             if let Some(player) = state.playback.player.as_ref() {
-                player.seek(player.time() + 30.0);
+                let target = player.time() + 30.0;
+                player.seek(target);
+                state.playback.position = target;
             }
         })
         .build(kit);
@@ -319,6 +332,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 } else {
                     player.seek_fast(value as f64);
                 }
+                state.playback.position = value as f64;
             }
         })
         .build(kit);
