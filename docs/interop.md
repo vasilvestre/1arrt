@@ -19,7 +19,7 @@ How onerarrt works with existing products and replaces parts of them. One Rust p
 | Quality profiles and scoring | yes (src/quality) | TRaSH guide templates (optional sync) |
 | Release search and RSS | yes (src/indexers, src/rss) | indexer endpoints (Torznab) |
 | Download client control | adapter (src/download) | qBittorrent process |
-| Playback and transcode | yes (src/streaming) | ffmpeg binary |
+| Playback and transcode | yes (src/streaming) | ffmpeg binary, or rrffmpeg for a remote GPU worker |
 | Requests and discovery | yes (src/api) | TMDB for discovery |
 | Subtitles | yes (src/media) | OpenSubtitles provider |
 | Users and auth | yes (src/auth) | reverse proxy / OIDC (optional) |
@@ -81,7 +81,7 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 - No serialization between internal components.
 - Database is the durable event log; in-memory state is derived.
 
-Feature flags (Cargo): `media`, `arr`, `platform`. Trim builds with `--no-default-features`.
+Feature flags (Cargo): `media`, `arr`, `platform`, `rrffmpeg`. Trim builds with `--no-default-features`. The optional `rrffmpeg` flag keeps remote GPU dispatch out of builds that do not need it; set `ONERARRT_FFMPEG=rrffmpeg` at runtime to route transcodes and encoder probes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg).
 
 ## 6. Replacing features across products
 

@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod components;
+pub mod i18n;
 pub mod screens;
 pub mod theme;
 
@@ -23,6 +24,11 @@ pub enum Screen {
     Search,
     Discover,
     Calendar,
+    Wanted,
+    Subtitles,
+    Collections,
+    Studios,
+    ImportLists,
     Downloads,
     Requests,
     Settings,
@@ -94,6 +100,7 @@ pub struct LibraryItem {
     pub title: String,
     pub year: Option<i32>,
     pub size: u64,
+    pub monitor_mode: String,
 }
 
 impl LibraryItem {
@@ -108,6 +115,23 @@ impl LibraryItem {
     pub fn size_label(&self) -> String {
         format_size(self.size)
     }
+}
+
+/// One configured import list.
+#[derive(Default, Clone)]
+pub struct ImportListRow {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+}
+
+/// One subtitle search result from the provider.
+#[derive(Default, Clone)]
+pub struct SubtitleHitRow {
+    pub file_id: i64,
+    pub language: String,
+    pub title: String,
+    pub downloads: i64,
 }
 
 /// One scan run shown on the Tasks screen.
@@ -131,6 +155,51 @@ pub struct Stats {
     pub total: i64,
 }
 
+/// Live player state for the active item.
+#[derive(Default)]
+pub struct PlaybackState {
+    pub item_id: Option<String>,
+    pub title: String,
+    pub subtitle: String,
+    pub mode: String,
+    pub quality: String,
+    pub speed: String,
+    pub container: String,
+    pub video_codec: String,
+    pub direct_capable: bool,
+    pub duration: f64,
+    pub resume_seconds: f64,
+    pub stream_url: Option<String>,
+    pub hls_url: Option<String>,
+    pub player: Option<rune::Player>,
+    pub error: Option<String>,
+    pub loading: bool,
+}
+
+impl PlaybackState {
+    /// URL the player should open for the current mode.
+    pub fn target_url(&self) -> Option<&str> {
+        if self.mode == "direct" {
+            self.stream_url.as_deref()
+        } else {
+            self.hls_url.as_deref()
+        }
+    }
+}
+
+/// Format seconds as `h:mm:ss` or `m:ss`.
+pub fn format_time(seconds: f64) -> String {
+    let seconds = seconds.max(0.0) as u64;
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let seconds = seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
 /// Format a byte count as text, for example `1.5 GB`.
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -149,6 +218,7 @@ pub fn format_size(bytes: u64) -> String {
 
 use std::sync::atomic::AtomicU8;
 static INITIAL_SCREEN: AtomicU8 = AtomicU8::new(0);
+static INITIAL_LANG: AtomicU8 = AtomicU8::new(0);
 static INITIAL_QUERY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[cfg(target_arch = "wasm32")]
@@ -331,6 +401,7 @@ fn parse_items(body: &str) -> Vec<LibraryItem> {
             title: item["title"].as_str().unwrap_or("Untitled").to_string(),
             year: item["year"].as_i64().map(|year| year as i32),
             size: item["size"].as_u64().unwrap_or(0),
+            monitor_mode: item["monitor_mode"].as_str().unwrap_or("all").to_string(),
         })
         .collect()
 }
@@ -343,6 +414,139 @@ pub fn apply_items(state: &mut State, body: &str) {
 /// Fill the recently added shelf from `/api/v1/items/latest`.
 pub fn apply_latest(state: &mut State, body: &str) {
     state.latest = parse_items(body);
+}
+
+/// Fill the import list from `/api/v1/import-lists`.
+pub fn apply_import_lists(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.import_lists = items
+        .iter()
+        .map(|item| ImportListRow {
+            id: item["id"].as_i64().unwrap_or_default(),
+            name: item["name"].as_str().unwrap_or("List").to_string(),
+            kind: item["kind"].as_str().unwrap_or("").to_string(),
+        })
+        .collect();
+}
+
+/// Fill the studio list from `/api/v1/studios`.
+pub fn apply_studios(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.studios = items
+        .iter()
+        .map(|item| item["name"].as_str().unwrap_or("Studio").to_string())
+        .collect();
+}
+
+/// Fill the collection list from `/api/v1/collections`.
+pub fn apply_collections(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.collections = items
+        .iter()
+        .map(|item| item["name"].as_str().unwrap_or("Collection").to_string())
+        .collect();
+}
+
+/// Fill the subtitle provider search results.
+pub fn apply_subtitle_results(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        state.status = "subtitle search failed".to_string();
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        state.status = value["error"]
+            .as_str()
+            .unwrap_or("subtitle search failed")
+            .to_string();
+        return;
+    };
+    state.subtitle_results = items
+        .iter()
+        .map(|item| SubtitleHitRow {
+            file_id: item["file_id"].as_i64().unwrap_or(0),
+            language: item["language"].as_str().unwrap_or("en").to_string(),
+            title: item["title"].as_str().unwrap_or("").to_string(),
+            downloads: item["downloads"].as_i64().unwrap_or(0),
+        })
+        .collect();
+    state.status = format!("{} subtitle results", state.subtitle_results.len());
+}
+
+/// Fill the subtitle list from `/api/v1/subtitles`.
+pub fn apply_subtitles(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.subtitles = items
+        .iter()
+        .map(|item| {
+            format!(
+                "{} ({})",
+                item["path"].as_str().unwrap_or(""),
+                item["format"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+}
+
+/// Fill the calendar list from `/api/v1/calendar`.
+pub fn apply_calendar(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.calendar_items = items
+        .iter()
+        .map(|item| LibraryItem {
+            id: item["id"].as_str().unwrap_or_default().to_string(),
+            kind: item["kind"].as_str().unwrap_or("Unknown").to_string(),
+            title: item["title"].as_str().unwrap_or("Untitled").to_string(),
+            year: item["year"].as_i64().map(|y| y as i32),
+            size: 0,
+            monitor_mode: "all".to_string(),
+        })
+        .collect();
+}
+
+/// Fill the wanted/missing list from `/api/v1/wanted`.
+pub fn apply_wanted(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.wanted = items
+        .iter()
+        .map(|item| LibraryItem {
+            id: item["id"].as_str().unwrap_or_default().to_string(),
+            kind: item["kind"].as_str().unwrap_or("Unknown").to_string(),
+            title: item["title"].as_str().unwrap_or("Untitled").to_string(),
+            year: item["year"].as_i64().map(|y| y as i32),
+            size: 0,
+            monitor_mode: item["monitor_mode"].as_str().unwrap_or("all").to_string(),
+        })
+        .collect();
 }
 
 /// Fill the task table from `/api/v1/tasks`.
@@ -364,6 +568,28 @@ pub fn apply_tasks(state: &mut State, body: &str) {
             status: item["status"].as_str().unwrap_or("unknown").to_string(),
         })
         .collect();
+}
+
+/// Fill the library root inputs from `/api/v1/roots`.
+pub fn apply_roots(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    if let Some(v) = value["movies"].as_str() {
+        state.root_movies.text = v.to_string();
+    }
+    if let Some(v) = value["tv"].as_str() {
+        state.root_tv.text = v.to_string();
+    }
+    if let Some(v) = value["anime"].as_str() {
+        state.root_anime.text = v.to_string();
+    }
+    if let Some(v) = value["music"].as_str() {
+        state.root_music.text = v.to_string();
+    }
+    if let Some(v) = value["trash"].as_str() {
+        state.root_trash.text = v.to_string();
+    }
 }
 
 /// Fill the library counts from `/api/v1/stats`.
@@ -423,6 +649,7 @@ pub fn with_handle(f: impl FnOnce(&mut State) + Send + 'static) {
 
 pub struct State {
     pub screen: Screen,
+    pub lang: i18n::Lang,
     pub client: Client,
     pub seq: AtomicU64,
     // data
@@ -438,8 +665,22 @@ pub struct State {
     pub tasks: Vec<TaskRow>,
     pub library: Vec<LibraryItem>,
     pub latest: Vec<LibraryItem>,
+    pub wanted: Vec<LibraryItem>,
+    pub calendar_items: Vec<LibraryItem>,
+    pub subtitles: Vec<String>,
+    pub subtitle_query: TextEdit,
+    pub subtitle_results: Vec<SubtitleHitRow>,
+    pub collections: Vec<String>,
+    pub studios: Vec<String>,
+    pub import_lists: Vec<ImportListRow>,
+    pub import_list_name: TextEdit,
+    pub import_list_url: TextEdit,
+    pub import_list_kind: String,
     pub stats: Stats,
     pub library_filter: String,
+    pub selected_items: Vec<String>,
+    pub selected_item: Option<String>,
+    pub playback: PlaybackState,
     pub status: String,
     // editable inputs (TextEdit keeps editor state across frames)
     pub login_user: TextEdit,
@@ -455,6 +696,16 @@ pub struct State {
     pub qbit_savepath: TextEdit,
     pub qbit_category: TextEdit,
     pub completed_dir: TextEdit,
+    pub root_movies: TextEdit,
+    pub root_tv: TextEdit,
+    pub root_anime: TextEdit,
+    pub root_music: TextEdit,
+    pub root_trash: TextEdit,
+    pub sched_name: TextEdit,
+    pub sched_interval: TextEdit,
+    pub notif_name: TextEdit,
+    pub notif_url: TextEdit,
+    pub notif_events: TextEdit,
     pub request_title: TextEdit,
     pub request_year: TextEdit,
     pub request_kind: String,
@@ -476,10 +727,20 @@ impl Default for State {
             10 => Screen::Tasks,
             11 => Screen::Player,
             12 => Screen::Discover,
+            13 => Screen::Wanted,
+            14 => Screen::Subtitles,
+            15 => Screen::Collections,
+            16 => Screen::Studios,
+            17 => Screen::ImportLists,
             _ => Screen::Login,
         };
         Self {
             screen,
+            lang: if INITIAL_LANG.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+                i18n::Lang::Fr
+            } else {
+                i18n::Lang::En
+            },
             client: Client::default(),
             seq: std::sync::atomic::AtomicU64::new(0),
             search_query: String::new(),
@@ -494,8 +755,22 @@ impl Default for State {
             tasks: Vec::new(),
             library: Vec::new(),
             latest: Vec::new(),
+            wanted: Vec::new(),
+            calendar_items: Vec::new(),
+            subtitles: Vec::new(),
+            subtitle_query: TextEdit::new(""),
+            subtitle_results: Vec::new(),
+            collections: Vec::new(),
+            studios: Vec::new(),
+            import_lists: Vec::new(),
+            import_list_name: TextEdit::new(""),
+            import_list_url: TextEdit::new(""),
+            import_list_kind: "json".to_string(),
             stats: Stats::default(),
             library_filter: "All".to_string(),
+            selected_items: Vec::new(),
+            selected_item: None,
+            playback: PlaybackState::default(),
             status: String::new(),
             login_user: TextEdit::new(""),
             login_pass: TextEdit::new("").secure(),
@@ -524,6 +799,16 @@ impl Default for State {
             qbit_savepath: TextEdit::new(""),
             qbit_category: TextEdit::new(""),
             completed_dir: TextEdit::new(""),
+            root_movies: TextEdit::new(""),
+            root_tv: TextEdit::new(""),
+            root_anime: TextEdit::new(""),
+            root_music: TextEdit::new(""),
+            root_trash: TextEdit::new(""),
+            sched_name: TextEdit::new(""),
+            sched_interval: TextEdit::new("3600"),
+            notif_name: TextEdit::new(""),
+            notif_url: TextEdit::new(""),
+            notif_events: TextEdit::new("grab,import,failure"),
             request_title: TextEdit::new(""),
             request_year: TextEdit::new(""),
             request_kind: "movie".to_string(),
@@ -575,6 +860,11 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         Screen::Search => search::view(state, cx, &kit),
         Screen::Discover => discover::view(state, cx, &kit),
         Screen::Calendar => calendar::view(state, cx, &kit),
+        Screen::Wanted => wanted::view(state, cx, &kit),
+        Screen::Subtitles => subtitles::view(state, cx, &kit),
+        Screen::Collections => collections::view(state, cx, &kit),
+        Screen::Studios => studios::view(state, cx, &kit),
+        Screen::ImportLists => import_lists::view(state, cx, &kit),
         Screen::Downloads => downloads::view(state, cx, &kit),
         Screen::Requests => requests::view(state, cx, &kit),
         Screen::Settings => settings::view(state, cx, &kit),
@@ -588,8 +878,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .gap(20.0)
         .child(components::page_header(
             &kit,
-            page_title(state.screen),
-            page_subtitle(state.screen),
+            i18n::t(state.lang, page_title(state.screen)),
+            i18n::t(state.lang, page_subtitle(state.screen)),
         ))
         .child(body);
 
@@ -617,6 +907,11 @@ fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 4] {
                 ("Discover", Screen::Discover),
                 ("Search", Screen::Search),
                 ("Calendar", Screen::Calendar),
+                ("Wanted", Screen::Wanted),
+                ("Subtitles", Screen::Subtitles),
+                ("Collections", Screen::Collections),
+                ("Studios", Screen::Studios),
+                ("Import Lists", Screen::ImportLists),
             ],
         ),
         (
@@ -640,11 +935,12 @@ fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 4] {
 
 fn nav_group(kit: &Kit, state: &State, title: &str, items: &[(&str, Screen)]) -> El {
     let mut group = col().gap(6.0).w_full().mt(tokens::SPACE_2).child(
-        text(title.to_uppercase())
+        text(i18n::t(state.lang, title).to_uppercase())
             .font(kit.ty.small)
             .color(kit.c.text_faint),
     );
     for &(label, screen) in items {
+        let label = i18n::t(state.lang, label);
         let variant = if state.screen == screen {
             ButtonVariant::Contrast
         } else {
@@ -670,6 +966,11 @@ fn page_title(s: Screen) -> &'static str {
         Screen::Search => "Search",
         Screen::Discover => "Discover",
         Screen::Calendar => "Calendar",
+        Screen::Wanted => "Wanted",
+        Screen::Subtitles => "Subtitles",
+        Screen::Collections => "Collections",
+        Screen::Studios => "Studios",
+        Screen::ImportLists => "Import Lists",
         Screen::Downloads => "Downloads",
         Screen::Requests => "Requests",
         Screen::Settings => "Settings",
@@ -688,6 +989,11 @@ fn page_subtitle(s: Screen) -> &'static str {
         Screen::Search => "Find releases across indexers",
         Screen::Discover => "Search TMDB metadata and confirm filename matches",
         Screen::Calendar => "Upcoming releases",
+        Screen::Wanted => "Monitored items missing from disk",
+        Screen::Subtitles => "Detected subtitle sidecars",
+        Screen::Collections => "Movie collections",
+        Screen::Studios => "Studios and networks",
+        Screen::ImportLists => "Trakt/IMDb/TMDB/TVDB/RSS lists",
         Screen::Downloads => "Active download queue",
         Screen::Requests => "Request new media",
         Screen::Settings => "Configure indexers, clients and roots",
@@ -696,8 +1002,33 @@ fn page_subtitle(s: Screen) -> &'static str {
     }
 }
 
+/// Rune warms pipelines with a stand-in renderer that returns an `rgba8unorm` pipeline for
+/// every request. On a `bgra8unorm` canvas the stand-in can survive into the real renderer and
+/// fail WebGPU validation, leaving the page blank. Keep pipeline creation synchronous until the
+/// pinned Rune revision carries the warm-cache fix.
+#[cfg(target_arch = "wasm32")]
+fn disable_async_pipeline_warm() {
+    let global = js_sys::global();
+    let Ok(gpu_device) = js_sys::Reflect::get(&global, &"GPUDevice".into()) else {
+        return;
+    };
+    if gpu_device.is_undefined() || gpu_device.is_null() {
+        return;
+    }
+    let Ok(prototype) = js_sys::Reflect::get(&gpu_device, &"prototype".into()) else {
+        return;
+    };
+    let _ = js_sys::Reflect::set(
+        &prototype,
+        &"createRenderPipelineAsync".into(),
+        &wasm_bindgen::JsValue::UNDEFINED,
+    );
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
+    #[cfg(target_arch = "wasm32")]
+    disable_async_pipeline_warm();
     #[cfg(target_arch = "wasm32")]
     if let Some(window) = web_sys::window() {
         let search = window.location().search().unwrap_or_default();
@@ -720,6 +1051,11 @@ pub fn start() {
                     "Seasons" => 4,
                     "Search" => 5,
                     "Discover" => 12,
+                    "Wanted" => 13,
+                    "Subtitles" => 14,
+                    "Collections" => 15,
+                    "Studios" => 16,
+                    "Import Lists" => 17,
                     "Calendar" => 6,
                     "Downloads" => 7,
                     "Requests" => 8,
@@ -729,6 +1065,12 @@ pub fn start() {
                     _ => 0,
                 };
                 INITIAL_SCREEN.store(idx, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some((k, v)) = pair.split_once('=')
+                && k == "lang"
+                && v == "fr"
+            {
+                INITIAL_LANG.store(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }
@@ -770,6 +1112,34 @@ pub fn start() {
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("stats", |s, body| {
         crate::apply_stats(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("wanted", |s, body| {
+        crate::apply_wanted(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("subtitles", |s, body| {
+        crate::apply_subtitles(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("collections", |s, body| {
+        crate::apply_collections(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("studios", |s, body| {
+        crate::apply_studios(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("import-lists", |s, body| {
+        crate::apply_import_lists(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("calendar", |s, body| {
+        crate::apply_calendar(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("roots", |s, body| {
+        crate::apply_roots(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("downloads", |s, body| {

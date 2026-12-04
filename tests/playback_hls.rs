@@ -53,6 +53,39 @@ fn make_fixture(dir: &Path) -> PathBuf {
     path
 }
 
+fn make_long_fixture(dir: &Path, seconds: u32) -> PathBuf {
+    let path = dir.join("long.mp4");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("testsrc2=duration={seconds}:size=320x240:rate=25"),
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("sine=frequency=1000:duration={seconds}"),
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&path)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg failed to build long fixture");
+    path
+}
+
 fn wait_until(mut check: impl FnMut() -> bool, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
@@ -184,6 +217,35 @@ fn hls_session_writes_playlist_and_segments_then_cleans_up() {
             "ffmpeg process should be gone"
         );
     }
+}
+
+#[test]
+fn hls_playlist_exists_while_transcode_is_running() {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg not installed");
+        return;
+    }
+    let fixture_dir = TempDir::new().unwrap();
+    let input = make_long_fixture(fixture_dir.path(), 600);
+    let base = TempDir::new().unwrap();
+
+    let mut session =
+        TranscodeSession::with_base_encoder("hls-live", base.path(), EncoderChoice::software())
+            .expect("create session");
+    session
+        .start_hls(input.to_str().unwrap())
+        .expect("start hls");
+
+    let ready = wait_until(|| session.playlist_exists(), Duration::from_secs(2));
+    assert!(
+        ready,
+        "playlist must be served as soon as segments appear, not after the whole movie"
+    );
+    assert!(
+        session.is_running(),
+        "fixture must still be transcoding when the playlist appears"
+    );
+    session.cleanup();
 }
 
 #[test]

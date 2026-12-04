@@ -16,3 +16,7 @@ url = "http://127.0.0.1:8080"
 username = "admin"
 # Prefer the environment: ONERARRT_QBIT_PASSWORD
 password = "change-me"
+
+# Remote GPU transcode needs a build with --features rrffmpeg.
+# Set ONERARRT_FFMPEG=rrffmpeg in the environment. rrffmpeg reads its own
+# config file for workers, capabilities and path maps.

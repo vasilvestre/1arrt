@@ -2,8 +2,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::config::Config;
+use crate::config::{Config, Roots};
 use crate::domain::Error;
+use sqlx::Row;
 
 pub async fn connect(cfg: &Config) -> Result<SqlitePool, Error> {
     let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", cfg.database.path.display()))
@@ -120,3 +121,67 @@ pub async fn restore(cfg: &Config, from: &Path) -> Result<Option<PathBuf>, Error
 
 // re-export for convenience
 pub use sqlx::SqlitePool;
+
+/// Load library roots persisted in the `library_roots` table.
+///
+/// Returns only the kinds that have a stored path; callers merge with config defaults.
+pub async fn load_library_roots(pool: &SqlitePool) -> Result<Roots, Error> {
+    let rows = sqlx::query("SELECT kind, path FROM library_roots")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| Error::Db(e.to_string()))?;
+    let mut roots = Roots::default();
+    for row in rows {
+        let kind: String = row.get("kind");
+        let path: String = row.get("path");
+        let pb = std::path::PathBuf::from(path);
+        match kind.as_str() {
+            "movies" => roots.movies = Some(pb),
+            "tv" => roots.tv = Some(pb),
+            "anime" => roots.anime = Some(pb),
+            "music" => roots.music = Some(pb),
+            "trash" => roots.trash = Some(pb),
+            _ => {}
+        }
+    }
+    Ok(roots)
+}
+
+/// Persist a single library root, overwriting any previous value for that kind.
+pub async fn save_library_root(pool: &SqlitePool, kind: &str, path: &str) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO library_roots (kind, path, updated_at) VALUES (?, ?, datetime('now'))
+         ON CONFLICT(kind) DO UPDATE SET path=excluded.path, updated_at=datetime('now')",
+    )
+    .bind(kind)
+    .bind(path)
+    .execute(pool)
+    .await
+    .map_err(|e| Error::Db(e.to_string()))?;
+    Ok(())
+}
+
+/// Delete a persisted library root.
+pub async fn delete_library_root(pool: &SqlitePool, kind: &str) -> Result<(), Error> {
+    sqlx::query("DELETE FROM library_roots WHERE kind = ?")
+        .bind(kind)
+        .execute(pool)
+        .await
+        .map_err(|e| Error::Db(e.to_string()))?;
+    Ok(())
+}
+
+/// Load exclusion patterns persisted in the `exclusions` table.
+pub async fn load_exclusions(
+    pool: &SqlitePool,
+) -> Result<Vec<(i64, String, Option<String>)>, Error> {
+    let rows = sqlx::query("SELECT id, pattern, kind FROM exclusions ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| Error::Db(e.to_string()))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push((row.get("id"), row.get("pattern"), row.try_get("kind").ok()));
+    }
+    Ok(out)
+}

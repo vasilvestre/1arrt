@@ -393,6 +393,33 @@ impl TmdbProvider {
             .collect())
     }
 
+    /// Resolve an external id (IMDb, TVDB) through `/find`.
+    pub async fn find_by_external_id(
+        &self,
+        external_id: &str,
+        source: &str,
+    ) -> Result<Vec<SearchCandidate>, MetadataError> {
+        let url = self.build_url(
+            &format!("/find/{external_id}"),
+            &[("external_source", source.to_string())],
+        )?;
+        let key = format!("tmdb:find:{source}:{external_id}");
+        let body = self.get_text_cached(&key, SEARCH_TTL_SECONDS, &url).await?;
+        let response: TmdbFindResponse = decode(&url, &body)?;
+        let mut out: Vec<SearchCandidate> = response
+            .movie_results
+            .into_iter()
+            .map(|result| self.movie_candidate(result))
+            .collect();
+        out.extend(
+            response
+                .tv_results
+                .into_iter()
+                .map(|result| self.series_candidate(result)),
+        );
+        Ok(out)
+    }
+
     pub async fn get_movie(&self, id: i64) -> Result<MovieMetadata, MetadataError> {
         let url = self.build_url(&format!("/movie/{id}"), &[])?;
         let key = format!("tmdb:movie:{id}");
@@ -809,6 +836,14 @@ struct TmdbMovieResult {
 struct TmdbSeriesSearchResponse {
     #[serde(default)]
     results: Vec<TmdbSeriesResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbFindResponse {
+    #[serde(default)]
+    movie_results: Vec<TmdbMovieResult>,
+    #[serde(default)]
+    tv_results: Vec<TmdbSeriesResult>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -9,6 +9,30 @@ cargo build --release
 ./check.sh
 ```
 
+`./check.sh` keeps its artifacts in `target/hot`, so it does not invalidate the
+normal `target/debug` build. It uses `cargo-nextest` when installed and falls
+back to `cargo test`.
+
+## Releases
+
+Tags starting with `v` build release artifacts on GitHub Actions. The tag must
+match the version in `Cargo.toml`.
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The release contains:
+
+- Linux on x86-64 and ARM64, linked with glibc and with musl.
+- macOS on Intel and Apple silicon.
+- Windows on x86-64.
+- `SHA256SUMS` for every archive.
+
+Each archive holds the `onerarrt` binary, `config.example.toml` and the README.
+Install `ffmpeg` on `PATH` before you run the binary.
+
 ## Run
 
 ```bash
@@ -25,6 +49,7 @@ Open `http://127.0.0.1:8096/`.
 - `[downloads.qbittorrent]`: url, username, password. Use `ONERARRT_QBIT_PASSWORD`.
 - TMDB: `ONERARRT_TMDB_API_KEY` or `tmdb_api_key` in config. v3 keys and v4 JWT both work.
 - Indexers: Settings screen, or `POST /api/v1/indexers` with `{name,kind,url,api_key}` where kind is `torznab`, `newznab` or `prowlarr`.
+- Remote GPU: build with `--features rrffmpeg`, install [rrffmpeg](https://github.com/vasilvestre/rrffmpeg) on the server, and set `ONERARRT_FFMPEG=rrffmpeg`. rrffmpeg reads its own config for workers and path maps.
 
 ## Commands
 
@@ -48,6 +73,17 @@ onerarrt mcp serve
 - Jellyfin-compatible: `/System/Info`, `/Users/AuthenticateByName`, `/Items`, `/Videos/{id}/master.m3u8`, and the rest under `/`.
 - Health: `/healthz`, `/readyz`. Metrics: `/metrics`.
 
+## Playback
+
+The web player chooses direct play when the browser supports the file container and codecs, and HLS when it does not.
+
+- The player exposes quality (`auto`, `source`, `1080p`, `720p`, `480p`, `360p`) and transcode effort (`fast`, `balanced`, `quality`).
+- `GET /api/v1/items/{id}/playback-info` returns the decision, stream URLs and the resume position.
+- `GET /api/v1/items/{id}/stream` serves the original file with HTTP Range support.
+- `GET /api/v1/items/{id}/master.m3u8` starts an fMP4 HLS transcode and returns the playlist.
+
+Browsers that do not play HLS natively need direct play. Safari and iOS play the HLS playlist without extra code.
+
 ## Hardlinks and WSL
 
 Hardlinks only work when the source and destination are on the same filesystem.
@@ -55,6 +91,28 @@ Hardlinks only work when the source and destination are on the same filesystem.
 - Keep both the download client's data and the media roots on the same filesystem.
 - In WSL2, that means keeping media under the WSL ext4 disk (for example `/home/$USER/media`), not under `/mnt/c`.
 - If qBittorrent runs on the Windows host, its files live on NTFS; onerarrt falls back to an atomic copy and logs a warning. To keep seeding, run qBittorrent inside WSL or use a shared ext4 volume.
+
+## Development
+
+Native UI hot reload (requires `dx` 0.7.10, see `rune doctor`):
+
+```bash
+rune dev
+```
+
+Web assets (wasm) build and watch:
+
+```bash
+scripts/web-build.sh onerarrt-ui --dev --watch
+# serve the folder in another terminal
+python3 -m http.server 8000 -d target/web
+```
+
+Run the server against the built assets:
+
+```bash
+cargo run -- serve
+```
 
 ## Tests
 
@@ -78,7 +136,13 @@ cargo build --release --no-default-features --features arr
 
 # Media-platform adapter (Jellyfin/Emby, implies media)
 cargo build --release --no-default-features --features platform
+
+# Media plus remote GPU dispatch through rrffmpeg (implies media)
+cargo build --release --no-default-features --features rrffmpeg
 ```
+
+The `rrffmpeg` build stays local until you set `ONERARRT_FFMPEG=rrffmpeg`.
+Without that variable every call still runs the local `ffmpeg`.
 
 At runtime, limit a full build with `ONERARRT_FEATURES` or `--features`:
 

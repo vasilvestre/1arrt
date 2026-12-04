@@ -46,3 +46,283 @@ fn ffmpeg_available() {
     sess.cleanup();
     assert!(!work.exists() || true);
 }
+
+mod playback_api {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use onerarrt::config::{Config, Database, Roots};
+    use onerarrt::{api, media};
+    use serde_json::Value;
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    fn ffmpeg_available() -> bool {
+        Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+    }
+
+    fn make_fixture(dir: &Path) -> std::path::PathBuf {
+        let path = dir.join("fixture.mp4");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=2:size=320x240:rate=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=1000:duration=2",
+                "-shortest",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&path)
+            .status()
+            .expect("run ffmpeg");
+        assert!(status.success(), "ffmpeg failed to build fixture");
+        path
+    }
+
+    async fn body_json(response: axum::http::Response<Body>) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    }
+
+    async fn setup() -> (axum::Router, String, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("movies");
+        fs::create_dir_all(root.join("Foo (2020)")).unwrap();
+        let media_dir = root.join("Foo (2020)");
+        let media_path = make_fixture(&media_dir);
+        fs::rename(&media_path, media_dir.join("Foo (2020).mp4")).unwrap();
+
+        let db_path = dir.path().join("t.db");
+        let cfg = Config {
+            bind: "127.0.0.1:8096".into(),
+            roots: Roots {
+                movies: Some(root.clone()),
+                ..Default::default()
+            },
+            database: Database { path: db_path },
+            downloads: Default::default(),
+            tmdb_api_key: None,
+            completed_downloads: None,
+        };
+        onerarrt::db::migrate(&cfg).await.unwrap();
+        let pool = onerarrt::db::connect(&cfg).await.unwrap();
+        media::scan::run(&pool, &cfg, false).await.unwrap();
+        let state = api::AppState::from_pool_with_config(pool, &cfg)
+            .await
+            .unwrap();
+        let app = api::router_with_state(state);
+
+        let items = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/items")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let items = body_json(items).await;
+        let id = items[0]["id"].as_str().expect("item id").to_string();
+        (app, id, dir)
+    }
+
+    #[tokio::test]
+    async fn playback_info_reports_direct_play_and_range_streams() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup().await;
+
+        let info = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/items/{id}/playback-info"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(info.status(), StatusCode::OK);
+        let info = body_json(info).await;
+        assert_eq!(info["mode"], "direct");
+        assert_eq!(info["direct_play"], true);
+        assert_eq!(info["container"], "mp4");
+        assert_eq!(info["video_codec"], "h264");
+        assert!(info["duration_seconds"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(info["stream_url"].as_str().unwrap().contains("/stream"));
+        assert!(info["hls_url"].as_str().unwrap().contains("master.m3u8"));
+
+        let capped = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/v1/items/{id}/playback-info?quality=720p&speed=fast"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(capped.status(), StatusCode::OK);
+        let capped = body_json(capped).await;
+        assert_eq!(capped["mode"], "transcode");
+        assert_eq!(capped["quality"], "720p");
+        assert_eq!(capped["speed"], "fast");
+        assert!(
+            capped["hls_url"]
+                .as_str()
+                .unwrap()
+                .contains("quality=720p&speed=fast")
+        );
+
+        let stream = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/items/{id}/stream"))
+                    .header(header::RANGE, "bytes=0-9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            stream.headers().get(header::ACCEPT_RANGES).unwrap(),
+            "bytes"
+        );
+        assert!(
+            stream
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("bytes 0-9/"),
+            "unexpected content range"
+        );
+        let bytes = axum::body::to_bytes(stream.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn transcode_playlist_and_segments_are_served() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup().await;
+
+        let master = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/v1/items/{id}/master.m3u8?quality=360p&speed=fast"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = master.status();
+        let content_type = master.headers().get(header::CONTENT_TYPE).cloned();
+        let bytes = axum::body::to_bytes(master.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "playlist body: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(content_type.unwrap(), "application/vnd.apple.mpegurl");
+        let playlist = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(playlist.starts_with("#EXTM3U"));
+        assert!(playlist.contains("#EXTINF"), "playlist: {playlist}");
+
+        let segment = playlist
+            .lines()
+            .map(str::trim)
+            .find(|line| line.ends_with(".m4s"))
+            .expect("segment entry");
+        let segment_path = format!("/api/v1/items/{id}/{segment}");
+        let segment = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(segment_path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(segment.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(segment.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(!bytes.is_empty());
+
+        let stopped = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/items/{id}/transcode/stop"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stopped.status(), StatusCode::OK);
+    }
+}
+
+#[test]
+fn hardware_encoder_adds_decode_flags() {
+    use onerarrt::media::streaming::EncoderChoice;
+    let nvenc = EncoderChoice {
+        name: "h264_nvenc".into(),
+        hardware: true,
+    };
+    assert_eq!(
+        nvenc.decode_args(),
+        vec!["-hwaccel".to_string(), "cuda".to_string()]
+    );
+    let vaapi = EncoderChoice {
+        name: "h264_vaapi".into(),
+        hardware: true,
+    };
+    assert_eq!(
+        vaapi.decode_args(),
+        vec!["-hwaccel".to_string(), "vaapi".to_string()]
+    );
+    assert!(EncoderChoice::software().decode_args().is_empty());
+}

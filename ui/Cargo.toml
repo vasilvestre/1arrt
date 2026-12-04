@@ -7,11 +7,31 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+hot = ["rune/hot"]
+
 [dependencies]
 rune.workspace = true
 rune-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# The workspace dependency trims Rune for the browser. Native windows need the
+# platform defaults (X11, fonts, accessibility) that web builds leave out. Spell
+# them out: Cargo rejects Rune's own default list because it forwards
+# `rune-gpu/default` and friends, which are not consumer-visible feature names.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = [
+    "accessibility",
+    "dbus",
+    "embedded-fonts",
+    "hunspell",
+    "ogg-audio",
+    "png",
+    "svg",
+    "wayland-csd-title",
+    "x11",
+] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true

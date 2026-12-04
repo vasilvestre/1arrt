@@ -5,24 +5,29 @@ pub mod db;
 pub mod domain;
 #[cfg(feature = "arr")]
 pub mod download;
-pub mod features;
 #[cfg(feature = "media")]
 pub mod import;
-#[cfg(feature = "media")]
-pub mod importer;
 #[cfg(feature = "arr")]
 pub mod indexers;
 #[cfg(feature = "platform")]
 pub mod jellyfin;
-pub mod mcp;
 #[cfg(feature = "media")]
 pub mod media;
 #[cfg(feature = "media")]
 pub mod naming;
 #[cfg(feature = "arr")]
 pub mod quality;
-#[cfg(feature = "arr")]
-pub mod rss;
-#[cfg(feature = "media")]
-pub mod streaming;
 pub mod web;
+
+// Stable crate-level re-exports keep external paths working after the modules
+// moved into their parent directories.
+pub use api::mcp;
+pub use config::features;
+pub use config::ffmpeg;
+#[cfg(feature = "media")]
+pub use import::importer;
+#[cfg(feature = "arr")]
+pub use indexers::rss;
+#[cfg(feature = "media")]
+pub use media::streaming;
+pub use web::notifications;

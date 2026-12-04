@@ -1,0 +1,480 @@
+use crate::{PlaybackState, State, format_time};
+use rune::{Cx, El, Player, PlayerState, SurfaceFit, col, el, row, text};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Slider};
+
+const RATES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
+const QUALITIES: [&str; 6] = ["auto", "source", "1080p", "720p", "480p", "360p"];
+const SPEEDS: [&str; 3] = ["fast", "balanced", "quality"];
+
+/// Start playback for one item and open the player screen.
+pub fn open(state: &mut State, item_id: String) {
+    let Some(item) = state
+        .library
+        .iter()
+        .find(|candidate| candidate.id == item_id)
+    else {
+        return;
+    };
+    let quality = if state.playback.quality.is_empty() {
+        "auto".to_string()
+    } else {
+        state.playback.quality.clone()
+    };
+    let speed = if state.playback.speed.is_empty() {
+        "balanced".to_string()
+    } else {
+        state.playback.speed.clone()
+    };
+    state.playback = PlaybackState {
+        item_id: Some(item.id.clone()),
+        title: item.title.clone(),
+        subtitle: format!("{} / {}", item.kind, item.year_label()),
+        mode: "auto".to_string(),
+        quality,
+        speed,
+        loading: true,
+        ..Default::default()
+    };
+    state.screen = crate::Screen::Player;
+    load(state);
+}
+
+/// Fetch playback info for the selected item and rebuild the player.
+pub fn load(state: &mut State) {
+    let Some(id) = state.playback.item_id.clone() else {
+        return;
+    };
+    let quality = state.playback.quality.clone();
+    let speed = state.playback.speed.clone();
+    state.playback.loading = true;
+    state.playback.error = None;
+    let path = format!("items/{id}/playback-info?quality={quality}&speed={speed}");
+    crate::client::spawn_get(&path, |state, body| apply_info(state, &body));
+}
+
+fn apply_info(state: &mut State, body: &str) {
+    state.playback.loading = false;
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        state.playback.error = Some("playback info failed".to_string());
+        return;
+    };
+    if let Some(error) = value["error"].as_str() {
+        state.playback.error = Some(error.to_string());
+        return;
+    }
+    state.playback.mode = value["mode"].as_str().unwrap_or("direct").to_string();
+    state.playback.quality = value["quality"].as_str().unwrap_or("auto").to_string();
+    state.playback.speed = value["speed"].as_str().unwrap_or("balanced").to_string();
+    state.playback.container = value["container"].as_str().unwrap_or("").to_string();
+    state.playback.video_codec = value["video_codec"].as_str().unwrap_or("").to_string();
+    state.playback.direct_capable = value["direct_capable"].as_bool().unwrap_or(false);
+    state.playback.duration = value["duration_seconds"].as_f64().unwrap_or(0.0);
+    state.playback.resume_seconds = value["resume_seconds"].as_f64().unwrap_or(0.0);
+    state.playback.stream_url = value["stream_url"].as_str().map(str::to_string);
+    state.playback.hls_url = value["hls_url"].as_str().map(str::to_string);
+    state.status = format!("{} / {}", state.playback.mode, state.playback.quality);
+    build_player(state);
+}
+
+fn build_player(state: &mut State) {
+    let Some(url) = state.playback.target_url().map(str::to_string) else {
+        state.playback.error = Some("no stream URL returned".to_string());
+        return;
+    };
+    let previous = state.playback.player.take();
+    let volume = previous.as_ref().map(Player::volume).unwrap_or(0.8);
+    let muted = previous.as_ref().map(Player::muted).unwrap_or(true);
+    let rate = previous.as_ref().map(Player::rate).unwrap_or(1.0);
+    let position = previous
+        .as_ref()
+        .map(Player::time)
+        .unwrap_or(state.playback.resume_seconds);
+    if let Some(old) = previous {
+        old.pause();
+    }
+    let player = Player::url(url);
+    player.set_volume(volume);
+    player.set_rate(rate);
+    // Browsers only autoplay muted media without a gesture; the controls unmute.
+    player.set_muted(muted);
+    let resume = if position > 1.0 {
+        position
+    } else {
+        state.playback.resume_seconds
+    };
+    if resume > 1.0 {
+        player.seek(resume);
+    }
+    player.play();
+    state.playback.player = Some(player);
+}
+
+/// Save the current position and stop the local player plus its transcode.
+pub fn stop(state: &mut State) {
+    save(state);
+    if let Some(player) = state.playback.player.take() {
+        player.pause();
+    }
+    if let Some(id) = state.playback.item_id.clone() {
+        crate::client::spawn_post_json(
+            &format!("items/{id}/transcode/stop"),
+            "{}".into(),
+            |_, _| {},
+        );
+    }
+}
+
+/// Persist the current position. A position near the end marks the item watched.
+pub fn save(state: &mut State) {
+    let (Some(id), Some(player)) = (
+        state.playback.item_id.clone(),
+        state.playback.player.as_ref(),
+    ) else {
+        return;
+    };
+    let position = player.time();
+    if position < 1.0 {
+        return;
+    }
+    let watched = state.playback.duration > 0.0 && position >= state.playback.duration - 5.0;
+    let body = serde_json::json!({
+        "position_seconds": position,
+        "watched": watched,
+    })
+    .to_string();
+    crate::client::spawn_post_json(&format!("items/{id}/playback"), body, |_, _| {});
+}
+
+pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
+    let _ = cx;
+    if state.playback.item_id.is_none() {
+        return crate::components::empty_state(
+            kit,
+            "Nothing to play",
+            "Open a movie or episode and press Play.",
+        );
+    }
+
+    let player = state.playback.player.as_ref();
+    let mode_badge = match state.playback.mode.as_str() {
+        "direct" => Badge::new("Direct play")
+            .variant(BadgeVariant::Accent)
+            .build(kit),
+        "transcode" => Badge::new("HLS transcode")
+            .variant(BadgeVariant::Subtle)
+            .build(kit),
+        _ => Badge::new("Auto").variant(BadgeVariant::Subtle).build(kit),
+    };
+    let title_bar = row()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .px(16.0)
+        .py(8.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(
+            col()
+                .gap(2.0)
+                .child(
+                    text(state.playback.title.clone())
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    text(state.playback.subtitle.clone())
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                ),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(mode_badge)
+                .child(
+                    Badge::new(state.playback.quality.to_uppercase())
+                        .variant(BadgeVariant::Subtle)
+                        .build(kit),
+                )
+                .child(
+                    Badge::new(state.playback.speed.clone())
+                        .variant(BadgeVariant::Subtle)
+                        .build(kit),
+                ),
+        );
+
+    let ratio = player
+        .and_then(Player::natural_size)
+        .map(|(width, height)| width as f32 / height.max(1) as f32)
+        .unwrap_or(16.0 / 9.0);
+    let mut video = el()
+        .key("video")
+        .w_full()
+        .aspect_ratio(ratio)
+        .radius(kit.radius.md)
+        .fill(kit.c.bg_deep)
+        .border(1.0, kit.c.border_muted);
+    if let Some(player) = player {
+        video = video.video(player, SurfaceFit::Fit);
+    } else {
+        video = video.center().child(
+            col()
+                .gap(4.0)
+                .items_center()
+                .child(
+                    text(if state.playback.loading {
+                        "Loading stream..."
+                    } else {
+                        "No stream attached"
+                    })
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_muted),
+                )
+                .child(
+                    text(
+                        state
+                            .playback
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "Press Play to start".to_string()),
+                    )
+                    .font(kit.ty.small)
+                    .color(kit.c.text_faint),
+                ),
+        );
+    }
+
+    let state_label = player
+        .map(|player| match player.state() {
+            PlayerState::Loading => "Loading".to_string(),
+            PlayerState::Playing => "Playing".to_string(),
+            PlayerState::Ready => "Paused".to_string(),
+            PlayerState::Ended => "Ended".to_string(),
+            PlayerState::Failed(error) => format!("Failed: {error}"),
+            _ => String::new(),
+        })
+        .unwrap_or_else(|| "Idle".to_string());
+
+    let current = player.map(Player::time).unwrap_or(0.0);
+    let duration = player
+        .and_then(Player::duration)
+        .filter(|value| *value > 0.0)
+        .unwrap_or(state.playback.duration);
+
+    let play_pause = Button::new(if player.is_some_and(Player::is_playing) {
+        "Pause"
+    } else {
+        "Play"
+    })
+    .variant(ButtonVariant::Submit)
+    .on_press(|state: &mut State| {
+        if let Some(player) = state.playback.player.as_ref() {
+            if player.is_playing() {
+                player.pause();
+                save(state);
+            } else {
+                player.play();
+            }
+        } else {
+            load(state);
+        }
+    })
+    .build(kit);
+    let stop_button = Button::new("Stop")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|state: &mut State| stop(state))
+        .build(kit);
+    let back = Button::new("-10s")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|state: &mut State| {
+            if let Some(player) = state.playback.player.as_ref() {
+                player.seek((player.time() - 10.0).max(0.0));
+            }
+        })
+        .build(kit);
+    let forward = Button::new("+30s")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|state: &mut State| {
+            if let Some(player) = state.playback.player.as_ref() {
+                player.seek(player.time() + 30.0);
+            }
+        })
+        .build(kit);
+
+    let seek = Slider::new("seek", current as f32)
+        .range(0.0..=duration.max(1.0) as f32)
+        .width(360.0)
+        .label("Seek")
+        .hide_label()
+        .value_text(format!(
+            "{} / {}",
+            format_time(current),
+            format_time(duration)
+        ))
+        .on_change(|state: &mut State, value, done| {
+            if let Some(player) = state.playback.player.as_ref() {
+                if done {
+                    player.seek(value as f64);
+                } else {
+                    player.seek_fast(value as f64);
+                }
+            }
+        })
+        .build(kit);
+
+    let muted = player.map(Player::muted).unwrap_or(true);
+    let mute = Button::new(if muted { "Unmute" } else { "Mute" })
+        .variant(if muted {
+            ButtonVariant::Outline
+        } else {
+            ButtonVariant::Ghost
+        })
+        .on_press(|state: &mut State| {
+            if let Some(player) = state.playback.player.as_ref() {
+                player.set_muted(!player.muted());
+            }
+        })
+        .build(kit);
+
+    let volume_value = player.map(Player::volume).unwrap_or(0.8);
+    let volume = Slider::new("volume", volume_value)
+        .range(0.0..=1.0)
+        .width(120.0)
+        .label("Volume")
+        .hide_label()
+        .on_change(|state: &mut State, value, _done| {
+            if let Some(player) = state.playback.player.as_ref() {
+                player.set_volume(value);
+                if value > 0.0 && player.muted() {
+                    player.set_muted(false);
+                }
+            }
+        })
+        .build(kit);
+
+    let fullscreen = Button::new("Fullscreen")
+        .variant(ButtonVariant::GhostMuted)
+        .on_press_tx(|_: &mut State, tx| tx.toggle_full_screen())
+        .build(kit);
+
+    let controls = row()
+        .w_full()
+        .gap(12.0)
+        .items_center()
+        .px(16.0)
+        .py(8.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(play_pause)
+        .child(back)
+        .child(forward)
+        .child(stop_button)
+        .child(seek)
+        .child(mute)
+        .child(volume)
+        .child(fullscreen);
+
+    let current_rate = player.map(Player::rate).unwrap_or(1.0);
+    let rate_row = chips(
+        kit,
+        "Speed",
+        RATES.iter().map(|rate| {
+            (format!("{rate}x"), (current_rate - rate).abs() < 0.01, {
+                let rate = *rate;
+                Box::new(move |state: &mut State| {
+                    if let Some(player) = state.playback.player.as_ref() {
+                        player.set_rate(rate);
+                    }
+                }) as Box<dyn Fn(&mut State)>
+            })
+        }),
+    );
+
+    let quality_row = chips(
+        kit,
+        "Quality",
+        QUALITIES.iter().map(|quality| {
+            (quality.to_string(), state.playback.quality == *quality, {
+                let quality = quality.to_string();
+                Box::new(move |state: &mut State| {
+                    if state.playback.quality == quality {
+                        return;
+                    }
+                    save(state);
+                    state.playback.quality = quality.clone();
+                    load(state);
+                }) as Box<dyn Fn(&mut State)>
+            })
+        }),
+    );
+
+    let speed_row = chips(
+        kit,
+        "Transcode",
+        SPEEDS.iter().map(|speed| {
+            (speed.to_string(), state.playback.speed == *speed, {
+                let speed = speed.to_string();
+                Box::new(move |state: &mut State| {
+                    if state.playback.speed == speed {
+                        return;
+                    }
+                    save(state);
+                    state.playback.speed = speed.clone();
+                    load(state);
+                }) as Box<dyn Fn(&mut State)>
+            })
+        }),
+    );
+
+    let status = row()
+        .w_full()
+        .justify_between()
+        .child(
+            text(format!(
+                "{state_label} / {} / {}",
+                state.playback.container, state.playback.video_codec
+            ))
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
+        )
+        .child(
+            text(state.playback.error.clone().unwrap_or_default())
+                .font(kit.ty.small)
+                .color(kit.c.text_faint),
+        );
+
+    col()
+        .w_full()
+        .gap(16.0)
+        .child(title_bar)
+        .child(video)
+        .child(controls)
+        .child(rate_row)
+        .child(quality_row)
+        .child(speed_row)
+        .child(status)
+}
+
+type ChipAction = Box<dyn Fn(&mut State)>;
+
+fn chips(kit: &Kit, label: &str, items: impl Iterator<Item = (String, bool, ChipAction)>) -> El {
+    let mut row = row().w_full().gap(8.0).items_center().child(
+        text(format!("{label}:"))
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
+    );
+    for (title, active, action) in items {
+        let button = Button::new(title)
+            .variant(if active {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Outline
+            })
+            .on_press(move |state: &mut State| action(state))
+            .build(kit);
+        row = row.child(button);
+    }
+    row
+}

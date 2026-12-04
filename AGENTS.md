@@ -11,3 +11,9 @@ Rules for agents working in this repository.
 - Interoperability and replacement design is the target: see `docs/interop.md`.
 - Feature flags gate optional parts (media, arr, platform). Every new platform and optional module must be added behind a feature flag and stay buildable with `--no-default-features`.
 - Any new shared UI component in `ui/src/components.rs` or `rune-kit` usage pattern, or any visual change to an existing one, must be reflected in `ui/examples/gallery.rs` (run with `cargo run --example gallery -p onerarrt-ui`). That file is the component book: it must stay the single place to see every shared piece live.
+- Run [`deslop-please`](https://github.com/deterministic-machines/deslop-please) to check for sloppy code structure.
+- Errors flagged by `deslop-please` must be fixed from first principles, don't do mechanical moves to hide them.
+    - `module-cycle` & `tangle`: what is the indented layer of abstraction? Which module should be at which layer?
+    - `field-leak` & `shallow-module`: Why we have these fields/functions at all? What are the patterns of use? Can they be hidden behind a narrow interface? Don't fix each leak one at a time, fix them holistically.
+    - `time-in-test`: what is the test waiting for? Wait for that itself, or pass the clock in and let the test set it.
+    - Draw a diagram to help user understand the before and proposed after structure.

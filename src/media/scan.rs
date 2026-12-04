@@ -36,6 +36,13 @@ pub async fn run_with_progress(
         });
     }
 
+    let exclusions: Vec<String> = crate::db::load_exclusions(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| entry.1)
+        .collect();
+
     for root in cfg.all_roots() {
         if !root.exists() {
             continue;
@@ -49,6 +56,27 @@ pub async fn run_with_progress(
                 continue;
             }
             let path = entry.path();
+            let path_str = path.to_string_lossy();
+            if exclusions
+                .iter()
+                .any(|pat| !pat.is_empty() && path_str.contains(pat))
+            {
+                continue;
+            }
+
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if matches!(ext.as_str(), "srt" | "ass" | "ssa" | "vtt" | "sub") {
+                let _ = sqlx::query("INSERT OR IGNORE INTO subtitles (path, format) VALUES (?, ?)")
+                    .bind(path_str.to_string())
+                    .bind(ext.clone())
+                    .execute(pool)
+                    .await;
+                continue;
+            }
+
             let meta = match std::fs::metadata(path) {
                 Ok(m) => m,
                 Err(_) => continue,
@@ -115,6 +143,29 @@ pub async fn run_with_progress(
             .execute(pool)
             .await
             .map_err(|e| Error::Db(e.to_string()))?;
+
+            if matches!(item.kind, MediaKind::Series | MediaKind::Anime)
+                && let Some((season, episode)) = parse_episode_number(&item.title)
+            {
+                let parent = path.parent().unwrap_or(path);
+                let series_id = MediaItem::stable_id(&parent.to_string_lossy()).to_string();
+                let episode_id = MediaItem::stable_id(&format!("{}:{}", series_id, item.title));
+                let _ = sqlx::query(
+                    "INSERT INTO episodes (id, series_id, season, episode, title, path)
+                     VALUES (?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(path) DO UPDATE SET
+                       series_id=excluded.series_id, season=excluded.season,
+                       episode=excluded.episode, title=excluded.title",
+                )
+                .bind(episode_id.to_string())
+                .bind(series_id)
+                .bind(season)
+                .bind(episode)
+                .bind(&item.title)
+                .bind(item.path.to_string_lossy().to_string())
+                .execute(pool)
+                .await;
+            }
             files_changed += 1;
         }
 
@@ -160,5 +211,29 @@ fn classify(path: &Path) -> MediaKind {
         MediaKind::Series
     } else {
         MediaKind::Movie
+    }
+}
+
+/// Parse `S01E02` (case-insensitive) from a filename stem.
+fn parse_episode_number(name: &str) -> Option<(i32, i32)> {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"(?i)s(\d{1,3})[ ._-]?e(\d{1,4})").unwrap());
+    let caps = re.captures(name)?;
+    let season = caps.get(1)?.as_str().parse().ok()?;
+    let episode = caps.get(2)?.as_str().parse().ok()?;
+    Some((season, episode))
+}
+
+#[cfg(test)]
+mod episode_tests {
+    use super::parse_episode_number;
+
+    #[test]
+    fn parses_common_episode_patterns() {
+        assert_eq!(parse_episode_number("Show.S01E02.1080p"), Some((1, 2)));
+        assert_eq!(parse_episode_number("Show - s3e10"), Some((3, 10)));
+        assert_eq!(parse_episode_number("Show.S01E02E03"), Some((1, 2)));
+        assert_eq!(parse_episode_number("Random Movie"), None);
     }
 }

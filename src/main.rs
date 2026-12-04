@@ -225,7 +225,7 @@ async fn main() -> anyhow::Result<()> {
             }
             checks.insert("roots".into(), serde_json::Value::Object(roots));
 
-            let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            let ffmpeg_ok = std::process::Command::new(onerarrt::ffmpeg::program())
                 .arg("-version")
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

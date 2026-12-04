@@ -757,3 +757,5 @@ mod tests {
         );
     }
 }
+
+pub mod rss;

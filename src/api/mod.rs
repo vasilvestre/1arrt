@@ -1,3 +1,54 @@
+pub mod mcp;
+
+pub mod system;
+use system::*;
+
+#[cfg(feature = "arr")]
+pub mod requests;
+#[cfg(feature = "arr")]
+use requests::*;
+
+pub mod extras;
+pub mod users;
+use extras::*;
+use users::*;
+#[cfg(feature = "arr")]
+pub mod arr_compat;
+#[cfg(feature = "arr")]
+pub mod blacklist;
+#[cfg(feature = "arr")]
+pub mod cutoff;
+#[cfg(feature = "arr")]
+pub mod release_settings;
+#[cfg(feature = "arr")]
+pub mod seerr;
+#[cfg(feature = "arr")]
+use arr_compat::*;
+#[cfg(feature = "arr")]
+use blacklist::*;
+#[cfg(feature = "arr")]
+use cutoff::*;
+#[cfg(feature = "arr")]
+use release_settings::*;
+#[cfg(feature = "arr")]
+use seerr::*;
+#[cfg(feature = "media")]
+pub mod metadata;
+#[cfg(feature = "media")]
+use metadata::*;
+#[cfg(feature = "media")]
+pub mod playback;
+#[cfg(feature = "media")]
+use playback::*;
+#[cfg(feature = "media")]
+pub mod subtitles;
+#[cfg(feature = "media")]
+use subtitles::*;
+#[cfg(feature = "media")]
+pub mod sync;
+#[cfg(feature = "media")]
+use sync::*;
+
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -21,6 +72,7 @@ use crate::indexers::{self, Indexer, IndexerConfig, IndexerKind, LocalTestIndexe
 use crate::media::matching::{
     CONFIRMATION_THRESHOLD, Match, MatchClass, MatchQuery, best_match, score,
 };
+#[cfg(feature = "media")]
 use crate::media::metadata::{
     MetadataCache, MetadataError, MovieMetadata, SearchCandidate, SeasonMetadata, SeriesMetadata,
     TmdbProvider,
@@ -39,11 +91,16 @@ pub struct AppState {
     #[cfg(feature = "arr")]
     pub download_client_cfgs: Arc<Mutex<Vec<DownloadClientCfg>>>,
     pub completed_downloads: Arc<Mutex<Option<std::path::PathBuf>>>,
+    pub roots: Arc<Mutex<crate::config::Roots>>,
     pub library_root: Option<std::path::PathBuf>,
     pub scan_roots: Vec<std::path::PathBuf>,
     /// TMDB client. `None` when `ONERARRT_TMDB_API_KEY` is unset.
+    #[cfg(feature = "media")]
     pub tmdb: Option<Arc<TmdbProvider>>,
+    #[cfg(feature = "media")]
     pub scan_progress: Arc<tokio::sync::broadcast::Sender<crate::domain::ScanProgress>>,
+    #[cfg(feature = "media")]
+    pub playback: Arc<crate::media::streaming::PlaybackService>,
     pub config: Option<crate::config::Config>,
 }
 
@@ -60,12 +117,15 @@ impl Default for AppState {
             #[cfg(feature = "arr")]
             download_client_cfgs: Arc::new(Mutex::new(Vec::new())),
             completed_downloads: Arc::new(Mutex::new(None)),
+            roots: Arc::new(Mutex::new(crate::config::Roots::default())),
             library_root: None,
             scan_roots: Vec::new(),
             #[cfg(feature = "media")]
             tmdb: None,
             #[cfg(feature = "media")]
             scan_progress: Arc::new(tokio::sync::broadcast::channel(64).0),
+            #[cfg(feature = "media")]
+            playback: Arc::new(crate::media::streaming::PlaybackService::new()),
             config: None,
         }
     }
@@ -108,12 +168,15 @@ impl AppState {
             #[cfg(feature = "arr")]
             download_client_cfgs: Arc::new(Mutex::new(download_clients)),
             completed_downloads: Arc::new(Mutex::new(None)),
+            roots: Arc::new(Mutex::new(crate::config::Roots::default())),
             library_root: None,
             scan_roots: Vec::new(),
             #[cfg(feature = "media")]
             tmdb: None,
             #[cfg(feature = "media")]
             scan_progress: Arc::new(tokio::sync::broadcast::channel(64).0),
+            #[cfg(feature = "media")]
+            playback: Arc::new(crate::media::streaming::PlaybackService::new()),
             config: None,
         })
     }
@@ -128,6 +191,7 @@ impl AppState {
     ) -> Result<Self, Error> {
         #[cfg(feature = "media")]
         let cache_pool = db.clone();
+        let db_for_roots = db.clone();
         let mut state = Self::from_pool(db).await?;
         // config fallback
         #[cfg(feature = "arr")]
@@ -145,37 +209,66 @@ impl AppState {
                     category: None,
                 };
                 state.download_client_cfgs.lock().unwrap().push(cfgc);
-                let mut client = crate::download::QBittorrentClient::new(
+                let client = crate::download::QBittorrentClient::with_paths(
                     q.url.clone(),
                     q.username.clone(),
                     password,
+                    q.save_path.clone(),
+                    q.category.clone(),
                 );
-                client.save_path = q.save_path.clone();
-                client.category = q.category.clone();
                 state.download_client = Arc::new(Mutex::new(Some(Arc::new(client))));
             }
         } else {
             // rebuild client from persisted cfg
             if let Some(c) = state.download_client_cfgs.lock().unwrap().first() {
                 let password = c.password.clone().unwrap_or_default();
-                let mut client = crate::download::QBittorrentClient::new(
+                let client = crate::download::QBittorrentClient::with_paths(
                     c.url.clone(),
                     c.username.clone().unwrap_or_default(),
                     password,
+                    c.save_path.clone(),
+                    c.category.clone(),
                 );
-                client.save_path = c.save_path.clone();
-                client.category = c.category.clone();
                 state.download_client = Arc::new(Mutex::new(Some(Arc::new(client))));
             }
         }
         if cfg.completed_downloads.is_some() {
             *state.completed_downloads.lock().unwrap() = cfg.completed_downloads.clone();
         }
-        if state.library_root.is_none() {
-            state.library_root = cfg.roots.movies.clone();
+        // Merge persisted library roots (DB) over config.toml roots.
+        if let Ok(db_roots) = crate::db::load_library_roots(&db_for_roots).await {
+            let mut merged = cfg.roots.clone();
+            if db_roots.movies.is_some() {
+                merged.movies = db_roots.movies;
+            }
+            if db_roots.tv.is_some() {
+                merged.tv = db_roots.tv;
+            }
+            if db_roots.anime.is_some() {
+                merged.anime = db_roots.anime;
+            }
+            if db_roots.music.is_some() {
+                merged.music = db_roots.music;
+            }
+            if db_roots.trash.is_some() {
+                merged.trash = db_roots.trash;
+            }
+            *state.roots.lock().unwrap() = merged.clone();
+            let mut cfg = cfg.clone();
+            cfg.roots = merged;
+            state.config = Some(cfg.clone());
+            state.scan_roots = cfg.all_roots();
+            if state.library_root.is_none() {
+                state.library_root = cfg.roots.movies.clone();
+            }
+        } else {
+            *state.roots.lock().unwrap() = cfg.roots.clone();
+            state.config = Some(cfg.clone());
+            state.scan_roots = cfg.all_roots();
+            if state.library_root.is_none() {
+                state.library_root = cfg.roots.movies.clone();
+            }
         }
-        state.scan_roots = cfg.all_roots();
-        state.config = Some(cfg.clone());
         #[cfg(feature = "media")]
         {
             let key = cfg
@@ -218,7 +311,7 @@ fn tmdb_from_key(
 
 #[cfg(feature = "arr")]
 #[derive(Deserialize)]
-struct IndexerReq {
+pub(crate) struct IndexerReq {
     name: String,
     #[serde(default)]
     kind: IndexerKind,
@@ -257,7 +350,7 @@ impl IndexerReq {
 
 #[cfg(feature = "arr")]
 #[derive(Deserialize)]
-struct TestIndexerReq {
+pub(crate) struct TestIndexerReq {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -285,7 +378,7 @@ impl TestIndexerReq {
 }
 
 #[derive(Deserialize)]
-struct SearchQuery {
+pub(crate) struct SearchQuery {
     q: Option<String>,
     indexer: Option<String>,
     profile: Option<String>,
@@ -302,8 +395,88 @@ pub fn router_with_state(state: AppState) -> Router {
         .route("/api/v1/tasks", get(list_tasks))
         .route("/api/v1/items", get(list_items))
         .route("/api/v1/items/latest", get(list_latest))
-        .route("/api/v1/items/{id}", get(get_item))
+        .route("/api/v1/items/{id}", get(get_item).delete(delete_item))
+        .route("/api/v1/items/{id}/monitor", post(set_monitor_mode))
+        .route("/api/v1/items/{id}/nfo", get(read_nfo).post(write_nfo))
+        .route("/api/v1/items/{id}/identify", post(identify_item))
+        .route("/api/v1/items/{id}/profile", post(set_item_profile))
+        .route("/api/v1/items/{id}/subtitles", get(list_item_subtitles))
+        .route(
+            "/api/v1/items/{id}/playback",
+            get(get_playback).post(set_playback),
+        )
+        .route("/api/v1/items/bulk", post(bulk_edit_items))
         .route("/api/v1/stats", get(stats))
+        .route(
+            "/api/v1/users/{user}/libraries",
+            get(list_user_libraries).post(set_user_libraries),
+        )
+        .route(
+            "/api/v1/users/{user}/settings",
+            get(get_user_settings).post(set_user_settings),
+        )
+        .route("/api/v1/users/{user}/quota", get(get_quota).post(set_quota))
+        .route(
+            "/api/v1/users/{user}/watchlist",
+            get(list_watchlist).post(add_watchlist),
+        )
+        .route(
+            "/api/v1/users/{user}/watchlist/import",
+            post(import_watchlist),
+        )
+        .route("/api/v1/free-space", get(free_space))
+        .route(
+            "/api/v1/release-profiles",
+            get(list_release_profiles).post(add_release_profile),
+        )
+        .route(
+            "/api/v1/release-profiles/{id}",
+            delete(delete_release_profile),
+        )
+        .route(
+            "/api/v1/import-lists",
+            get(list_import_lists).post(add_import_list),
+        )
+        .route("/api/v1/import-lists/{id}", delete(delete_import_list))
+        .route("/api/v1/import-lists/{id}/sync", post(sync_import_list))
+        .route(
+            "/api/v1/collections",
+            get(list_collections).post(create_collection),
+        )
+        .route("/api/v1/collections/{id}", delete(delete_collection))
+        .route("/api/v1/collections/{id}/items", post(add_collection_item))
+        .route("/api/v1/studios", get(list_studios).post(create_studio))
+        .route("/api/v1/studios/{id}", delete(delete_studio))
+        .route(
+            "/api/v1/scheduled-tasks",
+            get(list_scheduled_tasks).post(add_scheduled_task),
+        )
+        .route(
+            "/api/v1/scheduled-tasks/{id}",
+            delete(delete_scheduled_task),
+        )
+        .route("/api/v1/subtitles", get(list_subtitles))
+        .route(
+            "/api/v1/notifications",
+            get(list_notifications).post(add_notification),
+        )
+        .route("/api/v1/notifications/{id}", delete(delete_notification))
+        .route("/api/v1/wanted", get(list_wanted))
+        .route("/api/v1/calendar", get(list_calendar))
+        .route("/api/v1/issues", get(list_issues).post(create_issue))
+        .route("/api/v1/history", get(list_history))
+        .route(
+            "/api/v1/exclusions",
+            get(list_exclusions).post(add_exclusion),
+        )
+        .route("/api/v1/exclusions/{id}", delete(delete_exclusion))
+        .route("/api/v1/tags", get(list_tags).post(create_tag))
+        .route("/api/v1/tags/{id}", delete(delete_tag))
+        .route(
+            "/api/v1/items/{id}/tags",
+            get(list_item_tags).post(add_item_tag),
+        )
+        .route("/api/v1/items/{id}/tags/{tag_id}", delete(remove_item_tag))
         .route("/api/v1/version", get(version))
         .route("/api/v1/openapi.json", get(openapi))
         .route("/api/v1/capabilities", get(capabilities))
@@ -333,6 +506,45 @@ pub fn router_with_state(state: AppState) -> Router {
             )
             .route("/api/v1/download-clients/test", post(test_download_client))
             .route("/api/v1/requests", get(list_requests).post(create_request))
+            .route("/api/v1/cutoff-unmet", get(cutoff_unmet))
+            .route("/api/v3/movie", get(v3_movies))
+            .route("/api/v3/series", get(v3_series))
+            .route("/api/v3/queue", get(v3_queue))
+            .route("/api/v3/history", get(v3_history))
+            .route("/api/v3/calendar", get(v3_calendar))
+            .route("/api/v3/wanted/missing", get(v3_wanted_missing))
+            .route("/api/v3/system/status", get(v3_system_status))
+            .route(
+                "/api/v3/command",
+                get(v3_command_list).post(v3_command_create),
+            )
+            .route("/api/v3/command/{id}", get(v3_command_get))
+            .route("/api/v3/rootfolder", get(v3_rootfolder))
+            .route("/api/v3/qualityprofile", get(v3_qualityprofile))
+            .route("/api/v3/indexer", get(v3_indexer))
+            .route("/api/v1/request", get(seerr_list).post(seerr_create))
+            .route("/api/v1/request/count", get(seerr_count))
+            .route("/api/v1/request/{id}", get(seerr_get))
+            .route("/api/v1/request/{id}/approve", post(seerr_approve))
+            .route("/api/v1/request/{id}/decline", post(seerr_decline))
+            .route("/api/v1/issue", get(seerr_issues).post(seerr_create_issue))
+            .route("/api/v1/issue/{id}/comment", post(seerr_add_comment))
+            .route("/api/v1/issue/{id}/comments", get(seerr_comments))
+            .route("/api/v1/media", get(seerr_media))
+            .route("/api/v1/user/{id}/requests", get(seerr_user_requests))
+            .route(
+                "/api/v1/delay-profiles",
+                get(list_delay_profiles).post(add_delay_profile),
+            )
+            .route("/api/v1/delay-profiles/{id}", delete(delete_delay_profile))
+            .route(
+                "/api/v1/restrictions",
+                get(list_restrictions).post(add_restriction),
+            )
+            .route("/api/v1/restrictions/{id}", delete(delete_restriction))
+            .route("/api/v1/blacklist", get(list_blacklist).post(add_blacklist))
+            .route("/api/v1/blacklist/{id}", delete(delete_blacklist))
+            .route("/api/v1/items/{id}/upgrade", post(upgrade_item))
             .route("/api/v1/requests/{id}/approve", post(approve_request))
             .route("/api/v1/requests/{id}/decline", post(decline_request))
             .route("/api/v1/requests/{id}", delete(delete_request))
@@ -354,6 +566,7 @@ pub fn router_with_state(state: AppState) -> Router {
                 get(metadata_season),
             )
             .route("/api/v1/metadata/match", post(metadata_match))
+            .route("/api/v1/metadata/find", get(metadata_find))
             .route("/api/v1/confirmations", get(list_confirmations))
             .route(
                 "/api/v1/confirmations/{id}/accept",
@@ -366,7 +579,20 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/confirmations/{id}", delete(delete_confirmation))
             .route("/api/v1/scan", post(scan_now))
             .route("/api/v1/rebuild-index", post(rebuild_index))
-            .route("/api/v1/events", get(events));
+            .route("/api/v1/events", get(events))
+            .route("/api/v1/roots", get(list_roots).post(save_roots))
+            .route("/api/v1/system/hwaccel", get(hwaccel_capabilities))
+            .route("/api/v1/import/manual", post(manual_import))
+            .route("/api/v1/import/failures", get(import_failures))
+            .route("/api/v1/subtitles/search", get(subtitle_search))
+            .route("/api/v1/subtitles/download", post(subtitle_download))
+            .route("/api/v1/sync/manifest", get(sync_manifest))
+            .route("/api/v1/items/{id}/download", get(download_item))
+            .route("/api/v1/items/{id}/playback-info", get(playback_info))
+            .route("/api/v1/items/{id}/stream", get(playback_stream))
+            .route("/api/v1/items/{id}/master.m3u8", get(playback_master))
+            .route("/api/v1/items/{id}/transcode/stop", post(stop_transcode))
+            .route("/api/v1/items/{id}/{segment}", get(playback_segment));
     }
 
     router.with_state(state)
@@ -556,6 +782,8 @@ async fn search(
             .search(&query)
             .await
             .map_err(ApiError::from)?;
+        let releases = apply_restrictions(&s, releases).await;
+        let releases = apply_blacklist(&s, releases).await;
         return Ok(Json(apply_profile(
             releases,
             q.profile.as_deref(),
@@ -602,6 +830,8 @@ async fn search(
             .await
             .map_err(ApiError::from)?;
     }
+    let releases = apply_restrictions(&s, releases).await;
+    let releases = apply_blacklist(&s, releases).await;
     Ok(Json(apply_profile(
         releases,
         q.profile.as_deref(),
@@ -647,21 +877,23 @@ fn indexer_position(configs: &[IndexerConfig], id: &str) -> Option<usize> {
 }
 
 #[derive(Deserialize)]
-struct MetadataSearchQuery {
+pub(crate) struct MetadataSearchQuery {
     q: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct MatchRequest {
+pub(crate) struct MatchRequest {
     filename: String,
 }
 
+#[cfg(feature = "media")]
 #[derive(Serialize)]
-struct ScoredMatch {
+pub(crate) struct ScoredMatch {
     confidence: f32,
     candidate: SearchCandidate,
 }
 
+#[cfg(feature = "media")]
 impl From<&Match> for ScoredMatch {
     fn from(scored: &Match) -> Self {
         Self {
@@ -671,9 +903,10 @@ impl From<&Match> for ScoredMatch {
     }
 }
 
+#[cfg(feature = "media")]
 /// A confirmation row returned by the match endpoint after it is persisted.
 #[derive(Serialize)]
-struct ConfirmationMatch {
+pub(crate) struct ConfirmationMatch {
     id: i64,
     filename: String,
     kind: String,
@@ -683,16 +916,17 @@ struct ConfirmationMatch {
     alternatives: Vec<ScoredMatch>,
 }
 
+#[cfg(feature = "media")]
 /// JSON shape of [`MatchOutcome`] with the persisted confirmation id added.
 #[derive(Serialize)]
-struct MatchResponse {
+pub(crate) struct MatchResponse {
     auto: Vec<ScoredMatch>,
     needs_confirmation: Vec<ConfirmationMatch>,
     unmatched: Vec<MatchQuery>,
 }
 
 #[derive(Serialize)]
-struct ConfirmationRow {
+pub(crate) struct ConfirmationRow {
     id: i64,
     filename: String,
     kind: String,
@@ -703,7 +937,7 @@ struct ConfirmationRow {
 
 /// A media request, from `pending` through `approved`, `declined`, or `available`.
 #[derive(Serialize)]
-struct RequestRow {
+pub(crate) struct RequestRow {
     id: i64,
     title: String,
     year: Option<i32>,
@@ -715,7 +949,7 @@ struct RequestRow {
 }
 
 #[derive(Deserialize)]
-struct RequestReq {
+pub(crate) struct RequestReq {
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -752,7 +986,7 @@ impl RequestReq {
     }
 }
 
-struct NewRequest {
+pub(crate) struct NewRequest {
     title: String,
     year: Option<i32>,
     kind: String,
@@ -774,450 +1008,6 @@ fn db_pool(state: &AppState) -> Result<&SqlitePool, ApiError> {
         .as_ref()
         .ok_or_else(|| ApiError::service_unavailable("database is not configured"))
 }
-
-#[cfg(feature = "media")]
-async fn metadata_movie_search(
-    State(state): State<AppState>,
-    Query(params): Query<MetadataSearchQuery>,
-) -> Result<Json<Vec<SearchCandidate>>, ApiError> {
-    let client = tmdb(&state)?;
-    let query = params.q.unwrap_or_default();
-    let query = query.trim();
-    if query.is_empty() {
-        return Err(ApiError::bad_request("query parameter q is required"));
-    }
-    Ok(Json(client.search_movie(query, None).await?))
-}
-
-#[cfg(feature = "media")]
-async fn metadata_series_search(
-    State(state): State<AppState>,
-    Query(params): Query<MetadataSearchQuery>,
-) -> Result<Json<Vec<SearchCandidate>>, ApiError> {
-    let client = tmdb(&state)?;
-    let query = params.q.unwrap_or_default();
-    let query = query.trim();
-    if query.is_empty() {
-        return Err(ApiError::bad_request("query parameter q is required"));
-    }
-    Ok(Json(client.search_series(query, None).await?))
-}
-
-#[cfg(feature = "media")]
-async fn metadata_movie(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Json<MovieMetadata>, ApiError> {
-    let client = tmdb(&state)?;
-    Ok(Json(client.get_movie(id).await?))
-}
-
-#[cfg(feature = "media")]
-async fn metadata_series(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Json<SeriesMetadata>, ApiError> {
-    let client = tmdb(&state)?;
-    Ok(Json(client.get_series(id).await?))
-}
-
-#[cfg(feature = "media")]
-async fn metadata_season(
-    State(state): State<AppState>,
-    Path((id, season)): Path<(i64, i32)>,
-) -> Result<Json<SeasonMetadata>, ApiError> {
-    let client = tmdb(&state)?;
-    Ok(Json(client.get_season(id, season).await?))
-}
-
-/// Match a filename against movie and series search results.
-///
-/// The best candidate decides the outcome. Confident matches are returned as `auto`.
-/// Mid-confidence matches are stored in `confirmations` and returned with their row id.
-#[cfg(feature = "media")]
-async fn metadata_match(
-    State(state): State<AppState>,
-    Json(request): Json<MatchRequest>,
-) -> Result<Json<MatchResponse>, ApiError> {
-    let client = tmdb(&state)?;
-    let filename = request.filename.trim().to_string();
-    if filename.is_empty() {
-        return Err(ApiError::bad_request("filename is required"));
-    }
-
-    let query = MatchQuery::parse(&filename);
-    if query.title.is_empty() {
-        return Err(ApiError::bad_request("filename does not contain a title"));
-    }
-
-    let movies = search_or_empty(client.search_movie(&query.title, query.year).await, "movie");
-    let series = search_or_empty(
-        client.search_series(&query.title, query.year).await,
-        "series",
-    );
-
-    let mut combined = Vec::with_capacity(movies.len() + series.len());
-    combined.extend(movies.iter().cloned());
-    combined.extend(series.iter().cloned());
-
-    let Some(best) = best_match(&query, &combined) else {
-        return Ok(Json(MatchResponse {
-            auto: Vec::new(),
-            needs_confirmation: Vec::new(),
-            unmatched: vec![query],
-        }));
-    };
-
-    match best.class() {
-        MatchClass::Auto => Ok(Json(MatchResponse {
-            auto: vec![ScoredMatch::from(&best)],
-            needs_confirmation: Vec::new(),
-            unmatched: Vec::new(),
-        })),
-        MatchClass::NoMatch => Ok(Json(MatchResponse {
-            auto: Vec::new(),
-            needs_confirmation: Vec::new(),
-            unmatched: vec![query],
-        })),
-        MatchClass::NeedsConfirmation => {
-            let kind = if movies.iter().any(|item| item == &best.candidate) {
-                "movie"
-            } else {
-                "series"
-            };
-
-            let mut alternatives: Vec<Match> = combined
-                .iter()
-                .filter(|candidate| *candidate != &best.candidate)
-                .map(|candidate| Match {
-                    confidence: score(&query, candidate),
-                    candidate: candidate.clone(),
-                })
-                .filter(|scored| scored.confidence >= CONFIRMATION_THRESHOLD)
-                .collect();
-            alternatives.sort_by(|left, right| {
-                right
-                    .confidence
-                    .partial_cmp(&left.confidence)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            alternatives.truncate(5);
-
-            let candidate_json = serde_json::to_string(&best.candidate)
-                .map_err(|error| ApiError::from(Error::Other(error.to_string())))?;
-            let id = insert_confirmation(
-                db_pool(&state)?,
-                &filename,
-                kind,
-                &candidate_json,
-                best.confidence,
-            )
-            .await?;
-
-            Ok(Json(MatchResponse {
-                auto: Vec::new(),
-                needs_confirmation: vec![ConfirmationMatch {
-                    id,
-                    filename,
-                    kind: kind.to_string(),
-                    confidence: best.confidence,
-                    query: query.clone(),
-                    best: ScoredMatch::from(&best),
-                    alternatives: alternatives.iter().map(ScoredMatch::from).collect(),
-                }],
-                unmatched: Vec::new(),
-            }))
-        }
-    }
-}
-
-#[cfg(feature = "media")]
-fn search_or_empty(
-    result: Result<Vec<SearchCandidate>, MetadataError>,
-    label: &str,
-) -> Vec<SearchCandidate> {
-    match result {
-        Ok(results) => results,
-        Err(error) => {
-            tracing::warn!(kind = label, error = %error, "TMDB search failed while matching");
-            Vec::new()
-        }
-    }
-}
-
-#[cfg(feature = "media")]
-async fn insert_confirmation(
-    pool: &SqlitePool,
-    filename: &str,
-    kind: &str,
-    candidate_json: &str,
-    confidence: f32,
-) -> Result<i64, ApiError> {
-    let result = sqlx::query(
-        "INSERT INTO confirmations (filename, kind, candidate_json, confidence)
-         VALUES (?, ?, ?, ?)",
-    )
-    .bind(filename)
-    .bind(kind)
-    .bind(candidate_json)
-    .bind(f64::from(confidence))
-    .execute(pool)
-    .await
-    .map_err(|error| ApiError::from(db_error(error)))?;
-    Ok(result.last_insert_rowid())
-}
-
-#[cfg(feature = "media")]
-async fn list_confirmations(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<ConfirmationRow>>, ApiError> {
-    let pool = db_pool(&state)?;
-    let rows = sqlx::query(
-        "SELECT id, filename, kind, candidate_json, confidence, created_at
-         FROM confirmations ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|error| ApiError::from(db_error(error)))?;
-
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        items.push(confirmation_from_row(&row)?);
-    }
-    Ok(Json(items))
-}
-
-#[cfg(feature = "media")]
-async fn accept_confirmation(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Json<ConfirmationRow>, ApiError> {
-    let pool = db_pool(&state)?;
-    let row = sqlx::query(
-        "SELECT id, filename, kind, candidate_json, confidence, created_at
-         FROM confirmations WHERE id = ?",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| ApiError::from(db_error(error)))?
-    .ok_or_else(|| ApiError::not_found(format!("confirmation not found: {id}")))?;
-
-    let item = confirmation_from_row(&row)?;
-    delete_confirmation_row(pool, id).await?;
-    tracing::info!(id, filename = %item.filename, "confirmation accepted");
-    Ok(Json(item))
-}
-
-#[cfg(feature = "media")]
-async fn dismiss_confirmation(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let pool = db_pool(&state)?;
-    delete_confirmation_row(pool, id).await?;
-    Ok(Json(json!({ "ok": true, "id": id })))
-}
-
-#[cfg(feature = "media")]
-async fn delete_confirmation(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<StatusCode, ApiError> {
-    let pool = db_pool(&state)?;
-    delete_confirmation_row(pool, id).await?;
-    Ok(StatusCode::OK)
-}
-
-#[cfg(feature = "media")]
-async fn delete_confirmation_row(pool: &SqlitePool, id: i64) -> Result<(), ApiError> {
-    let result = sqlx::query("DELETE FROM confirmations WHERE id = ?")
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(|error| ApiError::from(db_error(error)))?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::not_found(format!("confirmation not found: {id}")));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "media")]
-fn confirmation_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ConfirmationRow, ApiError> {
-    let confidence: f64 = row
-        .try_get("confidence")
-        .map_err(|error| ApiError::from(db_error(error)))?;
-    Ok(ConfirmationRow {
-        id: row
-            .try_get("id")
-            .map_err(|error| ApiError::from(db_error(error)))?,
-        filename: row
-            .try_get("filename")
-            .map_err(|error| ApiError::from(db_error(error)))?,
-        kind: row
-            .try_get("kind")
-            .map_err(|error| ApiError::from(db_error(error)))?,
-        candidate_json: row
-            .try_get("candidate_json")
-            .map_err(|error| ApiError::from(db_error(error)))?,
-        confidence: confidence as f32,
-        created_at: row
-            .try_get("created_at")
-            .map_err(|error| ApiError::from(db_error(error)))?,
-    })
-}
-
-#[cfg(feature = "arr")]
-async fn list_requests(State(state): State<AppState>) -> Result<Json<Vec<RequestRow>>, ApiError> {
-    let pool = db_pool(&state)?;
-    let rows = sqlx::query(
-        "SELECT id, title, year, kind, status, requested_by, created_at, updated_at
-         FROM requests ORDER BY id DESC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|error| ApiError::from(db_error(error)))?;
-
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        items.push(request_from_row(&row)?);
-    }
-    Ok(Json(items))
-}
-
-#[cfg(feature = "arr")]
-async fn create_request(
-    State(state): State<AppState>,
-    Json(req): Json<RequestReq>,
-) -> Result<(StatusCode, Json<RequestRow>), ApiError> {
-    let new = req.validate()?;
-    let pool = db_pool(&state)?;
-    let result = sqlx::query(
-        "INSERT INTO requests (title, year, kind, status, requested_by)
-         VALUES (?, ?, ?, 'pending', ?)",
-    )
-    .bind(&new.title)
-    .bind(new.year)
-    .bind(&new.kind)
-    .bind(&new.requested_by)
-    .execute(pool)
-    .await
-    .map_err(|error| ApiError::from(db_error(error)))?;
-
-    let item = request_by_id(pool, result.last_insert_rowid()).await?;
-    insert_audit(
-        pool,
-        "request.create",
-        Some(&item.id.to_string()),
-        "api",
-        "ok",
-    )
-    .await;
-    tracing::info!(id = item.id, title = %item.title, "request created");
-    Ok((StatusCode::CREATED, Json(item)))
-}
-
-#[cfg(feature = "arr")]
-async fn approve_request(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Json<RequestRow>, ApiError> {
-    let item = set_request_status(&state, id, "approved").await?;
-    if let Some(pool) = &state.db {
-        insert_audit(pool, "request.approve", Some(&id.to_string()), "api", "ok").await;
-    }
-    if let Err(err) = fulfill_request(&state, &item).await {
-        tracing::warn!(id = item.id, error = ?err, "request fulfillment failed");
-    } else if state.download_client.lock().unwrap().is_some() {
-        let _ = set_request_status(&state, id, "available").await;
-    }
-    let pool = db_pool(&state)?;
-    let item = request_by_id(pool, id).await.unwrap_or(item);
-    Ok(Json(item))
-}
-
-#[cfg(feature = "arr")]
-async fn decline_request(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Json<RequestRow>, ApiError> {
-    let item = set_request_status(&state, id, "declined").await?;
-    if let Some(pool) = &state.db {
-        insert_audit(pool, "request.decline", Some(&id.to_string()), "api", "ok").await;
-    }
-    Ok(Json(item))
-}
-
-#[cfg(feature = "arr")]
-async fn set_request_status(
-    state: &AppState,
-    id: i64,
-    status: &str,
-) -> Result<RequestRow, ApiError> {
-    let pool = db_pool(state)?;
-    let result =
-        sqlx::query("UPDATE requests SET status = ?, updated_at = datetime('now') WHERE id = ?")
-            .bind(status)
-            .bind(id)
-            .execute(pool)
-            .await
-            .map_err(|error| ApiError::from(db_error(error)))?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::not_found(format!("request not found: {id}")));
-    }
-
-    let item = request_by_id(pool, id).await?;
-    tracing::info!(id, status, "request status changed");
-    Ok(item)
-}
-
-#[cfg(feature = "arr")]
-async fn delete_request(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<StatusCode, ApiError> {
-    let pool = db_pool(&state)?;
-    let result = sqlx::query("DELETE FROM requests WHERE id = ?")
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(|error| ApiError::from(db_error(error)))?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::not_found(format!("request not found: {id}")));
-    }
-    tracing::info!(id, "request deleted");
-    Ok(StatusCode::OK)
-}
-
-#[cfg(feature = "arr")]
-async fn request_by_id(pool: &SqlitePool, id: i64) -> Result<RequestRow, ApiError> {
-    let row = sqlx::query(
-        "SELECT id, title, year, kind, status, requested_by, created_at, updated_at
-         FROM requests WHERE id = ?",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| ApiError::from(db_error(error)))?
-    .ok_or_else(|| ApiError::not_found(format!("request not found: {id}")))?;
-    request_from_row(&row)
-}
-
-#[cfg(feature = "arr")]
-fn request_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<RequestRow, ApiError> {
-    let map = |error| ApiError::from(db_error(error));
-    Ok(RequestRow {
-        id: row.try_get("id").map_err(map)?,
-        title: row.try_get("title").map_err(map)?,
-        year: row.try_get("year").map_err(map)?,
-        kind: row.try_get("kind").map_err(map)?,
-        status: row.try_get("status").map_err(map)?,
-        requested_by: row.try_get("requested_by").map_err(map)?,
-        created_at: row.try_get("created_at").map_err(map)?,
-        updated_at: row.try_get("updated_at").map_err(map)?,
-    })
-}
-
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
@@ -1245,8 +1035,16 @@ impl ApiError {
             message: message.into(),
         }
     }
+
+    fn too_many_requests(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message: message.into(),
+        }
+    }
 }
 
+#[cfg(feature = "media")]
 impl From<MetadataError> for ApiError {
     fn from(error: MetadataError) -> Self {
         let status = if matches!(&error, MetadataError::MissingApiKey) {
@@ -1436,7 +1234,7 @@ async fn add_download(
 // ---- download clients ----
 
 #[derive(Deserialize)]
-struct DownloadClientReq {
+pub(crate) struct DownloadClientReq {
     kind: Option<String>,
     name: String,
     url: String,
@@ -1512,10 +1310,13 @@ async fn add_download_client(
     if cfg.kind == "qbittorrent" {
         let password = cfg.password.clone().unwrap_or_default();
         let username = cfg.username.clone().unwrap_or_default();
-        let mut client =
-            crate::download::QBittorrentClient::new(cfg.url.clone(), username, password);
-        client.save_path = cfg.save_path.clone();
-        client.category = cfg.category.clone();
+        let client = crate::download::QBittorrentClient::with_paths(
+            cfg.url.clone(),
+            username,
+            password,
+            cfg.save_path.clone(),
+            cfg.category.clone(),
+        );
         *s.download_client.lock().unwrap() = Some(Arc::new(client));
     }
     Ok(Json(json!({"ok": true, "name": cfg.name})))
@@ -1682,7 +1483,7 @@ async fn list_tasks(State(s): State<AppState>) -> Json<serde_json::Value> {
 }
 
 #[derive(Deserialize)]
-struct ItemQuery {
+pub(crate) struct ItemQuery {
     kind: Option<String>,
     limit: Option<i64>,
 }
@@ -1697,8 +1498,7 @@ async fn list_items(
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     let rows = if let Some(kind) = q.kind {
         sqlx::query(
-            "SELECT id, kind, title, year, path, size, mtime FROM media_items WHERE lower(kind)=lower(?) ORDER BY title COLLATE NOCASE LIMIT ?",
-        )
+            "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile FROM media_items WHERE lower(kind)=lower(?) ORDER BY title COLLATE NOCASE LIMIT ?",        )
         .bind(kind)
         .bind(limit)
         .fetch_all(db)
@@ -1706,8 +1506,7 @@ async fn list_items(
         .unwrap_or_default()
     } else {
         sqlx::query(
-            "SELECT id, kind, title, year, path, size, mtime FROM media_items ORDER BY title COLLATE NOCASE LIMIT ?",
-        )
+            "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile FROM media_items ORDER BY title COLLATE NOCASE LIMIT ?",        )
         .bind(limit)
         .fetch_all(db)
         .await
@@ -1721,7 +1520,7 @@ async fn list_latest(State(s): State<AppState>) -> Json<serde_json::Value> {
         return Json(json!([]));
     };
     let rows = sqlx::query(
-        "SELECT id, kind, title, year, path, size, mtime FROM media_items ORDER BY updated_at DESC LIMIT 12",
+        "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile FROM media_items ORDER BY updated_at DESC LIMIT 12",
     )
     .fetch_all(db)
     .await
@@ -1737,7 +1536,7 @@ async fn get_item(
         return Err(ApiError::not_found("no database"));
     };
     let row = sqlx::query(
-        "SELECT id, kind, title, year, path, size, mtime FROM media_items WHERE id = ?",
+        "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile FROM media_items WHERE id = ?",
     )
     .bind(&id)
     .fetch_optional(db)
@@ -1752,455 +1551,228 @@ async fn get_item(
         "path": row.get::<String, _>("path"),
         "size": row.get::<i64, _>("size"),
         "mtime": row.get::<String, _>("mtime"),
+        "monitor_mode": row.try_get::<String, _>("monitor_mode").unwrap_or_else(|_| "all".to_string()),
+        "quality_profile": row.try_get::<String, _>("quality_profile").ok(),
     })))
 }
 
-async fn stats(State(s): State<AppState>) -> Json<serde_json::Value> {
-    let Some(db) = &s.db else {
-        return Json(json!({"movies":0,"series":0,"anime":0,"music":0,"total":0}));
-    };
-    let rows = sqlx::query("SELECT kind, COUNT(*) as n FROM media_items GROUP BY kind")
-        .fetch_all(db)
-        .await
-        .unwrap_or_default();
-    let mut out = json!({"movies":0,"series":0,"anime":0,"music":0,"total":0});
-    let mut total = 0i64;
-    for r in rows {
-        let kind: String = r.get("kind");
-        let n: i64 = r.get("n");
-        total += n;
-        let key = match kind.as_str() {
-            "Movie" => "movies",
-            "Series" => "series",
-            "Anime" => "anime",
-            "Music" => "music",
-            _ => "total",
-        };
-        out[key] = json!(n);
-    }
-    out["total"] = json!(total);
-    Json(out)
+#[derive(Deserialize)]
+pub(crate) struct MonitorReq {
+    mode: String,
 }
 
-async fn version() -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "name": "onerarrt",
-        "version": env!("CARGO_PKG_VERSION"),
-        "git_commit": option_env!("ONERARRT_GIT_COMMIT"),
-    }))
-}
-
-async fn capabilities(State(s): State<AppState>) -> Json<serde_json::Value> {
-    #[cfg(feature = "arr")]
-    let download_client_configured = s.download_client.lock().unwrap().is_some();
-    #[cfg(not(feature = "arr"))]
-    let download_client_configured = false;
-    #[cfg(feature = "media")]
-    let tmdb_configured = s.tmdb.is_some();
-    #[cfg(not(feature = "media"))]
-    let tmdb_configured = false;
-    Json(serde_json::json!({
-        "features": [
-            "scan", "rebuild_index", "indexers", "search", "requests",
-            "confirmations", "downloads", "metadata", "items", "stats"
-        ],
-        "enabled_features": crate::features::enabled_features(),
-        "tmdb_configured": tmdb_configured,
-        "download_client_configured": download_client_configured,
-        "completed_downloads": s.completed_downloads.lock().unwrap().clone(),
-    }))
-}
-
-#[cfg(feature = "arr")]
-async fn debug_config(State(s): State<AppState>) -> Json<serde_json::Value> {
-    #[cfg(feature = "arr")]
-    let indexers = s.indexers.lock().unwrap().clone();
-    #[cfg(not(feature = "arr"))]
-    let indexers: Vec<IndexerConfig> = Vec::new();
-    #[cfg(feature = "arr")]
-    let clients = s.download_client_cfgs.lock().unwrap().clone();
-    #[cfg(not(feature = "arr"))]
-    let clients: Vec<DownloadClientCfg> = Vec::new();
-    #[cfg(feature = "media")]
-    let tmdb_configured = s.tmdb.is_some();
-    #[cfg(not(feature = "media"))]
-    let tmdb_configured = false;
-    Json(serde_json::json!({
-        "indexers": indexers.iter().map(public_indexer).collect::<Vec<_>>(),
-        "download_clients": clients.iter().map(|c| serde_json::json!({
-            "kind": c.kind,
-            "name": c.name,
-            "url": c.url,
-            "username": c.username,
-            "has_password": c.password.is_some(),
-        })).collect::<Vec<_>>(),
-        "tmdb_configured": tmdb_configured,
-        "completed_downloads": s.completed_downloads.lock().unwrap().clone(),
-    }))
-}
-
-async fn debug_routes() -> Json<serde_json::Value> {
-    let routes = vec![
-        "GET /healthz",
-        "GET /readyz",
-        "GET /metrics",
-        "GET /api/v1/version",
-        "GET /api/v1/capabilities",
-        "GET /api/v1/debug/config",
-        "GET /api/v1/debug/routes",
-        "GET /api/v1/debug/schema",
-        "GET /api/v1/debug/health",
-        "GET /api/v1/debug/pprof",
-        "POST /api/v1/scan",
-        "GET /api/v1/events",
-        "GET /api/v1/audit",
-        "GET /api/v1/openapi.json",
-        "GET /api/v1/indexers",
-        "POST /api/v1/indexers",
-        "DELETE /api/v1/indexers/{id}",
-        "POST /api/v1/indexers/test",
-        "GET /api/v1/search",
-        "GET /api/v1/profiles",
-        "GET /api/v1/downloads",
-        "POST /api/v1/downloads",
-        "POST /api/v1/import/scan",
-        "GET /api/v1/download-clients",
-        "POST /api/v1/download-clients",
-        "POST /api/v1/download-clients/test",
-        "GET /api/v1/tasks",
-        "GET /api/v1/items",
-        "GET /api/v1/items/latest",
-        "GET /api/v1/items/{id}",
-        "GET /api/v1/stats",
-    ];
-    Json(serde_json::json!(routes))
-}
-
-async fn debug_schema(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let pool = db_pool(&s)?;
-    let rows =
-        sqlx::query("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
-            .fetch_all(pool)
-            .await
-            .map_err(|error| ApiError::from(Error::Db(error.to_string())))?;
-    let items: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|row| {
-            serde_json::json!({
-                "type": row.try_get::<String, _>("type").unwrap_or_default(),
-                "name": row.try_get::<String, _>("name").unwrap_or_default(),
-                "table": row.try_get::<String, _>("tbl_name").unwrap_or_default(),
-                "sql": row.try_get::<String, _>("sql").ok(),
-            })
-        })
-        .collect();
-    Ok(Json(serde_json::json!(items)))
-}
-
-async fn debug_health(State(s): State<AppState>) -> Json<serde_json::Value> {
-    let db_ok = if let Some(pool) = &s.db {
-        sqlx::query_scalar::<_, i64>("SELECT 1")
-            .fetch_one(pool)
-            .await
-            .is_ok()
-    } else {
-        false
-    };
-    let ffmpeg_ok = std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    #[cfg(feature = "media")]
-    let tmdb_configured = s.tmdb.is_some();
-    #[cfg(not(feature = "media"))]
-    let tmdb_configured = false;
-    #[cfg(feature = "arr")]
-    let download_client_configured = s.download_client.lock().unwrap().is_some();
-    #[cfg(not(feature = "arr"))]
-    let download_client_configured = false;
-    Json(serde_json::json!({
-        "database": db_ok,
-        "ffmpeg": ffmpeg_ok,
-        "tmdb_configured": tmdb_configured,
-        "download_client_configured": download_client_configured,
-    }))
-}
-
-async fn list_audit(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let pool = db_pool(&s)?;
-    let rows = sqlx::query(
-        "SELECT id, action, target, actor, result, created_at FROM audit_log ORDER BY id DESC LIMIT 200",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|error| ApiError::from(Error::Db(error.to_string())))?;
-    let items: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|row| {
-            serde_json::json!({
-                "id": row.try_get::<i64, _>("id").ok(),
-                "action": row.try_get::<String, _>("action").ok(),
-                "target": row.try_get::<String, _>("target").ok(),
-                "actor": row.try_get::<String, _>("actor").ok(),
-                "result": row.try_get::<String, _>("result").ok(),
-                "created_at": row.try_get::<String, _>("created_at").ok(),
-            })
-        })
-        .collect();
-    Ok(Json(serde_json::json!(items)))
-}
-
-pub async fn insert_audit(
-    pool: &SqlitePool,
-    action: &str,
-    target: Option<&str>,
-    actor: &str,
-    result: &str,
-) {
-    let _ =
-        sqlx::query("INSERT INTO audit_log (action, target, actor, result) VALUES (?, ?, ?, ?)")
-            .bind(action)
-            .bind(target)
-            .bind(actor)
-            .bind(result)
-            .execute(pool)
-            .await;
-}
-
-async fn openapi() -> (
-    [(axum::http::header::HeaderName, &'static str); 1],
-    &'static str,
-) {
-    (
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
-        include_str!("../../docs/openapi.json"),
-    )
-}
-
-async fn debug_pprof() -> (axum::http::StatusCode, &'static str) {
-    (
-        axum::http::StatusCode::OK,
-        "profiling dump unavailable in this build",
-    )
-}
-
-#[cfg(feature = "media")]
-async fn scan_now(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let pool = db_pool(&s)?;
-    let cfg = s
-        .config
-        .clone()
-        .ok_or_else(|| ApiError::bad_request("config not available"))?;
-    crate::media::scan::run_with_progress(
-        pool,
-        &cfg,
-        false,
-        Some(s.scan_progress.as_ref().clone()),
-    )
-    .await
-    .map_err(|error| ApiError::from(Error::Other(error.to_string())))?;
-    insert_audit(pool, "scan", None, "api", "ok").await;
-    Ok(Json(serde_json::json!({"ok": true})))
-}
-
-#[cfg(feature = "media")]
-async fn rebuild_index(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let pool = db_pool(&s)?;
-    let cfg = s
-        .config
-        .clone()
-        .ok_or_else(|| ApiError::bad_request("config not available"))?;
-    crate::db::reset_catalog(pool)
-        .await
-        .map_err(ApiError::from)?;
-    crate::media::scan::run_with_progress(pool, &cfg, true, Some(s.scan_progress.as_ref().clone()))
-        .await
-        .map_err(|error| ApiError::from(Error::Other(error.to_string())))?;
-    insert_audit(pool, "rebuild_index", None, "api", "ok").await;
-    Ok(Json(serde_json::json!({"ok": true})))
-}
-
-#[cfg(feature = "media")]
-async fn events(
+async fn set_monitor_mode(
     State(s): State<AppState>,
-) -> axum::response::sse::Sse<
-    impl tokio_stream::Stream<Item = Result<axum::response::sse::Event, axum::Error>>,
-> {
-    use tokio_stream::StreamExt;
-    let receiver = s.scan_progress.subscribe();
-    let stream =
-        tokio_stream::wrappers::BroadcastStream::new(receiver).filter_map(|result| match result {
-            Ok(progress) => serde_json::to_string(&progress)
-                .ok()
-                .map(|data| Ok(axum::response::sse::Event::default().data(data))),
-            Err(_) => Some(Ok(axum::response::sse::Event::default().data("lagged"))),
-        });
-    axum::response::sse::Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::default())
+    Path(id): Path<String>,
+    Json(req): Json<MonitorReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mode = req.mode.trim().to_ascii_lowercase();
+    if !matches!(
+        mode.as_str(),
+        "all" | "future" | "first" | "latest" | "none"
+    ) {
+        return Err(ApiError::bad_request(
+            "monitor mode must be all, future, first, latest, or none",
+        ));
+    }
+    let Some(db) = &s.db else {
+        return Err(ApiError::not_found("no database"));
+    };
+    let result = sqlx::query("UPDATE media_items SET monitor_mode = ? WHERE id = ?")
+        .bind(&mode)
+        .bind(&id)
+        .execute(db)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found(format!("item not found: {id}")));
+    }
+    Ok(Json(json!({"ok": true, "id": id, "monitor_mode": mode})))
 }
 
-fn items_json(rows: &[sqlx::sqlite::SqliteRow]) -> serde_json::Value {
-    json!(
-        rows.iter()
-            .map(|r| json!({
-                "id": r.get::<String, _>("id"),
-                "kind": r.get::<String, _>("kind"),
-                "title": r.get::<String, _>("title"),
-                "year": r.try_get::<i64, _>("year").ok(),
-                "path": r.get::<String, _>("path"),
-                "size": r.get::<i64, _>("size"),
-                "mtime": r.get::<String, _>("mtime"),
-            }))
-            .collect::<Vec<_>>()
+async fn read_nfo(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    let Some(db) = &s.db else {
+        return Err(ApiError::not_found("no database"));
+    };
+    let row = sqlx::query("SELECT path, kind FROM media_items WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+        .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
+    let path: String = row.get("path");
+    let kind: String = row.get("kind");
+    let name = if kind.eq_ignore_ascii_case("series") {
+        "tvshow.nfo"
+    } else {
+        "movie.nfo"
+    };
+    let nfo = std::path::Path::new(&path)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(name);
+    match std::fs::read_to_string(&nfo) {
+        Ok(content) => Ok((
+            [(axum::http::header::CONTENT_TYPE, "application/xml")],
+            content,
+        )
+            .into_response()),
+        Err(_) => Err(ApiError::not_found(format!(
+            "nfo not found: {}",
+            nfo.display()
+        ))),
+    }
+}
+
+async fn write_nfo(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Some(db) = &s.db else {
+        return Err(ApiError::not_found("no database"));
+    };
+    let row = sqlx::query("SELECT title, year, path, kind FROM media_items WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+        .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
+    let title: String = row.get("title");
+    let year: Option<i64> = row.try_get("year").ok();
+    let path: String = row.get("path");
+    let kind: String = row.get("kind");
+    let p = std::path::Path::new(&path);
+    let dir = p.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let nfo_name = if kind.eq_ignore_ascii_case("series") {
+        "tvshow.nfo"
+    } else {
+        "movie.nfo"
+    };
+    let nfo_path = dir.join(nfo_name);
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<{}>\n  <title>{}</title>\n  <year>{}</year>\n</{}>\n",
+        if kind.eq_ignore_ascii_case("series") {
+            "tvshow"
+        } else {
+            "movie"
+        },
+        xml_escape(&title),
+        year.map(|y| y.to_string()).unwrap_or_default(),
+        if kind.eq_ignore_ascii_case("series") {
+            "tvshow"
+        } else {
+            "movie"
+        },
+    );
+    std::fs::write(&nfo_path, xml).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(json!({"ok": true, "path": nfo_path})))
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[derive(Deserialize)]
+pub(crate) struct IdentifyReq {
+    tmdb_id: Option<i64>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+async fn identify_item(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<IdentifyReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Some(db) = &s.db else {
+        return Err(ApiError::not_found("no database"));
+    };
+    let meta = serde_json::json!({"tmdb_id": req.tmdb_id, "kind": req.kind}).to_string();
+    let result = sqlx::query(
+        "UPDATE media_items SET metadata_json = ?, updated_at = datetime('now') WHERE id = ?",
     )
+    .bind(&meta)
+    .bind(&id)
+    .execute(db)
+    .await
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found(format!("item not found: {id}")));
+    }
+    Ok(Json(json!({"ok": true, "id": id, "tmdb_id": req.tmdb_id})))
 }
 
-#[cfg(all(test, feature = "arr"))]
-mod tests {
-    use super::*;
-    use axum::body::{Body, to_bytes};
-    use axum::http::{Method, Request, header};
-    use sqlx::sqlite::SqlitePoolOptions;
-    use tower::ServiceExt;
+#[derive(Deserialize)]
+pub(crate) struct BulkEditReq {
+    ids: Vec<String>,
+    #[serde(default)]
+    monitor_mode: Option<String>,
+}
 
-    async fn body_json(response: Response) -> serde_json::Value {
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+async fn bulk_edit_items(
+    State(s): State<AppState>,
+    Json(req): Json<BulkEditReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Some(db) = &s.db else {
+        return Err(ApiError::not_found("no database"));
+    };
+    let mut updated = 0i64;
+    if let Some(mode) = req.monitor_mode {
+        let mode = mode.trim().to_ascii_lowercase();
+        if !matches!(
+            mode.as_str(),
+            "all" | "future" | "first" | "latest" | "none"
+        ) {
+            return Err(ApiError::bad_request("invalid monitor mode"));
+        }
+        for id in &req.ids {
+            let r = sqlx::query("UPDATE media_items SET monitor_mode = ? WHERE id = ?")
+                .bind(&mode)
+                .bind(id)
+                .execute(db)
+                .await
+                .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+            updated += r.rows_affected() as i64;
+        }
     }
+    Ok(Json(json!({"ok": true, "updated": updated})))
+}
 
-    fn json_request(method: Method, uri: &str, body: serde_json::Value) -> Request<Body> {
-        Request::builder()
-            .method(method)
-            .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap()
+async fn delete_item(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Some(db) = &s.db else {
+        return Err(ApiError::not_found("no database"));
+    };
+    let row = sqlx::query("SELECT path FROM media_items WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+        .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
+    let path: String = row.get("path");
+    let p = std::path::Path::new(&path);
+    let trash_root = s.roots.lock().unwrap().trash.clone();
+    let mut trashed = None;
+    #[cfg(feature = "media")]
+    if let Some(tr) = trash_root
+        && p.exists()
+        && let Ok(dest) = crate::import::trash(p, &tr)
+    {
+        trashed = Some(dest);
     }
-
-    #[tokio::test]
-    async fn local_search_when_no_indexers_configured() {
-        let response = router()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/search?q=hello")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = body_json(response).await;
-        assert_eq!(body[0]["indexer"], "local-test");
-        assert_eq!(body[0]["download_url"], "/Videos/sample/stream?static=true");
-    }
-
-    #[tokio::test]
-    async fn adds_lists_and_deletes_indexer() {
-        let app = router();
-        let add = json_request(
-            Method::POST,
-            "/api/v1/indexers",
-            json!({
-                "name": "demo",
-                "kind": "torznab",
-                "url": "http://localhost:9117",
-                "api_key": "secret",
-                "categories": [2000]
-            }),
-        );
-        let response = app.clone().oneshot(add).await.unwrap();
-        assert_eq!(response.status(), StatusCode::CREATED);
-        assert_eq!(body_json(response).await["kind"], "torznab");
-
-        let list = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/indexers")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let body = body_json(list).await;
-        assert_eq!(body.as_array().unwrap().len(), 1);
-        assert_eq!(body[0]["name"], "demo");
-
-        let delete = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::DELETE)
-                    .uri("/api/v1/indexers/demo")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(delete.status(), StatusCode::OK);
-
-        let list = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/indexers")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(body_json(list).await.as_array().unwrap().len(), 0);
-    }
-
-    #[tokio::test]
-    async fn persists_indexers_in_sqlite() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-
-        let state = AppState::from_pool(pool.clone()).await.unwrap();
-        let app = router_with_state(state);
-        let response = app
-            .oneshot(json_request(
-                Method::POST,
-                "/api/v1/indexers",
-                json!({
-                    "name": "stored",
-                    "kind": "prowlarr",
-                    "url": "http://localhost:9696",
-                    "api_key": "key"
-                }),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::CREATED);
-
-        let rows: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM indexers")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(rows.0, 1);
-
-        let reloaded = AppState::from_pool(pool).await.unwrap();
-        let configs = reloaded.indexers.lock().unwrap().clone();
-        assert_eq!(configs.len(), 1);
-        assert_eq!(configs[0].name, "stored");
-        assert_eq!(configs[0].kind, IndexerKind::Prowlarr);
-    }
-
-    #[test]
-    fn selects_by_name_and_kind() {
-        let configs = vec![
-            IndexerConfig::new("alpha", IndexerKind::Torznab, "http://a"),
-            IndexerConfig::new("beta", IndexerKind::Prowlarr, "http://b"),
-        ];
-        assert_eq!(select_indexers(&configs, Some("alpha")).len(), 1);
-        assert_eq!(select_indexers(&configs, Some("prowlarr")).len(), 1);
-        assert_eq!(select_indexers(&configs, Some("1")).len(), 1);
-        assert_eq!(select_indexers(&configs, None).len(), 2);
-    }
+    sqlx::query("DELETE FROM media_items WHERE id = ?")
+        .bind(&id)
+        .execute(db)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    Ok(Json(
+        json!({"ok": true, "id": id, "trashed": trashed.map(|x| x.to_string_lossy().to_string())}),
+    ))
 }
