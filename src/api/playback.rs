@@ -122,10 +122,19 @@ pub(crate) async fn playback_stream(
     Ok(crate::media::streaming::serve_file(std::path::Path::new(&path), range.as_deref()).await)
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct TranscodeStatusQuery {
+    position: Option<f64>,
+}
+
 pub(crate) async fn playback_status(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<TranscodeStatusQuery>,
 ) -> Json<serde_json::Value> {
+    if let Some(position) = query.position.filter(|position| position.is_finite()) {
+        s.playback.note_position(&id, position);
+    }
     Json(json!({"encoded_seconds": s.playback.encoded_seconds(&id)}))
 }
 
@@ -184,11 +193,13 @@ pub(crate) async fn playback_segment(
         .playback
         .segment_path(&id, &segment)
         .ok_or_else(|| ApiError::not_found(format!("segment not found: {segment}")))?;
+    s.playback.note_segment(&id, &segment);
     let range = headers
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let mut response = crate::media::streaming::serve_file(&path, range.as_deref()).await;
+    s.playback.remove_after_read(&id, &segment);
     // The session's files change whenever ffmpeg restarts for a new quality. A cached segment
     // from the previous session belongs to a different init segment and cannot parse.
     response.headers_mut().insert(

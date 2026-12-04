@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod components;
+pub mod hls;
 pub mod i18n;
 pub mod screens;
 pub mod theme;
@@ -181,6 +182,8 @@ pub struct PlaybackState {
     /// Next clock time at which `poll` should ask for another redraw.
     pub next_tick: f64,
     pub player: Option<rune::Player>,
+    /// MediaSource object URL feeding the player, so it can be disposed with the session.
+    pub hls_source: Option<String>,
     pub error: Option<String>,
     pub loading: bool,
 }
@@ -855,6 +858,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .padding(tokens::SPACE_2)
         .gap(tokens::SPACE_1)
         .fill(kit.c.layer_01)
+        .role("navigation")
+        .label("Main navigation")
         .child(brand);
     for (title, items) in nav_groups() {
         sidebar = sidebar.child(nav_group(&kit, state, title, items));
@@ -898,6 +903,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .padding(tokens::SPACE_4)
         .fill(kit.c.bg_base)
+        .role("main")
+        .label("Content")
         .scroll(ScrollSpec::default())
         .child(content);
 
@@ -1061,18 +1068,24 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
             }
         };
     }
+    let position = player.time();
     let mut changed = false;
     if clock >= state.playback.status_tick {
         state.playback.status_tick = clock + 1.0;
         if let Some(id) = state.playback.item_id.clone() {
-            crate::client::spawn_get(&format!("items/{id}/transcode-status"), |state, body| {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
-                    state.playback.buffered = value["encoded_seconds"].as_f64().unwrap_or(0.0);
-                }
-            });
+            crate::client::spawn_get(
+                &format!("items/{id}/transcode-status?position={position:.3}"),
+                |state, body| {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+                        state.playback.buffered = value["encoded_seconds"].as_f64().unwrap_or(0.0);
+                    }
+                },
+            );
         }
     }
-    let position = player.time();
+    if let Some(source) = &state.playback.hls_source {
+        crate::hls::set_hls_playhead(source, position);
+    }
     if (position - state.playback.position).abs() > 0.05 {
         state.playback.position = position;
         changed = true;
@@ -1088,6 +1101,29 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
         tx.wake_after(std::time::Duration::from_millis(200));
     }
     changed
+}
+
+/// Global keyboard shortcuts. Command/Ctrl chords avoid colliding with typing.
+fn shortcuts(state: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx) -> bool {
+    const MAP: [(char, Screen); 10] = [
+        ('h', Screen::Home),
+        ('l', Screen::Library),
+        ('k', Screen::Search),
+        ('d', Screen::Downloads),
+        ('r', Screen::Requests),
+        ('s', Screen::Settings),
+        ('t', Screen::Tasks),
+        ('w', Screen::Wanted),
+        ('c', Screen::Calendar),
+        ('b', Screen::Discover),
+    ];
+    for (letter, screen) in MAP {
+        if key.is_command(letter) {
+            state.screen = screen;
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
@@ -1141,6 +1177,7 @@ pub fn start() {
     }
     let app = rune::App::new(rune::AppSpec {
         poll: Some(poll),
+        on_key: Some(shortcuts),
         ..rune::AppSpec::new("onerarrt", (1200.0, 800.0), State::default, view)
     });
     set_handle(app.handle());
