@@ -11,7 +11,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use uuid::Uuid;
 
 pub mod range;
@@ -22,6 +22,26 @@ pub use range::{content_type_for, serve_file};
 pub const DEFAULT_TRANSCODE_BASE: &str = "/tmp/onerarrt-transcode";
 
 pub const HLS_SEGMENT_SECONDS: u32 = 4;
+
+/// Stop ffmpeg once it is this many seconds ahead of the client.
+const HLS_LEAD_SECONDS: f64 = 60.0;
+/// Resume ffmpeg when the lead falls below this many seconds.
+const HLS_LOW_WATER_SECONDS: f64 = 30.0;
+/// Keep this much encoded history behind the playhead. Older segments are deleted.
+const DEFAULT_HLS_RETENTION_SECONDS: f64 = 600.0;
+
+fn retention_seconds() -> f64 {
+    std::env::var("ONERARRT_HLS_RETENTION_SECONDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_HLS_RETENTION_SECONDS)
+}
+
+fn remove_on_read() -> bool {
+    std::env::var("ONERARRT_HLS_REMOVE_ON_READ")
+        .map(|value| matches!(value.as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -477,6 +497,8 @@ pub struct TranscodeSession {
     encoder: EncoderChoice,
     quality: Quality,
     speed: Speed,
+    #[allow(dead_code)]
+    paused: bool,
 }
 
 impl TranscodeSession {
@@ -497,6 +519,7 @@ impl TranscodeSession {
             encoder,
             quality: Quality::Auto,
             speed: Speed::Balanced,
+            paused: false,
         }
     }
 
@@ -528,6 +551,28 @@ impl TranscodeSession {
 
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// Suspend or resume ffmpeg without losing its buffered work. Used to keep the encoder a
+    /// bounded distance ahead of the client.
+    pub fn set_paused(&mut self, paused: bool) {
+        #[cfg(unix)]
+        if self.paused != paused {
+            if let Some(pid) = self.pid {
+                let signal = if paused { "-STOP" } else { "-CONT" };
+                let _ = std::process::Command::new("kill")
+                    .arg(signal)
+                    .arg(pid.to_string())
+                    .status();
+            }
+            self.paused = paused;
+        }
+        #[cfg(not(unix))]
+        let _ = paused;
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
     }
 
     pub fn encoder(&self) -> &EncoderChoice {
@@ -597,13 +642,15 @@ impl TranscodeSession {
                 // the playlist as segments appear and still ends it with
                 // #EXT-X-ENDLIST when ffmpeg finishes.
                 "event",
+                "-hls_segment_type",
+                "fmp4",
                 "-hls_flags",
                 // Segments are renamed into place only when complete, so a client never
-                // downloads a partially written .ts file. MPEG-TS is the HLS container
-                // every browser demuxer understands; fMP4 HLS is not portable.
+                // downloads a partially written file. fMP4 carries the init segment the
+                // MSE player appends; native HLS support is no longer required.
                 "independent_segments+temp_file",
                 "-hls_segment_filename",
-                "seg_%05d.ts",
+                "seg_%05d.m4s",
                 "master.m3u8",
             ])
             .stdin(Stdio::null())
@@ -762,6 +809,9 @@ struct CachedProbe {
 pub struct PlaybackService {
     registry: Registry,
     probes: Mutex<HashMap<String, CachedProbe>>,
+    /// The client's last requested segment start, per item. The pacing task compares it with
+    /// the encoded duration so ffmpeg never runs far ahead of the viewer.
+    playheads: Arc<Mutex<HashMap<String, f64>>>,
 }
 
 impl Default for PlaybackService {
@@ -772,9 +822,13 @@ impl Default for PlaybackService {
 
 impl PlaybackService {
     pub fn new() -> Self {
+        let registry = new_registry();
+        let playheads: Arc<Mutex<HashMap<String, f64>>> = Arc::new(Mutex::new(HashMap::new()));
+        spawn_pacing(Arc::downgrade(&registry), Arc::downgrade(&playheads));
         Self {
-            registry: new_registry(),
+            registry,
             probes: Mutex::new(HashMap::new()),
+            playheads,
         }
     }
 
@@ -855,6 +909,10 @@ impl PlaybackService {
     pub fn ready_playlist(&self, id: &str, nonce: Option<&str>) -> Option<String> {
         let registry = self.registry.lock().ok()?;
         let session = registry.get(id)?;
+        Self::rendered_playlist(session, nonce)
+    }
+
+    fn rendered_playlist(session: &TranscodeSession, nonce: Option<&str>) -> Option<String> {
         let text = std::fs::read_to_string(session.playlist_path()).ok()?;
         let suffix = nonce.map(|nonce| format!("?session={nonce}"));
         let tagged = |uri: &str| match &suffix {
@@ -890,16 +948,24 @@ impl PlaybackService {
         Some(out)
     }
 
+    fn playlist_seconds(playlist: &str) -> f64 {
+        playlist
+            .lines()
+            .filter_map(|line| line.strip_prefix("#EXTINF:"))
+            .filter_map(|value| value.trim_end_matches(',').trim().parse::<f64>().ok())
+            .sum()
+    }
+
     /// Seconds of media whose segments are complete, for the player's buffer indicator.
     pub fn encoded_seconds(&self, id: &str) -> f64 {
-        self.ready_playlist(id, None)
-            .map(|playlist| {
-                playlist
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("#EXTINF:"))
-                    .filter_map(|value| value.trim_end_matches(',').trim().parse::<f64>().ok())
-                    .sum()
-            })
+        let Ok(registry) = self.registry.lock() else {
+            return 0.0;
+        };
+        let Some(session) = registry.get(id) else {
+            return 0.0;
+        };
+        Self::rendered_playlist(session, None)
+            .map(|playlist| Self::playlist_seconds(&playlist))
             .unwrap_or(0.0)
     }
 
@@ -1013,6 +1079,138 @@ impl PlaybackService {
             .map(|registry| registry.len())
             .unwrap_or(0)
     }
+
+    /// Record the client's playback position. Pacing keeps the encoder a bounded distance
+    /// ahead of this, not ahead of the segment fetcher.
+    pub fn note_position(&self, id: &str, seconds: f64) {
+        if let Ok(mut heads) = self.playheads.lock() {
+            heads.insert(id.to_string(), seconds.max(0.0));
+        }
+        if let Ok(mut registry) = self.registry.lock()
+            && let Some(session) = registry.get_mut(id)
+            && session.paused()
+        {
+            // A moving playhead may have caught up while the monitor was asleep.
+            session.set_paused(false);
+        }
+    }
+
+    /// Record that a client requested a segment. This only wakes a paused encoder; the pacing
+    /// playhead comes from the player's reported position.
+    pub fn note_segment(&self, id: &str, _segment: &str) {
+        if let Ok(mut registry) = self.registry.lock()
+            && let Some(session) = registry.get_mut(id)
+            && session.paused()
+        {
+            session.set_paused(false);
+        }
+    }
+
+    fn segment_start(session: &TranscodeSession, segment: &str) -> Option<f64> {
+        Self::segment_entries(session)
+            .into_iter()
+            .find(|(name, _)| name == segment)
+            .map(|(_, start)| start)
+    }
+
+    fn segment_entries(session: &TranscodeSession) -> Vec<(String, f64)> {
+        let Ok(playlist) = std::fs::read_to_string(session.playlist_path()) else {
+            return Vec::new();
+        };
+        let mut start = 0.0;
+        let mut pending: Option<f64> = None;
+        let mut entries = Vec::new();
+        for line in playlist.lines() {
+            let trimmed = line.trim();
+            if let Some(duration) = pending.take() {
+                if !trimmed.starts_with('#') {
+                    entries.push((trimmed.to_string(), start));
+                    start += duration;
+                }
+                continue;
+            }
+            if let Some(value) = trimmed.strip_prefix("#EXTINF:") {
+                pending = value.trim_end_matches(',').trim().parse().ok();
+            }
+        }
+        entries
+    }
+
+    /// Opt-in: delete a segment after a client has read it, once it is outside the history
+    /// window. On Unix an open response keeps the inode alive until the read finishes.
+    pub fn remove_after_read(&self, id: &str, segment: &str) {
+        if !remove_on_read() {
+            return;
+        }
+        let playhead = self
+            .playheads
+            .lock()
+            .ok()
+            .and_then(|heads| heads.get(id).copied())
+            .unwrap_or(0.0);
+        if playhead <= retention_seconds() {
+            return;
+        }
+        let Ok(registry) = self.registry.lock() else {
+            return;
+        };
+        let Some(session) = registry.get(id) else {
+            return;
+        };
+        if let Some(start) = Self::segment_start(session, segment)
+            && start + 10.0 < playhead - retention_seconds()
+        {
+            let _ = std::fs::remove_file(session.segment_file(segment));
+        }
+    }
+}
+
+/// Keep every live transcode within a bounded lead of its client. `SIGSTOP`/`SIGCONT` leaves
+/// ffmpeg's encoder state and already-written files untouched.
+fn spawn_pacing(
+    registry: Weak<Mutex<HashMap<String, TranscodeSession>>>,
+    playheads: Weak<Mutex<HashMap<String, f64>>>,
+) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let (Some(registry), Some(playheads)) = (registry.upgrade(), playheads.upgrade())
+            else {
+                break;
+            };
+            let Ok(mut sessions) = registry.lock() else {
+                continue;
+            };
+            let heads = playheads.lock().ok();
+            let retention = retention_seconds();
+            for (id, session) in sessions.iter_mut() {
+                let encoded = PlaybackService::rendered_playlist(session, None)
+                    .map(|playlist| PlaybackService::playlist_seconds(&playlist))
+                    .unwrap_or(0.0);
+                let playhead = heads
+                    .as_ref()
+                    .and_then(|heads| heads.get(id).copied())
+                    .unwrap_or(0.0);
+                if playhead > retention {
+                    for (name, start) in PlaybackService::segment_entries(session) {
+                        if start + 10.0 < playhead - retention {
+                            let _ = std::fs::remove_file(session.segment_file(&name));
+                        }
+                    }
+                }
+                if session.paused() {
+                    if encoded < playhead + HLS_LOW_WATER_SECONDS {
+                        session.set_paused(false);
+                    }
+                } else if encoded > playhead + HLS_LEAD_SECONDS {
+                    session.set_paused(true);
+                }
+            }
+        }
+    });
 }
 
 fn probe_file(path: &str) -> ProbeSummary {

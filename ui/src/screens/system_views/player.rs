@@ -25,6 +25,9 @@ pub fn open(state: &mut State, item_id: String) {
     } else {
         state.playback.speed.clone()
     };
+    if let Some(source) = state.playback.hls_source.take() {
+        crate::hls::dispose_hls_source(&source);
+    }
     state.playback = PlaybackState {
         item_id: Some(item.id.clone()),
         title: item.title.clone(),
@@ -104,7 +107,12 @@ fn build_player(state: &mut State) {
     if let Some(old) = previous {
         old.pause();
     }
-    let player = Player::url(url);
+    if let Some(old) = state.playback.hls_source.take() {
+        crate::hls::dispose_hls_source(&old);
+    }
+    let source = crate::hls::create_hls_source(&url, state.playback.duration);
+    state.playback.hls_source = Some(source.clone());
+    let player = Player::url(source);
     player.set_volume(volume);
     player.set_rate(rate);
     // Browsers only autoplay muted media without a gesture; the controls unmute.
@@ -125,6 +133,9 @@ pub fn stop(state: &mut State) {
     save(state);
     if let Some(player) = state.playback.player.take() {
         player.pause();
+    }
+    if let Some(source) = state.playback.hls_source.take() {
+        crate::hls::dispose_hls_source(&source);
     }
     if let Some(id) = state.playback.item_id.clone() {
         crate::client::spawn_post_json(
