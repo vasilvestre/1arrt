@@ -32,6 +32,9 @@ export function createHlsSource(playlistUrl, duration) {
     };
     sources.set(url, state);
     media.addEventListener("sourceopen", () => {
+        if (state.duration > 0) {
+            try { media.duration = state.duration; } catch {}
+        }
         void pump(state);
     }, { once: true });
     return url;

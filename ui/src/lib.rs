@@ -201,7 +201,10 @@ impl PlaybackState {
 
 /// Format seconds as `h:mm:ss` or `m:ss`.
 pub fn format_time(seconds: f64) -> String {
-    let seconds = seconds.max(0.0) as u64;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return "0:00".to_string();
+    }
+    let seconds = seconds as u64;
     let hours = seconds / 3600;
     let minutes = (seconds % 3600) / 60;
     let seconds = seconds % 60;
@@ -1090,7 +1093,9 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
         state.playback.position = position;
         changed = true;
     }
-    if let Some(duration) = player.duration().filter(|duration| *duration > 0.0)
+    if let Some(duration) = player
+        .duration()
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
         && (duration - state.playback.duration).abs() > 0.5
     {
         state.playback.duration = duration;

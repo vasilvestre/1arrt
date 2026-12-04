@@ -284,7 +284,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let current = state.playback.position;
     let duration = player
         .and_then(Player::duration)
-        .filter(|value| *value > 0.0)
+        .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(state.playback.duration);
 
     let play_pause = Button::new(if player.is_some_and(Player::is_playing) {
