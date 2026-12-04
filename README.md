@@ -81,8 +81,9 @@ The web player chooses direct play when the browser supports the file container 
 - `GET /api/v1/items/{id}/playback-info` returns the decision, stream URLs and the resume position.
 - `GET /api/v1/items/{id}/stream` serves the original file with HTTP Range support.
 - `GET /api/v1/items/{id}/master.m3u8` starts an fMP4 HLS transcode and returns the playlist.
+- `GET /api/v1/items/{id}/transcode-status` reports the encoded seconds; pass `?position=<seconds>` to feed the pacing playhead.
 
-Browsers that do not play HLS natively need direct play. Safari and iOS play the HLS playlist without extra code.
+The web player feeds complete fMP4 segments into a MediaSource, so it does not depend on the browser's native HLS support. ffmpeg pauses with `SIGSTOP` once it is 60 seconds ahead of the reported playhead and resumes when the lead falls below 30 seconds. Segments older than `ONERARRT_HLS_RETENTION_SECONDS` (default 600) are deleted, and `ONERARRT_HLS_REMOVE_ON_READ=1` also deletes a segment after it has been served. Deleted segments cannot be replayed by a client that is behind the window; a new player starts a new transcode from zero.
 
 ## Hardlinks and WSL
 
