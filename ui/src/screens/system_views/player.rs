@@ -70,8 +70,12 @@ fn apply_info(state: &mut State, body: &str) {
     state.playback.video_codec = value["video_codec"].as_str().unwrap_or("").to_string();
     state.playback.direct_capable = value["direct_capable"].as_bool().unwrap_or(false);
     state.playback.duration = value["duration_seconds"].as_f64().unwrap_or(0.0);
+    state.playback.buffered = value["encoded_seconds"].as_f64().unwrap_or(0.0);
+    state.playback.status_tick = 0.0;
     state.playback.resume_seconds = value["resume_seconds"].as_f64().unwrap_or(0.0);
-    state.playback.position = state.playback.resume_seconds;
+    // A new player starts at zero. A quality or speed change keeps its position because
+    // build_player carries the running player's time across the rebuild.
+    state.playback.position = 0.0;
     state.playback.next_tick = 0.0;
     state.playback.stream_url = value["stream_url"].as_str().map(str::to_string);
     state.playback.hls_url = value["hls_url"].as_str().map(str::to_string);
@@ -96,10 +100,7 @@ fn build_player(state: &mut State) {
     let volume = previous.as_ref().map(Player::volume).unwrap_or(0.8);
     let muted = previous.as_ref().map(Player::muted).unwrap_or(true);
     let rate = previous.as_ref().map(Player::rate).unwrap_or(1.0);
-    let position = previous
-        .as_ref()
-        .map(Player::time)
-        .unwrap_or(state.playback.resume_seconds);
+    let position = previous.as_ref().map(Player::time).unwrap_or(0.0);
     if let Some(old) = previous {
         old.pause();
     }
@@ -108,11 +109,7 @@ fn build_player(state: &mut State) {
     player.set_rate(rate);
     // Browsers only autoplay muted media without a gesture; the controls unmute.
     player.set_muted(muted);
-    let resume = if position > 1.0 {
-        position
-    } else {
-        state.playback.resume_seconds
-    };
+    let resume = position;
     state.playback.position = resume;
     state.playback.next_tick = 0.0;
     state.playback.loading = true;
@@ -323,15 +320,21 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         })
         .build(kit);
 
+    let buffered = state
+        .playback
+        .buffered
+        .max(current)
+        .min(duration.max(current));
     let seek = Slider::new("seek", current as f32)
         .range(0.0..=duration.max(1.0) as f32)
         .width(360.0)
         .label("Seek")
         .hide_label()
         .value_text(format!(
-            "{} / {}",
+            "{} / {} · {} ready",
             format_time(current),
-            format_time(duration)
+            format_time(duration),
+            format_time(buffered)
         ))
         .on_change(|state: &mut State, value, done| {
             if let Some(player) = state.playback.player.as_ref() {
@@ -344,6 +347,15 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             }
         })
         .build(kit);
+
+    let time_label = text(format!(
+        "{} / {} · {} ready",
+        format_time(current),
+        format_time(duration),
+        format_time(buffered)
+    ))
+    .font(kit.ty.small)
+    .color(kit.c.text_muted);
 
     let muted = player.map(Player::muted).unwrap_or(true);
     let mute = Button::new(if muted { "Unmute" } else { "Mute" })
@@ -394,6 +406,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .child(forward)
         .child(stop_button)
         .child(seek)
+        .child(time_label)
         .child(mute)
         .child(volume)
         .child(fullscreen);

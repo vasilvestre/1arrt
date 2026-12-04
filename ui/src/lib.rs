@@ -168,6 +168,10 @@ pub struct PlaybackState {
     pub video_codec: String,
     pub direct_capable: bool,
     pub duration: f64,
+    /// Seconds of media the server has already encoded into complete HLS segments.
+    pub buffered: f64,
+    /// Next clock time at which `poll` should refresh the encoded duration.
+    pub status_tick: f64,
     pub resume_seconds: f64,
     pub stream_url: Option<String>,
     pub hls_url: Option<String>,
@@ -1058,6 +1062,16 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
         };
     }
     let mut changed = false;
+    if clock >= state.playback.status_tick {
+        state.playback.status_tick = clock + 1.0;
+        if let Some(id) = state.playback.item_id.clone() {
+            crate::client::spawn_get(&format!("items/{id}/transcode-status"), |state, body| {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+                    state.playback.buffered = value["encoded_seconds"].as_f64().unwrap_or(0.0);
+                }
+            });
+        }
+    }
     let position = player.time();
     if (position - state.playback.position).abs() > 0.05 {
         state.playback.position = position;

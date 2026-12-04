@@ -849,6 +849,60 @@ impl PlaybackService {
         PlaybackPlan { mode, ..plan }
     }
 
+    /// The playlist with only segments whose files are complete. ffmpeg adds a segment entry
+    /// before it finishes writing the file, so serving its playlist directly lets a client
+    /// request a missing segment and fail the whole media pipeline.
+    pub fn ready_playlist(&self, id: &str, nonce: Option<&str>) -> Option<String> {
+        let registry = self.registry.lock().ok()?;
+        let session = registry.get(id)?;
+        let text = std::fs::read_to_string(session.playlist_path()).ok()?;
+        let suffix = nonce.map(|nonce| format!("?session={nonce}"));
+        let tagged = |uri: &str| match &suffix {
+            Some(suffix) => format!("{uri}{suffix}"),
+            None => uri.to_string(),
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut pending: Option<&str> = None;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(extinf) = pending.take() {
+                if !trimmed.starts_with('#') && session.segment_file(trimmed).is_file() {
+                    out.push_str(extinf);
+                    out.push('\n');
+                    out.push_str(&tagged(trimmed));
+                    out.push('\n');
+                }
+                continue;
+            }
+            if trimmed.starts_with("#EXTINF") {
+                pending = Some(line);
+            } else if let Some(rest) = trimmed.strip_prefix("#EXT-X-MAP:URI=\"") {
+                if let Some((name, _)) = rest.split_once('"')
+                    && session.segment_file(name).is_file()
+                {
+                    out.push_str(&format!("#EXT-X-MAP:URI=\"{}\"\n", tagged(name)));
+                }
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        Some(out)
+    }
+
+    /// Seconds of media whose segments are complete, for the player's buffer indicator.
+    pub fn encoded_seconds(&self, id: &str) -> f64 {
+        self.ready_playlist(id, None)
+            .map(|playlist| {
+                playlist
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("#EXTINF:"))
+                    .filter_map(|value| value.trim_end_matches(',').trim().parse::<f64>().ok())
+                    .sum()
+            })
+            .unwrap_or(0.0)
+    }
+
     /// A playlist is ready to serve once its first media segment is complete. ffmpeg adds the
     /// segment entry before it finishes writing the file; `temp_file` renames the file into place.
     fn playlist_ready(path: &std::path::Path) -> bool {
