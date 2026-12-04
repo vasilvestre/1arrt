@@ -141,10 +141,13 @@ pub(crate) async fn playback_master(
         .await
         .map_err(|e| ApiError::from(Error::Other(e.to_string())))?;
     Ok((
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "application/vnd.apple.mpegurl",
-        )],
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/vnd.apple.mpegurl",
+            ),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
         body,
     )
         .into_response())
@@ -171,5 +174,12 @@ pub(crate) async fn playback_segment(
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    Ok(crate::media::streaming::serve_file(&path, range.as_deref()).await)
+    let mut response = crate::media::streaming::serve_file(&path, range.as_deref()).await;
+    // The session's files change whenever ffmpeg restarts for a new quality. A cached segment
+    // from the previous session belongs to a different init segment and cannot parse.
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
