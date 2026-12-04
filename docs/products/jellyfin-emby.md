@@ -47,6 +47,7 @@ Source products: Jellyfin (free, open source) and Emby (commercial). Both share 
 - Transcode: H.264/H.265/AV1, AAC/AC3/EAC3/Opus, etc.
 - Protocols: HLS fMP4 (primary), DASH (optional), progressive HTTP.
 - Hardware acceleration: VAAPI, QSV (Intel), NVENC/NVDEC (NVIDIA), VideoToolbox (macOS), AMF (AMD), Rockchip/Mali (optional).
+- Remote GPU dispatch (optional): the `rrffmpeg` feature plus `ONERARRT_FFMPEG=rrffmpeg` sends transcodes and encoder probes to a worker over SSH. rrffmpeg keeps the worker list and path maps in its own config.
 - Software fallback (libx264/libx265).
 - Tone mapping (HDR to SDR), subtitle burn-in.
 - Audio track selection, subtitle track selection (embedded + external).

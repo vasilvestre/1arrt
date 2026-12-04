@@ -260,3 +260,25 @@ async fn accept_and_delete_confirmations() {
         .unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn find_by_imdb_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/find/tt0133093"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"movie_results":[{"id":603,"title":"The Matrix","release_date":"1999-03-31"}],"tv_results":[]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let (_dir, pool) = test_pool().await;
+    let app = app_with(&pool, Some(&server.uri())).await;
+    let res = app
+        .oneshot(get("/api/v1/metadata/find?imdb=tt0133093"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body[0]["title"], "The Matrix");
+}

@@ -1,13 +1,9 @@
-pub mod calendar;
-pub mod detail;
-pub mod discover;
-pub mod downloads;
-pub mod home;
-pub mod library;
-pub mod login;
-pub mod player;
-pub mod requests;
-pub mod search;
-pub mod seasons;
-pub mod settings;
-pub mod tasks;
+pub mod activity_views;
+pub mod discover_views;
+pub mod library_views;
+pub mod system_views;
+
+pub use activity_views::{downloads, requests, tasks};
+pub use discover_views::{calendar, discover, import_lists, search, subtitles};
+pub use library_views::{collections, detail, home, library, seasons, studios, wanted};
+pub use system_views::{login, player, settings};

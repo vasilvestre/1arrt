@@ -1,9 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# Keep check artifacts in their own cache. The main target/ stays warm for
+# `cargo run` and release builds, and repeated checks reuse target/hot. The
+# first run after this change is a full rebuild.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/hot}"
+
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test
+
+# nextest runs each test in its own process, which catches leaked state and
+# gives one line per test. It does not run doctests, so those stay on cargo
+# test. Fall back to cargo test when nextest is not installed.
+if cargo nextest --version >/dev/null 2>&1; then
+    echo "tests: cargo nextest (target: $CARGO_TARGET_DIR)"
+    # Transcode tests share a fixed ffmpeg work directory, so run serially.
+    cargo nextest run --test-threads=1
+    cargo test --doc
+else
+    echo "tests: cargo test (install cargo-nextest for faster runs)"
+    cargo test
+fi
+
 cargo build
 # rune pin check: every rune git dependency uses the same rev
 rev=$(grep -o 'rev = "054f0738a4a46f179e63f0c6e80765fa6c5fc0a0"' Cargo.toml | sort -u | wc -l)

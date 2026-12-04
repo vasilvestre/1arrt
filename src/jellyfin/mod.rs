@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,7 @@ pub struct JellyfinState {
     pub pool: Option<SqlitePool>,
     pub registry: streaming::Registry,
     pub play_sessions: Arc<Mutex<HashMap<String, TrackedSession>>>,
+    pub events: tokio::sync::broadcast::Sender<serde_json::Value>,
 }
 
 impl JellyfinState {
@@ -36,7 +37,12 @@ impl JellyfinState {
             pool,
             registry: streaming::new_registry(),
             play_sessions: Arc::new(Mutex::new(HashMap::new())),
+            events: tokio::sync::broadcast::channel(64).0,
         }
+    }
+
+    fn publish(&self, event: serde_json::Value) {
+        let _ = self.events.send(event);
     }
 }
 
@@ -56,8 +62,32 @@ pub fn router_with_state(state: JellyfinState) -> Router {
         .route("/Users/Me", get(users_me))
         .route("/Users", get(users_list))
         .route("/Users/{id}", get(users_get))
+        .route("/Users/{id}/Policy", get(user_policy))
+        .route("/System/Configuration", get(system_configuration))
+        .route("/Branding/Configuration", get(branding_configuration))
         .route("/Items", get(items_list))
+        .route("/Items/Latest", get(items_latest))
+        .route("/Items/Counts", get(items_counts))
         .route("/Items/{id}", get(item_by_id))
+        .route("/Items/{id}/Download", get(item_download))
+        .route("/Items/{id}/Similar", get(similar_items))
+        .route("/Items/{id}/LocalTrailers", get(local_trailers))
+        .route("/Items/{id}/ThemeMedia", get(theme_media))
+        .route("/Shows/Upcoming", get(shows_upcoming))
+        .route("/Playlists", get(playlists_list).post(create_playlist))
+        .route("/Playlists/{id}", get(playlist_get).delete(playlist_delete))
+        .route("/Playlists/{id}/Items", get(playlist_items))
+        .route("/Collections", get(collections_list))
+        .route("/Collections/{id}/Items", get(collection_items_list))
+        .route("/Items/{id}/Chapters", get(chapters_list))
+        .route(
+            "/Items/{id}/Trickplay/{width}/{index}",
+            get(trickplay_image),
+        )
+        .route(
+            "/Videos/{id}/Trickplay/{width}/{index}",
+            get(trickplay_image),
+        )
         .route(
             "/Items/{id}/UserData",
             get(user_data_get).post(user_data_post),
@@ -74,11 +104,26 @@ pub fn router_with_state(state: JellyfinState) -> Router {
         .route("/Shows/{id}/Seasons", get(show_seasons))
         .route("/Shows/{id}/Episodes", get(show_episodes))
         .route("/Shows/NextUp", get(shows_next_up))
+        .route("/Genres", get(genres_list))
+        .route("/Persons", get(persons_list))
+        .route("/Persons/{name}", get(person_by_name))
+        .route("/Library/MediaFolders", get(media_folders))
+        .route("/UserViews", get(media_folders))
+        .route("/Users/{id}/Views", get(media_folders))
+        .route("/Users/{id}/Items", get(user_items))
+        .route("/Studios", get(studios_list))
+        .route("/Studios/{name}", get(studio_by_name))
+        .route("/Genres/{name}", get(genre_by_name))
+        .route("/Users/{id}/FavoriteItems", get(favorite_items))
         .route("/Videos/{id}/stream", get(video_stream))
         .route("/Videos/{id}/master.m3u8", get(video_master))
         .route("/Videos/{id}/{segment}", get(video_segment))
         .route("/Audio/{id}/stream", get(audio_stream))
         .route("/Sessions", get(sessions_list))
+        .route("/Sessions/{id}", get(session_detail))
+        .route("/Users/{id}/PlayingItems", get(user_playing_items))
+        .route("/Users/{id}/ResumeItems", get(user_resume_items))
+        .route("/Users/{id}/Latest", get(user_latest_items))
         .route("/Sessions/Playing", post(session_playing))
         .route("/Sessions/Playing/Progress", post(session_progress))
         .route("/Sessions/Playing/Stopped", post(session_stopped))
@@ -157,6 +202,34 @@ async fn users_get(
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
     Json(json!({ "Id": id, "Name": "admin" }))
+}
+
+async fn user_policy(
+    State(_s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    Json(json!({
+        "UserId": id,
+        "IsAdministrator": false,
+        "IsDisabled": false,
+        "EnableAllFolders": true,
+        "EnabledFolders": [],
+        "EnableContentDownloading": true,
+        "EnableMediaPlayback": true,
+    }))
+}
+
+async fn system_configuration(_s: State<JellyfinState>) -> Json<serde_json::Value> {
+    Json(json!({
+        "ServerName": "onerarrt",
+        "UICulture": "en-US",
+        "QuickConnectAvailable": false,
+        "EnableCaseSensitiveItemIds": false,
+    }))
+}
+
+async fn branding_configuration(_s: State<JellyfinState>) -> Json<serde_json::Value> {
+    Json(json!({ "LoginDisclaimer": "", "CustomCss": "" }))
 }
 
 // ---- DB helpers ----
@@ -316,6 +389,101 @@ async fn items_list(
     }))
 }
 
+async fn items_latest(
+    State(s): State<JellyfinState>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Json<serde_json::Value> {
+    let limit = q
+        .get("Limit")
+        .or_else(|| q.get("limit"))
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(20);
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query(
+            "SELECT id, kind, title, year, path, size, mtime FROM media_items ORDER BY updated_at DESC LIMIT ?",
+        )
+        .bind(limit as i64)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let item = DbItem {
+                id: r.get("id"),
+                kind: r.get("kind"),
+                title: r.get("title"),
+                year: r.try_get("year").ok(),
+                path: r.get("path"),
+                size: r.get("size"),
+                mtime: r.get("mtime"),
+            };
+            item_json(&item)
+        })
+        .collect();
+    Json(json!(items))
+}
+
+async fn items_counts(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let mut movie = 0;
+    let mut series = 0;
+    let mut episode = 0;
+    let mut music = 0;
+    if let Some(pool) = &s.pool {
+        if let Ok(rows) = sqlx::query("SELECT kind, COUNT(*) AS n FROM media_items GROUP BY kind")
+            .fetch_all(pool)
+            .await
+        {
+            for row in rows {
+                let n: i64 = row.get("n");
+                match row.get::<String, _>("kind").as_str() {
+                    "Movie" => movie = n,
+                    "Series" | "Anime" => series += n,
+                    "Music" => music = n,
+                    _ => {}
+                }
+            }
+        }
+        if let Ok(n) = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM episodes")
+            .fetch_one(pool)
+            .await
+        {
+            episode = n;
+        }
+    }
+    Json(json!({
+        "MovieCount": movie,
+        "SeriesCount": series,
+        "EpisodeCount": episode,
+        "MusicCount": music,
+        "TotalCount": movie + series + episode + music,
+    }))
+}
+
+async fn local_trailers(
+    State(_s): State<JellyfinState>,
+    Path(_id): Path<String>,
+) -> Json<serde_json::Value> {
+    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+}
+
+async fn theme_media(
+    State(_s): State<JellyfinState>,
+    Path(_id): Path<String>,
+) -> Json<serde_json::Value> {
+    Json(json!({
+        "ThemeVideosResult": { "Items": [], "TotalRecordCount": 0, "StartIndex": 0 },
+        "ThemeSongsResult": { "Items": [], "TotalRecordCount": 0, "StartIndex": 0 },
+        "ThemeSoundsResult": { "Items": [], "TotalRecordCount": 0, "StartIndex": 0 },
+    }))
+}
+
+async fn shows_upcoming(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
+    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+}
+
 async fn item_by_id(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
@@ -328,27 +496,450 @@ async fn item_by_id(
     }
 }
 
+async fn item_download(State(s): State<JellyfinState>, Path(id): Path<String>) -> Response {
+    let items = load_items(&s.pool).await;
+    let Some(item) = items.into_iter().find(|x| x.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut response = streaming::serve_file(FsPath::new(&item.path), None).await;
+    let disposition = format!("attachment; filename=\"{}\"", item.title);
+    if let Ok(value) = axum::http::HeaderValue::from_str(&disposition) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+async fn similar_items(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let items = load_items(&s.pool).await;
+    let Some(target) = items.iter().find(|x| x.id == id) else {
+        return Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }));
+    };
+    let similar: Vec<serde_json::Value> = items
+        .iter()
+        .filter(|x| x.id != id && x.kind.eq_ignore_ascii_case(&target.kind))
+        .take(24)
+        .map(item_json)
+        .collect();
+    let total = similar.len();
+    Json(json!({ "Items": similar, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+async fn chapters_list(
+    State(_s): State<JellyfinState>,
+    Path(_id): Path<String>,
+) -> Json<serde_json::Value> {
+    Json(json!([]))
+}
+
+async fn trickplay_image(
+    State(s): State<JellyfinState>,
+    Path((id, width, index)): Path<(String, u32, u32)>,
+) -> Response {
+    if width == 0 || width > 640 || index > 1000 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let path = match &s.pool {
+        Some(pool) => sqlx::query("SELECT path FROM media_items WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|row| row.try_get::<String, _>("path").ok()),
+        None => None,
+    };
+    let Some(path) = path else {
+        return png_response();
+    };
+    let cache_dir = std::env::temp_dir().join("onerarrt-trickplay");
+    if tokio::fs::create_dir_all(&cache_dir).await.is_err() {
+        return png_response();
+    }
+    let cache = cache_dir.join(format!("{id}-{width}-{index}.jpg"));
+    if !cache.exists() {
+        let timestamp = (index as f64 * 10.0).to_string();
+        let scale = format!("scale={width}:-1");
+        let cache_str = cache.to_string_lossy().to_string();
+        let _ = tokio::process::Command::new(crate::ffmpeg::program())
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-ss",
+                &timestamp,
+                "-i",
+                &path,
+                "-frames:v",
+                "1",
+                "-vf",
+                &scale,
+                &cache_str,
+            ])
+            .status()
+            .await;
+    }
+    match tokio::fs::read(&cache).await {
+        Ok(bytes) if !bytes.is_empty() => {
+            ([(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response()
+        }
+        _ => png_response(),
+    }
+}
+
+async fn playlists_list(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query("SELECT id, name FROM playlists ORDER BY name")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "Id": r.get::<String,_>("id"),
+                "Name": r.get::<String,_>("name"),
+                "Type": "Playlist",
+            })
+        })
+        .collect();
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+async fn create_playlist(
+    State(s): State<JellyfinState>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let pool = s.pool.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let name = params
+        .get("name")
+        .or_else(|| params.get("Name"))
+        .cloned()
+        .unwrap_or_else(|| "Playlist".to_string());
+    let id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO playlists (id, name) VALUES (?, ?)")
+        .bind(&id)
+        .bind(&name)
+        .execute(pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "Id": id })))
+}
+
+async fn playlist_items(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query(
+            "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+             FROM media_items m JOIN playlist_items p ON p.item_id = m.id
+             WHERE p.playlist_id = ? ORDER BY p.position",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let item = DbItem {
+                id: r.get("id"),
+                kind: r.get("kind"),
+                title: r.get("title"),
+                year: r.try_get("year").ok(),
+                path: r.get("path"),
+                size: r.get("size"),
+                mtime: r.get("mtime"),
+            };
+            item_json(&item)
+        })
+        .collect();
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+async fn collections_list(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query("SELECT id, name FROM collections ORDER BY name")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let id: i64 = r.get("id");
+            json!({
+                "Id": format!("collection-{id}"),
+                "Name": r.get::<String,_>("name"),
+                "Type": "BoxSet",
+                "CollectionType": "boxsets",
+            })
+        })
+        .collect();
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+async fn collection_items_list(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let numeric = id.trim_start_matches("collection-").parse::<i64>().ok();
+    let rows = match (&s.pool, numeric) {
+        (Some(pool), Some(collection_id)) => sqlx::query(
+            "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+             FROM media_items m JOIN collection_items c ON c.item_id = m.id
+             WHERE c.collection_id = ? ORDER BY m.title COLLATE NOCASE",
+        )
+        .bind(collection_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let item = DbItem {
+                id: r.get("id"),
+                kind: r.get("kind"),
+                title: r.get("title"),
+                year: r.try_get("year").ok(),
+                path: r.get("path"),
+                size: r.get("size"),
+                mtime: r.get("mtime"),
+            };
+            item_json(&item)
+        })
+        .collect();
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
 async fn show_seasons(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
-    // No season grouping in catalog; return empty collection.
-    let _ = (s, id);
-    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+    let rows = match &s.pool {
+        Some(pool) => {
+            sqlx::query("SELECT DISTINCT season FROM episodes WHERE series_id = ? ORDER BY season")
+                .bind(&id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let season: i64 = r.get("season");
+            json!({
+                "Id": format!("{id}-s{season}"),
+                "Name": format!("Season {season}"),
+                "Type": "Season",
+                "IndexNumber": season,
+                "SeriesId": id,
+            })
+        })
+        .collect();
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
 async fn show_episodes(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
-    _q: Query<std::collections::HashMap<String, String>>,
+    q: Query<std::collections::HashMap<String, String>>,
 ) -> Json<serde_json::Value> {
-    let _ = (s, id);
-    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+    let season_filter: Option<i64> = q.get("season").and_then(|value| value.parse().ok());
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query(
+            "SELECT id, season, episode, title, path FROM episodes WHERE series_id = ? ORDER BY season, episode",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .filter(|r| season_filter.is_none_or(|season| r.get::<i64, _>("season") == season))
+        .map(|r| {
+            let episode_id: String = r.get("id");
+            let season: i64 = r.get("season");
+            let episode: i64 = r.get("episode");
+            let title: String = r.get("title");
+            let path: String = r.get("path");
+            json!({
+                "Id": episode_id,
+                "Name": title,
+                "Type": "Episode",
+                "IndexNumber": episode,
+                "ParentIndexNumber": season,
+                "SeriesId": id,
+                "Path": path,
+                "MediaType": "Video",
+            })
+        })
+        .collect();
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
 async fn shows_next_up(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
     let _ = s;
     Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+}
+
+async fn genres_list(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
+    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+}
+
+async fn persons_list(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
+    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+}
+
+async fn studios_list(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let items: Vec<serde_json::Value> = match &s.pool {
+        Some(pool) => sqlx::query("SELECT id, name FROM studios ORDER BY name")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                let id: i64 = r.get("id");
+                let name: String = r.get("name");
+                json!({ "Id": format!("studio-{id}"), "Name": name, "Type": "Studio" })
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+async fn person_by_name(Path(name): Path<String>) -> Json<serde_json::Value> {
+    Json(json!({
+        "Name": name,
+        "Id": user_id(&name),
+        "Type": "Person",
+    }))
+}
+
+async fn studio_by_name(Path(name): Path<String>) -> Json<serde_json::Value> {
+    Json(json!({
+        "Name": name,
+        "Id": user_id(&format!("studio:{name}")),
+        "Type": "Studio",
+    }))
+}
+
+async fn genre_by_name(Path(name): Path<String>) -> Json<serde_json::Value> {
+    Json(json!({
+        "Name": name,
+        "Id": user_id(&format!("genre:{name}")),
+        "Type": "Genre",
+    }))
+}
+
+async fn favorite_items(
+    State(_s): State<JellyfinState>,
+    Path(_user): Path<String>,
+) -> Json<serde_json::Value> {
+    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+}
+
+async fn playlist_get(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let pool = s.pool.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let row = sqlx::query("SELECT id, name FROM playlists WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(json!({
+        "Id": row.get::<String,_>("id"),
+        "Name": row.get::<String,_>("name"),
+        "Type": "Playlist",
+    })))
+}
+
+async fn playlist_delete(State(s): State<JellyfinState>, Path(id): Path<String>) -> StatusCode {
+    let Some(pool) = s.pool.as_ref() else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    let _ = sqlx::query("DELETE FROM playlist_items WHERE playlist_id = ?")
+        .bind(&id)
+        .execute(pool)
+        .await;
+    match sqlx::query("DELETE FROM playlists WHERE id = ?")
+        .bind(&id)
+        .execute(pool)
+        .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn media_folders(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let kinds = match &s.pool {
+        Some(pool) => sqlx::query("SELECT DISTINCT kind FROM media_items ORDER BY kind")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|r| r.get::<String, _>("kind"))
+            .collect::<Vec<_>>(),
+        None => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = kinds
+        .iter()
+        .map(|kind| {
+            let collection = match kind.as_str() {
+                "Movie" => "movies",
+                "Series" => "tvshows",
+                "Music" => "music",
+                _ => "mixed",
+            };
+            json!({
+                "Id": kind.to_ascii_lowercase(),
+                "Name": kind,
+                "Type": "CollectionFolder",
+                "CollectionType": collection,
+            })
+        })
+        .collect();
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+async fn user_items(
+    State(s): State<JellyfinState>,
+    Path(_user): Path<String>,
+) -> Json<serde_json::Value> {
+    let items = load_items(&s.pool).await;
+    let total = items.len();
+    let items: Vec<serde_json::Value> = items.iter().map(item_json).collect();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
 async fn item_image(
@@ -457,24 +1048,24 @@ async fn video_stream(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
     Query(_q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
-    stream_file(&s.pool, &id, "video").await
+    stream_file(&s.pool, &id, &headers).await
 }
 
-async fn audio_stream(State(s): State<JellyfinState>, Path(id): Path<String>) -> Response {
-    stream_file(&s.pool, &id, "audio").await
+async fn audio_stream(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    stream_file(&s.pool, &id, &headers).await
 }
 
-fn video_content_type(path: &str) -> &'static str {
-    match container_of(path).as_str() {
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        "mkv" => "video/x-matroska",
-        _ => "video/octet-stream",
-    }
-}
-
-async fn stream_file(pool: &Option<SqlitePool>, id: &str, kind: &str) -> Response {
+async fn stream_file(pool: &Option<SqlitePool>, id: &str, headers: &HeaderMap) -> Response {
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     if id == "sample" {
         let path = std::path::PathBuf::from("/tmp/opencode/sample.mp4");
         if !path.exists() {
@@ -494,30 +1085,12 @@ async fn stream_file(pool: &Option<SqlitePool>, id: &str, kind: &str) -> Respons
                 ])
                 .status();
         }
-        if let Ok(data) = std::fs::read(&path) {
-            let ct = if kind == "audio" {
-                "audio/octet-stream"
-            } else {
-                "video/mp4"
-            };
-            return (StatusCode::OK, [("Content-Type", ct)], data).into_response();
-        }
+        return streaming::serve_file(&path, range.as_deref()).await;
     }
     let items = load_items(pool).await;
-    if let Some(it) = find_item(&items, id) {
-        match tokio::fs::read(&it.path).await {
-            Ok(data) => {
-                let ct = if kind == "audio" {
-                    "audio/octet-stream"
-                } else {
-                    video_content_type(&it.path)
-                };
-                (StatusCode::OK, [("Content-Type", ct)], data).into_response()
-            }
-            Err(_) => StatusCode::NOT_FOUND.into_response(),
-        }
-    } else {
-        StatusCode::NOT_FOUND.into_response()
+    match find_item(&items, id) {
+        Some(item) => streaming::serve_file(FsPath::new(&item.path), range.as_deref()).await,
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -583,7 +1156,11 @@ fn transcode_playlist_path(state: &JellyfinState, id: &str) -> Option<PathBuf> {
 /// invalid input does not hold the request for the full timeout.
 async fn wait_for_playlist(state: &JellyfinState, id: &str, attempts: u32) -> bool {
     for attempt in 0..attempts {
-        if transcode_playlist_path(state, id).is_some_and(|p| p.exists()) {
+        if let Some(path) = transcode_playlist_path(state, id)
+            && path.exists()
+            && let Ok(data) = tokio::fs::read_to_string(&path).await
+            && (data.contains(".m4s") || data.contains(".ts"))
+        {
             return true;
         }
         if attempt % 5 == 4 {
@@ -628,16 +1205,16 @@ async fn video_segment(
     if segment.contains("..") || segment.contains('/') || segment.contains('\\') {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let work_dir = s
-        .registry
-        .lock()
-        .ok()
-        .and_then(|registry| registry.get(&id).map(|session| session.work_dir.clone()));
-    let Some(work_dir) = work_dir else {
+    let segment_path = s.registry.lock().ok().and_then(|registry| {
+        registry
+            .get(&id)
+            .map(|session| session.segment_file(&segment))
+    });
+    let Some(segment_path) = segment_path else {
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    match tokio::fs::read(work_dir.join(&segment)).await {
+    match tokio::fs::read(segment_path).await {
         Ok(data) => {
             let content_type = if segment.ends_with(".m3u8") {
                 "application/vnd.apple.mpegurl"
@@ -691,23 +1268,111 @@ async fn sessions_list(State(s): State<JellyfinState>) -> Json<serde_json::Value
     Json(json!(sessions))
 }
 
+async fn session_detail(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let session = s
+        .play_sessions
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).cloned());
+    match session {
+        Some(session) => Ok(Json(json!({
+            "Id": session.play_session_id,
+            "PlaySessionId": session.play_session_id,
+            "ItemId": session.item_id,
+            "NowPlayingItem": { "Id": session.item_id },
+            "PlayState": { "PositionTicks": 0, "IsPaused": false },
+        }))),
+        None => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+async fn user_playing_items(
+    State(_s): State<JellyfinState>,
+    Path(_user): Path<String>,
+) -> Json<serde_json::Value> {
+    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+}
+
+fn rows_to_items(rows: &[sqlx::sqlite::SqliteRow]) -> Vec<serde_json::Value> {
+    rows.iter()
+        .map(|r| {
+            let item = DbItem {
+                id: r.get("id"),
+                kind: r.get("kind"),
+                title: r.get("title"),
+                year: r.try_get("year").ok(),
+                path: r.get("path"),
+                size: r.get("size"),
+                mtime: r.get("mtime"),
+            };
+            item_json(&item)
+        })
+        .collect()
+}
+
+async fn user_resume_items(
+    State(s): State<JellyfinState>,
+    Path(_user): Path<String>,
+) -> Json<serde_json::Value> {
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query(
+            "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+             FROM media_items m JOIN playback_state p ON p.item_id = m.id
+             WHERE p.position_seconds > 0 AND p.watched = 0
+             ORDER BY p.updated_at DESC LIMIT 50",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let items = rows_to_items(&rows);
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+async fn user_latest_items(
+    State(s): State<JellyfinState>,
+    Path(_user): Path<String>,
+) -> Json<serde_json::Value> {
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query(
+            "SELECT id, kind, title, year, path, size, mtime FROM media_items ORDER BY updated_at DESC LIMIT 20",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let items = rows_to_items(&rows);
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
 async fn session_playing(State(s): State<JellyfinState>, body: Bytes) -> StatusCode {
     let report = parse_session_report(&body);
     let Some(item_id) = report.item_id else {
         return StatusCode::NO_CONTENT;
     };
+    let play_session_id = report
+        .play_session_id
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     if let Ok(mut sessions) = s.play_sessions.lock() {
-        let play_session_id = report
-            .play_session_id
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
         sessions.insert(
             play_session_id.clone(),
             TrackedSession {
-                play_session_id,
-                item_id,
+                play_session_id: play_session_id.clone(),
+                item_id: item_id.clone(),
             },
         );
     }
+    s.publish(json!({
+        "MessageType": "Sessions",
+        "Data": [{ "Id": play_session_id, "ItemId": item_id, "PlayState": { "IsPaused": false } }]
+    }));
     StatusCode::NO_CONTENT
 }
 
@@ -719,9 +1384,13 @@ async fn session_progress(State(s): State<JellyfinState>, body: Bytes) -> Status
         sessions
             .entry(play_session_id.clone())
             .or_insert(TrackedSession {
-                play_session_id,
-                item_id,
+                play_session_id: play_session_id.clone(),
+                item_id: item_id.clone(),
             });
+        s.publish(json!({
+            "MessageType": "Sessions",
+            "Data": [{ "Id": play_session_id, "ItemId": item_id, "PlayState": { "IsPaused": false } }]
+        }));
     }
     StatusCode::NO_CONTENT
 }
@@ -735,9 +1404,13 @@ async fn session_stopped(State(s): State<JellyfinState>, body: Bytes) -> StatusC
             sessions.retain(|_, session| &session.item_id != item_id);
         }
     }
-    if let Some(item_id) = report.item_id {
+    if let Some(item_id) = report.item_id.clone() {
         streaming::remove_session(&s.registry, &item_id);
     }
+    s.publish(json!({
+        "MessageType": "Sessions",
+        "Data": [{ "ItemId": report.item_id, "PlayState": { "IsPaused": false }, "Stopped": true }]
+    }));
     StatusCode::NO_CONTENT
 }
 
@@ -770,7 +1443,7 @@ async fn user_data_post(
     }))
 }
 
-async fn ws_upgrade(mut req: Request) -> Response {
+async fn ws_upgrade(State(state): State<JellyfinState>, mut req: Request) -> Response {
     let key = req
         .headers()
         .get("Sec-WebSocket-Key")
@@ -779,12 +1452,13 @@ async fn ws_upgrade(mut req: Request) -> Response {
         .to_string();
     let accept = ws_accept(&key);
     let on_upgrade = req.extensions_mut().remove::<hyper::upgrade::OnUpgrade>();
+    let events = state.events.subscribe();
 
     if let Some(on_upgrade) = on_upgrade {
         tokio::spawn(async move {
             if let Ok(upgraded) = on_upgrade.await {
                 let io = hyper_util::rt::TokioIo::new(upgraded);
-                handle_ws(io).await;
+                handle_ws(io, events).await;
             }
         });
     }
@@ -808,79 +1482,99 @@ fn ws_accept(key: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(hash)
 }
 
-async fn handle_ws(mut io: hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+async fn handle_ws(
+    io: hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>,
+    mut events: tokio::sync::broadcast::Receiver<serde_json::Value>,
+) {
+    use tokio::io::AsyncWriteExt;
+    let (mut reader, mut writer) = tokio::io::split(io);
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+
+    // Tell the client how often the server sends keepalives.
+    write_text(
+        &mut writer,
+        &json!({"MessageType": "ForceKeepAlive", "Data": 30}),
+    )
+    .await;
+
     loop {
-        let mut header = [0u8; 2];
-        if io.read_exact(&mut header).await.is_err() {
-            break;
-        }
-        let opcode = header[0] & 0x0F;
-        let masked = header[1] & 0x80 != 0;
-        let mut len = (header[1] & 0x7F) as usize;
-        if len == 126 {
-            let mut ext = [0u8; 2];
-            if io.read_exact(&mut ext).await.is_err() {
-                break;
-            }
-            len = u16::from_be_bytes(ext) as usize;
-        } else if len == 127 {
-            let mut ext = [0u8; 8];
-            if io.read_exact(&mut ext).await.is_err() {
-                break;
-            }
-            len = u64::from_be_bytes(ext) as usize;
-        }
-        let mut mask = [0u8; 4];
-        if masked && io.read_exact(&mut mask).await.is_err() {
-            break;
-        }
-        let mut payload = vec![0u8; len];
-        if io.read_exact(&mut payload).await.is_err() {
-            break;
-        }
-        if masked {
-            for i in 0..len {
-                payload[i] ^= mask[i % 4];
-            }
-        }
-        match opcode {
-            0x8 => {
-                let _ = io.write_all(&[0x88, 0x00]).await;
-                let _ = io.flush().await;
-                break;
-            }
-            0x9 => {
-                // pong
-                let mut frame = Vec::with_capacity(2 + payload.len());
-                frame.push(0x8A);
-                if payload.len() < 126 {
-                    frame.push(payload.len() as u8);
-                } else {
-                    frame.push(126);
-                    frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        tokio::select! {
+            frame = read_frame(&mut reader) => {
+                match frame {
+                    Some((opcode, payload)) => match opcode {
+                        0x8 => {
+                            let _ = writer.write_all(&[0x88, 0x00]).await;
+                            let _ = writer.flush().await;
+                            break;
+                        }
+                        0x9 => write_frame(&mut writer, 0xA, &payload).await,
+                        0x1 | 0x2 => write_frame(&mut writer, opcode, &payload).await,
+                        _ => {}
+                    },
+                    None => break,
                 }
-                frame.extend_from_slice(&payload);
-                let _ = io.write_all(&frame).await;
-                let _ = io.flush().await;
             }
-            0x1 | 0x2 => {
-                let mut frame = Vec::with_capacity(2 + payload.len());
-                frame.push(0x80 | opcode);
-                if payload.len() < 126 {
-                    frame.push(payload.len() as u8);
-                } else if payload.len() < 65536 {
-                    frame.push(126);
-                    frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-                } else {
-                    frame.push(127);
-                    frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+            ev = events.recv() => {
+                if let Ok(value) = ev {
+                    write_text(&mut writer, &value).await;
                 }
-                frame.extend_from_slice(&payload);
-                let _ = io.write_all(&frame).await;
-                let _ = io.flush().await;
             }
-            _ => {}
+            _ = ticker.tick() => {
+                write_text(&mut writer, &json!({"MessageType": "KeepAlive"})).await;
+            }
         }
     }
+}
+
+async fn read_frame<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> Option<(u8, Vec<u8>)> {
+    use tokio::io::AsyncReadExt;
+    let mut header = [0u8; 2];
+    reader.read_exact(&mut header).await.ok()?;
+    let opcode = header[0] & 0x0F;
+    let masked = header[1] & 0x80 != 0;
+    let mut len = (header[1] & 0x7F) as usize;
+    if len == 126 {
+        let mut ext = [0u8; 2];
+        reader.read_exact(&mut ext).await.ok()?;
+        len = u16::from_be_bytes(ext) as usize;
+    } else if len == 127 {
+        let mut ext = [0u8; 8];
+        reader.read_exact(&mut ext).await.ok()?;
+        len = u64::from_be_bytes(ext) as usize;
+    }
+    let mut mask = [0u8; 4];
+    if masked {
+        reader.read_exact(&mut mask).await.ok()?;
+    }
+    let mut payload = vec![0u8; len];
+    reader.read_exact(&mut payload).await.ok()?;
+    if masked {
+        for i in 0..len {
+            payload[i] ^= mask[i % 4];
+        }
+    }
+    Some((opcode, payload))
+}
+
+async fn write_text<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, value: &serde_json::Value) {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    write_frame(writer, 0x1, &bytes).await;
+}
+
+async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, opcode: u8, payload: &[u8]) {
+    use tokio::io::AsyncWriteExt;
+    let mut frame = Vec::with_capacity(10 + payload.len());
+    frame.push(0x80 | opcode);
+    if payload.len() < 126 {
+        frame.push(payload.len() as u8);
+    } else if payload.len() < 65536 {
+        frame.push(126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(payload);
+    let _ = writer.write_all(&frame).await;
+    let _ = writer.flush().await;
 }

@@ -1,0 +1,1 @@
+ALTER TABLE import_lists ADD COLUMN api_key TEXT;

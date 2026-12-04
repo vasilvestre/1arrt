@@ -2,19 +2,24 @@ use crate::config::Config;
 use crate::features;
 use axum::{
     Router,
-    extract::{MatchedPath, Request, State},
+    extract::{ConnectInfo, MatchedPath, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{any, get, post},
 };
 use prometheus::{
     Encoder, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, Registry,
     TextEncoder,
 };
 use rust_embed::RustEmbed;
+use sqlx::Row;
 use sqlx::SqlitePool;
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use std::time::Instant;
 
 #[derive(RustEmbed)]
@@ -100,10 +105,134 @@ impl Metrics {
     }
 }
 
+/// Per-IP request counter used to throttle abusive clients.
+#[derive(Clone)]
+pub struct RateLimiter {
+    limit: u32,
+    window: Duration,
+    hits: Arc<Mutex<HashMap<IpAddr, (u32, Instant)>>>,
+}
+
+impl RateLimiter {
+    pub fn new(limit: u32, window: Duration) -> Self {
+        Self {
+            limit,
+            window,
+            hits: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn allow(&self, ip: IpAddr) -> bool {
+        let mut hits = self.hits.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        let entry = hits.entry(ip).or_insert((0, now));
+        if now.duration_since(entry.1) >= self.window {
+            *entry = (0, now);
+        }
+        entry.0 += 1;
+        entry.0 <= self.limit
+    }
+}
+
+async fn rate_limit(State(limiter): State<RateLimiter>, request: Request, next: Next) -> Response {
+    // Debug builds are the local dev server. The UI, hot reload and tests poll
+    // faster than any human, so throttling them only produces spurious 429s.
+    // Release builds keep the per-IP limit.
+    if cfg!(debug_assertions) {
+        return next.run(request).await;
+    }
+    if let Some(ConnectInfo(addr)) = request.extensions().get::<ConnectInfo<SocketAddr>>()
+        && !limiter.allow(addr.ip())
+    {
+        return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+    }
+    next.run(request).await
+}
+
+/// Reverse-proxy and OIDC identity wiring.
+#[derive(Clone)]
+pub struct ProxyAuth {
+    pool: SqlitePool,
+    required: bool,
+}
+
+impl ProxyAuth {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self {
+            pool,
+            required: std::env::var("ONERARRT_REQUIRE_AUTH").as_deref() == Ok("1"),
+        }
+    }
+}
+
+fn header_pairs(headers: &axum::http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_string(), value.to_string()))
+        })
+        .collect()
+}
+
+fn request_identity(headers: &axum::http::HeaderMap) -> Option<crate::auth::proxy::ProxyIdentity> {
+    let pairs = header_pairs(headers);
+    if let Some(identity) = crate::auth::proxy::from_headers(&pairs) {
+        return Some(identity);
+    }
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())?;
+    crate::auth::proxy::from_bearer(token)
+}
+
+async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next) -> Response {
+    let identity = request_identity(request.headers());
+    let path = request.uri().path().to_string();
+    let protected = path.starts_with("/api/v1");
+    match identity {
+        Some(identity) => {
+            let name = identity.user.clone();
+            let role = if identity.groups.iter().any(|g| g == "admin") {
+                "admin"
+            } else {
+                "user"
+            };
+            let id = uuid::Uuid::new_v5(
+                &uuid::Uuid::NAMESPACE_URL,
+                format!("proxy-user:{name}").as_bytes(),
+            )
+            .to_string();
+            let _ = sqlx::query(
+                "INSERT INTO users (id, name, role, auth_source, updated_at) VALUES (?, ?, ?, 'proxy', datetime('now'))
+                 ON CONFLICT(name) DO UPDATE SET role=excluded.role, updated_at=datetime('now')",
+            )
+            .bind(&id)
+            .bind(&name)
+            .bind(role)
+            .execute(&auth.pool)
+            .await;
+            let mut response = next.run(request).await;
+            if let Ok(value) = axum::http::HeaderValue::from_str(&name) {
+                response.headers_mut().insert("x-onerarrt-user", value);
+            }
+            response
+        }
+        None => {
+            if auth.required && protected {
+                return (StatusCode::UNAUTHORIZED, "authentication required").into_response();
+            }
+            next.run(request).await
+        }
+    }
+}
+
 /// Build the HTTP router. `pool` backs the readiness probe; `metrics` backs
 /// `GET /metrics` and the request middleware.
 pub fn router(state: crate::api::AppState, pool: SqlitePool, metrics: Metrics) -> Router {
-    let readiness_pool = pool;
+    let readiness_pool = pool.clone();
     let metrics_state = metrics.clone();
     let mut app = Router::new()
         .route("/healthz", get(healthz))
@@ -122,16 +251,41 @@ pub fn router(state: crate::api::AppState, pool: SqlitePool, metrics: Metrics) -
             }),
         )
         .merge(crate::api::router_with_state(state));
+    #[cfg(feature = "media")]
+    {
+        let dlna_pool = pool.clone();
+        app = app
+            .route("/dlna/description.xml", get(dlna_description))
+            .route(
+                "/dlna/control",
+                post(move |headers: axum::http::HeaderMap, body: String| {
+                    let pool = dlna_pool.clone();
+                    async move { dlna_control(pool, headers, body).await }
+                }),
+            )
+            .route("/dlna/scpd.xml", get(dlna_scpd))
+            .route("/dlna/event", any(dlna_event));
+    }
     #[cfg(feature = "platform")]
     if features::enabled("platform") {
-        app = app.merge(crate::jellyfin::router());
+        app = app.merge(crate::jellyfin::router_with_pool(pool.clone()));
     }
     app.fallback(get(static_handler))
         .layer(middleware::from_fn(request_id))
         .layer(middleware::from_fn_with_state(metrics, track_metrics))
+        .layer(middleware::from_fn_with_state(
+            RateLimiter::new(300, Duration::from_secs(60)),
+            rate_limit,
+        ))
+        .layer(middleware::from_fn_with_state(
+            ProxyAuth::new(pool.clone()),
+            proxy_auth,
+        ))
 }
 
 pub async fn serve(cfg: Config) -> anyhow::Result<()> {
+    #[cfg(feature = "media")]
+    crate::media::streaming::cleanup_stale_dirs(crate::media::streaming::transcode_base());
     let pool = crate::db::connect(&cfg)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
@@ -139,11 +293,68 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let metrics = Metrics::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    #[cfg(feature = "media")]
+    {
+        // Background scheduler for scheduled tasks.
+        let pool_sched = pool.clone();
+        let cfg_sched = cfg.clone();
+        tokio::spawn(async move {
+            use sqlx::Row;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let rows = match sqlx::query("SELECT id, kind, interval_seconds, last_run, enabled FROM scheduled_tasks WHERE enabled = 1")
+                    .fetch_all(&pool_sched)
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                };
+                let now = chrono::Utc::now();
+                for row in rows {
+                    let id: i64 = row.get("id");
+                    let kind: String = row.get("kind");
+                    let interval: i64 = row.get("interval_seconds");
+                    let last_run: Option<String> = row.try_get("last_run").ok();
+                    let due = match last_run {
+                        Some(lr) => chrono::DateTime::parse_from_rfc3339(&lr)
+                            .map(|dt| {
+                                (now - dt.with_timezone(&chrono::Utc)).num_seconds() >= interval
+                            })
+                            .unwrap_or(true),
+                        None => true,
+                    };
+                    if !due {
+                        continue;
+                    }
+                    if kind == "scan" {
+                        let _ = crate::media::scan::run(&pool_sched, &cfg_sched, false).await;
+                    }
+                    let _ = sqlx::query(
+                        "UPDATE scheduled_tasks SET last_run = datetime('now') WHERE id = ?",
+                    )
+                    .bind(id)
+                    .execute(&pool_sched)
+                    .await;
+                }
+            }
+        });
+    }
+    #[cfg(feature = "media")]
+    if std::env::var("ONERARRT_DLNA").as_deref() == Ok("1") {
+        let base = format!("http://{}", cfg.bind);
+        tokio::spawn(async move {
+            crate::media::dlna::serve_responder(base).await;
+        });
+    }
     let app = router(state, pool, metrics);
     let addr: SocketAddr = cfg.bind.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("listening on {}", addr);
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -176,6 +387,71 @@ async fn metrics_endpoint(metrics: Metrics) -> Response {
             .into_response(),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
+}
+
+#[cfg(feature = "media")]
+async fn dlna_description(request: Request) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("127.0.0.1:8096")
+        .to_string();
+    let xml = crate::media::dlna::device_description(&format!("http://{host}"));
+    ([(header::CONTENT_TYPE, "text/xml; charset=utf-8")], xml).into_response()
+}
+
+#[cfg(feature = "media")]
+async fn dlna_control(pool: SqlitePool, headers: axum::http::HeaderMap, body: String) -> Response {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("127.0.0.1:8096");
+    let base_url = format!("http://{host}");
+    let is_browse = body.contains("Browse");
+    let rows =
+        sqlx::query("SELECT id, title FROM media_items ORDER BY title COLLATE NOCASE LIMIT 200")
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default();
+    let items: Vec<(String, String)> = rows.iter().map(|r| (r.get("id"), r.get("title"))).collect();
+    let didl = if is_browse {
+        crate::media::dlna::didl_lite(&base_url, &items)
+    } else {
+        crate::media::dlna::didl_lite(&base_url, &[])
+    };
+    let envelope = crate::media::dlna::browse_envelope(items.len(), items.len(), &didl);
+    (
+        [(header::CONTENT_TYPE, "text/xml; charset=utf-8")],
+        envelope,
+    )
+        .into_response()
+}
+
+#[cfg(feature = "media")]
+async fn dlna_scpd() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/xml; charset=utf-8")],
+        crate::media::dlna::content_directory_scpd(),
+    )
+        .into_response()
+}
+
+#[cfg(feature = "media")]
+async fn dlna_event() -> Response {
+    let sid = format!("uuid:{}", uuid::Uuid::new_v4());
+    (
+        StatusCode::OK,
+        [
+            (header::HeaderName::from_static("sid"), sid),
+            (
+                header::HeaderName::from_static("timeout"),
+                "Second-1800".to_string(),
+            ),
+        ],
+        (),
+    )
+        .into_response()
 }
 
 async fn healthz() -> StatusCode {
@@ -271,3 +547,5 @@ mod tests {
         }
     }
 }
+
+pub mod notifications;

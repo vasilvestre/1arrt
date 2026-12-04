@@ -1,0 +1,5 @@
+# `rune dev` runs the native UI, not the server binary.
+[dev]
+package = "onerarrt-ui"
+bin = "onerarrt-ui"
+patch = ["src/**/*.rs"]

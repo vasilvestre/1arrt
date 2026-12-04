@@ -204,8 +204,8 @@ pub struct QBittorrentClient {
     pub base_url: String,
     pub username: String,
     pub password: String,
-    pub save_path: Option<String>,
-    pub category: Option<String>,
+    save_path: Option<String>,
+    category: Option<String>,
     pub client: reqwest::Client,
     session_cookie: Mutex<Option<String>>,
     webapi_version: Mutex<Option<String>>,
@@ -223,6 +223,27 @@ impl QBittorrentClient {
             password: password.into(),
             save_path: None,
             category: None,
+            client: reqwest::Client::new(),
+            session_cookie: Mutex::new(None),
+            webapi_version: Mutex::new(None),
+        }
+    }
+
+    /// Configure the save path and category used when adding torrents.
+    /// Construct a client that already carries its save path and category.
+    pub fn with_paths(
+        base_url: impl Into<String>,
+        username: impl Into<String>,
+        password: impl Into<String>,
+        save_path: Option<String>,
+        category: Option<String>,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            username: username.into(),
+            password: password.into(),
+            save_path,
+            category,
             client: reqwest::Client::new(),
             session_cookie: Mutex::new(None),
             webapi_version: Mutex::new(None),

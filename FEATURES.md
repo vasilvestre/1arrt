@@ -94,6 +94,7 @@ Goal: one Rust process replaces Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Overse
 - Direct play, direct stream, transcode.
 - HLS fMP4, DASH optional.
 - Hardware transcode: VAAPI, QSV, NVENC/NVDEC, VideoToolbox, AMF.
+- Remote GPU dispatch (optional, `rrffmpeg` feature): build with `--features rrffmpeg` and set `ONERARRT_FFMPEG=rrffmpeg`. Every transcode and encoder probe then goes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg), which runs the job on a worker over SSH. rrffmpeg's own config holds the worker list, capabilities and path maps.
 - Software fallback, tone mapping, subtitle burn-in.
 - Track selection: audio, subtitle, quality, bitrate.
 - Resume, watched state, favorites, playlists.

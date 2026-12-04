@@ -1,3 +1,5 @@
+pub mod proxy;
+
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 
 pub fn hash_password(password: &str) -> Result<String, String> {

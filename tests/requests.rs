@@ -223,3 +223,635 @@ async fn missing_request_operations_return_not_found() {
         .unwrap();
     assert_eq!(decline.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn user_libraries_and_parental_rating_round_trip() {
+    let (_dir, _pool, app) = app().await;
+    let set = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/users/alice/libraries")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"libraries":["Movies","Anime"]}"#))
+        .unwrap();
+    let res = app.clone().oneshot(set).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(get("/api/v1/users/alice/libraries"))
+        .await
+        .unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body["libraries"], serde_json::json!(["Anime", "Movies"]));
+
+    let set = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/users/alice/settings")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"max_rating":"PG-13"}"#))
+        .unwrap();
+    app.clone().oneshot(set).await.unwrap();
+
+    let res = app
+        .oneshot(get("/api/v1/users/alice/settings"))
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["max_rating"], "PG-13");
+}
+
+#[tokio::test]
+async fn import_list_sync_creates_pending_requests() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/list.json"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"[{"title":"Dune","year":2021,"kind":"movie"},"Alien"]"#),
+        )
+        .mount(&server)
+        .await;
+
+    let (_dir, _pool, app) = app().await;
+    let add = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/import-lists")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(format!(
+            r#"{{"name":"demo","kind":"json","url":"{}/list.json"}}"#,
+            server.uri()
+        )))
+        .unwrap();
+    let res = app.clone().oneshot(add).await.unwrap();
+    let id = body_json(res).await["id"].as_i64().unwrap();
+
+    let sync = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/import-lists/{id}/sync"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(sync).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body["created"], 2);
+
+    let res = app.oneshot(get("/api/v1/requests")).await.unwrap();
+    let requests = body_json(res).await;
+    assert_eq!(requests.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn sync_manifest_and_download_round_trip() {
+    let (dir, pool, app) = app().await;
+    let file = dir.path().join("movie.mp4");
+    tokio::fs::write(&file, b"0123456789").await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('m1','Movie','Offline Movie',2024,?,10,'2026-01-01T00:00:00Z')",
+    )
+    .bind(file.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(get("/api/v1/sync/manifest"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body["items"][0]["id"], "m1");
+    assert_eq!(
+        body["items"][0]["download_url"],
+        "/api/v1/items/m1/download"
+    );
+
+    let res = app.oneshot(get("/api/v1/items/m1/download")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"0123456789");
+}
+
+#[tokio::test]
+async fn proxy_identity_is_persisted_and_returned() {
+    let (_dir, pool, _app) = app().await;
+    let metrics = onerarrt::web::Metrics::new().unwrap();
+    let app = onerarrt::web::router(AppState::default(), pool.clone(), metrics);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/version")
+                .header("x-forwarded-user", "alice")
+                .header("x-forwarded-groups", "users")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get("x-onerarrt-user").unwrap(), "alice");
+
+    let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE name = 'alice'")
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+    assert_eq!(role.as_deref(), Some("user"));
+}
+
+#[tokio::test]
+async fn request_quota_is_enforced() {
+    let (_dir, _pool, app) = app().await;
+    let quota = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/users/bob/quota")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"limit_per_period":1,"period_days":7}"#))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(quota).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let mk = || {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/requests")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"title":"Quota Movie","kind":"movie","requested_by":"bob"}"#,
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(mk()).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        app.clone().oneshot(mk()).await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn watchlist_import_creates_requests() {
+    let (_dir, _pool, app) = app().await;
+    let add = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/users/carol/watchlist")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"title":"Watch Movie","year":2022,"kind":"movie"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(add).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    let import = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/users/carol/watchlist/import")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(import).await.unwrap();
+    assert_eq!(body_json(res).await["created"], 1);
+
+    let res = app
+        .oneshot(get("/api/v1/users/carol/watchlist"))
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["items"][0]["title"], "Watch Movie");
+}
+
+#[tokio::test]
+async fn cutoff_unmet_lists_low_quality_items() {
+    let (_dir, pool, app) = app().await;
+    for (id, quality) in [("low", "480p"), ("high", "1080p")] {
+        sqlx::query(
+            "INSERT INTO media_items (id, kind, title, year, path, size, mtime, quality_profile, metadata_json)
+             VALUES (?, 'Movie', ?, 2024, ?, 10, '2026-01-01T00:00:00Z', 'hd-1080p', ?)",
+        )
+        .bind(id)
+        .bind(format!("{id} movie"))
+        .bind(format!("/tmp/{id}.mp4"))
+        .bind(format!("{{\"quality\":\"{quality}\"}}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let res = app.oneshot(get("/api/v1/cutoff-unmet")).await.unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body.as_array().unwrap().len(), 1);
+    assert_eq!(body[0]["id"], "low");
+    assert_eq!(body[0]["cutoff"], "1080p");
+}
+
+#[tokio::test]
+async fn arr_v3_compat_surface() {
+    let (_dir, pool, app) = app().await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime, monitor_mode) VALUES ('mv1','Movie','Compat Movie',2024,'/tmp/missing.mp4',10,'2026-01-01T00:00:00Z','all')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let res = app.clone().oneshot(get("/api/v3/movie")).await.unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body[0]["title"], "Compat Movie");
+    assert_eq!(body[0]["hasFile"], false);
+
+    let res = app
+        .clone()
+        .oneshot(get("/api/v3/wanted/missing"))
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await[0]["id"], "mv1");
+
+    let res = app.oneshot(get("/api/v3/system/status")).await.unwrap();
+    assert_eq!(body_json(res).await["appName"], "onerarrt");
+}
+
+#[tokio::test]
+async fn seerr_compat_request_surface() {
+    let (_dir, _pool, app) = app().await;
+    let create = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/request")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"title":"Seerr Movie","year":2024,"mediaType":"movie","requestedBy":"dave"}"#,
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(create).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let id = body_json(res).await["id"].as_i64().unwrap();
+
+    let res = app.clone().oneshot(get("/api/v1/request")).await.unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body["results"][0]["media"]["title"], "Seerr Movie");
+    assert_eq!(body["results"][0]["status"], 1);
+
+    let res = app
+        .clone()
+        .oneshot(get(&format!("/api/v1/request/{id}")))
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["requestedBy"]["displayName"], "dave");
+
+    let res = app.oneshot(get("/api/v1/request/count")).await.unwrap();
+    assert_eq!(body_json(res).await["pending"], 1);
+}
+
+#[tokio::test]
+async fn seerr_approve_and_decline() {
+    let (_dir, _pool, app) = app().await;
+    let create = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/request")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"title":"Approve Me","mediaType":"movie"}"#))
+        .unwrap();
+    let id = body_json(app.clone().oneshot(create).await.unwrap()).await["id"]
+        .as_i64()
+        .unwrap();
+
+    let approve = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/request/{id}/approve"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(approve).await.unwrap();
+    assert_eq!(body_json(res).await["status"], 2);
+
+    let decline = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/request/{id}/decline"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(decline).await.unwrap();
+    assert_eq!(body_json(res).await["status"], 3);
+}
+
+#[tokio::test]
+async fn tmdb_import_list_sync_parses_items() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/list"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"items":[{"title":"Dune","release_date":"2021-10-22","media_type":"movie"},{"name":"Dark","first_air_date":"2017-12-01","media_type":"tv"}]}"#,
+        ))
+        .mount(&server)
+        .await;
+
+    let (_dir, _pool, app) = app().await;
+    let add = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/import-lists")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(format!(
+            r#"{{"name":"tmdb","kind":"tmdb","url":"{}/list","api_key":"key"}}"#,
+            server.uri()
+        )))
+        .unwrap();
+    let id = body_json(app.clone().oneshot(add).await.unwrap()).await["id"]
+        .as_i64()
+        .unwrap();
+
+    let sync = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/import-lists/{id}/sync"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(sync).await.unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body["parsed"], 2);
+    assert_eq!(body["created"], 2);
+}
+
+#[tokio::test]
+async fn delay_profiles_and_restrictions_filter_search() {
+    let (_dir, _pool, app) = app().await;
+
+    let add_delay = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/delay-profiles")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"name":"usenet delay","minutes":15,"protocol":"usenet"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(add_delay).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    let add_restriction = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/restrictions")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"name":"only zzz","required":["zzz"]}"#))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(add_restriction).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    let res = app
+        .clone()
+        .oneshot(get("/api/v1/delay-profiles"))
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await[0]["minutes"], 15);
+
+    let res = app.oneshot(get("/api/v1/search?q=sample")).await.unwrap();
+    assert_eq!(body_json(res).await.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn arr_v3_command_and_queue_surface() {
+    let (_dir, _pool, app) = app().await;
+    let cmd = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v3/command")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"name":"TestCommand"}"#))
+        .unwrap();
+    let res = app.clone().oneshot(cmd).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let id = body_json(res).await["id"].as_i64().unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(get(&format!("/api/v3/command/{id}")))
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["status"], "completed");
+
+    let res = app.clone().oneshot(get("/api/v3/command")).await.unwrap();
+    assert_eq!(body_json(res).await[0]["name"], "TestCommand");
+
+    let res = app.oneshot(get("/api/v3/queue")).await.unwrap();
+    assert!(body_json(res).await["records"].is_array());
+}
+
+#[tokio::test]
+async fn blacklist_filters_search_results() {
+    let (_dir, _pool, app) = app().await;
+    let add = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/blacklist")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"title":"Sample result for sample","reason":"bad release"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(add).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    let res = app.clone().oneshot(get("/api/v1/blacklist")).await.unwrap();
+    assert_eq!(body_json(res).await[0]["title"], "Sample result for sample");
+
+    let res = app.oneshot(get("/api/v1/search?q=sample")).await.unwrap();
+    assert_eq!(body_json(res).await.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn seerr_issue_and_comments() {
+    let (_dir, _pool, app) = app().await;
+    let create = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/issue")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"title":"Playback broken","message":"no audio"}"#,
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(create).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let id = body_json(res).await["id"].as_i64().unwrap();
+
+    let comment = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/issue/{id}/comment"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"message":"investigating","created_by":"admin"}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(comment).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    let res = app
+        .clone()
+        .oneshot(get(&format!("/api/v1/issue/{id}/comments")))
+        .await
+        .unwrap();
+    let comments = body_json(res).await;
+    assert_eq!(comments[0]["message"], "investigating");
+
+    let res = app.oneshot(get("/api/v1/issue")).await.unwrap();
+    assert_eq!(body_json(res).await["results"][0]["comments"], 1);
+}
+
+#[tokio::test]
+async fn upgrade_reports_cutoff_status() {
+    let (_dir, pool, app) = app().await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime, quality_profile, metadata_json)
+         VALUES ('up1','Movie','Ready Movie',2024,'/tmp/up1.mp4',10,'2026-01-01T00:00:00Z','hd-1080p','{\"quality\":\"1080p\"}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/items/up1/upgrade")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body["upgraded"], false);
+    assert_eq!(body["reason"], "cut-off already met");
+}
+
+#[tokio::test]
+async fn seerr_media_and_user_requests() {
+    let (_dir, pool, app) = app().await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('sm1','Movie','Seerr Media',2024,'/tmp/sm1.mp4',10,'2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let create = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/request")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"title":"Media Request","requestedBy":"dave"}"#,
+        ))
+        .unwrap();
+    app.clone().oneshot(create).await.unwrap();
+
+    let res = app.clone().oneshot(get("/api/v1/media")).await.unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body["results"][0]["title"], "Seerr Media");
+    assert_eq!(body["results"][0]["status"], 3);
+
+    let res = app
+        .oneshot(get("/api/v1/user/dave/requests"))
+        .await
+        .unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body["results"][0]["title"], "Media Request");
+}
+
+#[tokio::test]
+async fn arr_v3_config_surface() {
+    let (_dir, _pool, app) = app().await;
+    let add = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/indexers")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"name":"demo","kind":"torznab","url":"http://localhost:9117"}"#,
+        ))
+        .unwrap();
+    app.clone().oneshot(add).await.unwrap();
+
+    let res = app.clone().oneshot(get("/api/v3/indexer")).await.unwrap();
+    assert_eq!(body_json(res).await[0]["name"], "demo");
+
+    let res = app
+        .clone()
+        .oneshot(get("/api/v3/qualityprofile"))
+        .await
+        .unwrap();
+    assert!(!body_json(res).await.as_array().unwrap().is_empty());
+
+    let res = app.oneshot(get("/api/v3/rootfolder")).await.unwrap();
+    assert!(body_json(res).await.is_array());
+}
+
+#[tokio::test]
+async fn nfo_write_then_read() {
+    let (dir, pool, app) = app().await;
+    let video = dir.path().join("movie.mp4");
+    tokio::fs::write(&video, b"x").await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('n1','Movie','NFO Movie',2024,?,1,'2026-01-01T00:00:00Z')",
+    )
+    .bind(video.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let write = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/items/n1/nfo")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(write).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let res = app.oneshot(get("/api/v1/items/n1/nfo")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("NFO Movie"));
+}
+
+#[tokio::test]
+async fn manual_import_and_failure_report() {
+    use std::sync::{Arc, Mutex};
+    let (dir, pool, _) = app().await;
+    let library = dir.path().join("library");
+    let trash = dir.path().join("trash");
+    let source = dir.path().join("manual.mkv");
+    tokio::fs::write(&source, b"manual-bytes").await.unwrap();
+
+    let mut state = AppState::from_pool(pool.clone()).await.unwrap();
+    state.roots = Arc::new(Mutex::new(Roots {
+        movies: Some(library),
+        trash: Some(trash),
+        ..Default::default()
+    }));
+    let app = router_with_state(state);
+
+    let import = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/import/manual")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"source": source.to_string_lossy(), "title":"Manual Movie"})
+                .to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(import).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["status"], "imported");
+
+    let res = app.oneshot(get("/api/v1/import/failures")).await.unwrap();
+    assert!(body_json(res).await.is_array());
+}

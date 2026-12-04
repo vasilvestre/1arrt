@@ -1,0 +1,1 @@
+ALTER TABLE media_items ADD COLUMN monitor_mode TEXT NOT NULL DEFAULT 'all';

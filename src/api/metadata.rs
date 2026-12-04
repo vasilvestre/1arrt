@@ -1,0 +1,317 @@
+use super::*;
+
+pub(crate) async fn metadata_movie_search(
+    State(state): State<AppState>,
+    Query(params): Query<MetadataSearchQuery>,
+) -> Result<Json<Vec<SearchCandidate>>, ApiError> {
+    let client = tmdb(&state)?;
+    let query = params.q.unwrap_or_default();
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(ApiError::bad_request("query parameter q is required"));
+    }
+    Ok(Json(client.search_movie(query, None).await?))
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn metadata_series_search(
+    State(state): State<AppState>,
+    Query(params): Query<MetadataSearchQuery>,
+) -> Result<Json<Vec<SearchCandidate>>, ApiError> {
+    let client = tmdb(&state)?;
+    let query = params.q.unwrap_or_default();
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(ApiError::bad_request("query parameter q is required"));
+    }
+    Ok(Json(client.search_series(query, None).await?))
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn metadata_movie(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<MovieMetadata>, ApiError> {
+    let client = tmdb(&state)?;
+    Ok(Json(client.get_movie(id).await?))
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn metadata_series(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<SeriesMetadata>, ApiError> {
+    let client = tmdb(&state)?;
+    Ok(Json(client.get_series(id).await?))
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn metadata_season(
+    State(state): State<AppState>,
+    Path((id, season)): Path<(i64, i32)>,
+) -> Result<Json<SeasonMetadata>, ApiError> {
+    let client = tmdb(&state)?;
+    Ok(Json(client.get_season(id, season).await?))
+}
+
+/// Match a filename against movie and series search results.
+///
+/// The best candidate decides the outcome. Confident matches are returned as `auto`.
+/// Mid-confidence matches are stored in `confirmations` and returned with their row id.
+#[cfg(feature = "media")]
+pub(crate) async fn metadata_match(
+    State(state): State<AppState>,
+    Json(request): Json<MatchRequest>,
+) -> Result<Json<MatchResponse>, ApiError> {
+    let client = tmdb(&state)?;
+    let filename = request.filename.trim().to_string();
+    if filename.is_empty() {
+        return Err(ApiError::bad_request("filename is required"));
+    }
+
+    let query = MatchQuery::parse(&filename);
+    if query.title.is_empty() {
+        return Err(ApiError::bad_request("filename does not contain a title"));
+    }
+
+    let movies = search_or_empty(client.search_movie(&query.title, query.year).await, "movie");
+    let series = search_or_empty(
+        client.search_series(&query.title, query.year).await,
+        "series",
+    );
+
+    let mut combined = Vec::with_capacity(movies.len() + series.len());
+    combined.extend(movies.iter().cloned());
+    combined.extend(series.iter().cloned());
+
+    let Some(best) = best_match(&query, &combined) else {
+        return Ok(Json(MatchResponse {
+            auto: Vec::new(),
+            needs_confirmation: Vec::new(),
+            unmatched: vec![query],
+        }));
+    };
+
+    match best.class() {
+        MatchClass::Auto => Ok(Json(MatchResponse {
+            auto: vec![ScoredMatch::from(&best)],
+            needs_confirmation: Vec::new(),
+            unmatched: Vec::new(),
+        })),
+        MatchClass::NoMatch => Ok(Json(MatchResponse {
+            auto: Vec::new(),
+            needs_confirmation: Vec::new(),
+            unmatched: vec![query],
+        })),
+        MatchClass::NeedsConfirmation => {
+            let kind = if movies.iter().any(|item| item == &best.candidate) {
+                "movie"
+            } else {
+                "series"
+            };
+
+            let mut alternatives: Vec<Match> = combined
+                .iter()
+                .filter(|candidate| *candidate != &best.candidate)
+                .map(|candidate| Match {
+                    confidence: score(&query, candidate),
+                    candidate: candidate.clone(),
+                })
+                .filter(|scored| scored.confidence >= CONFIRMATION_THRESHOLD)
+                .collect();
+            alternatives.sort_by(|left, right| {
+                right
+                    .confidence
+                    .partial_cmp(&left.confidence)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            alternatives.truncate(5);
+
+            let candidate_json = serde_json::to_string(&best.candidate)
+                .map_err(|error| ApiError::from(Error::Other(error.to_string())))?;
+            let id = insert_confirmation(
+                db_pool(&state)?,
+                &filename,
+                kind,
+                &candidate_json,
+                best.confidence,
+            )
+            .await?;
+
+            Ok(Json(MatchResponse {
+                auto: Vec::new(),
+                needs_confirmation: vec![ConfirmationMatch {
+                    id,
+                    filename,
+                    kind: kind.to_string(),
+                    confidence: best.confidence,
+                    query: query.clone(),
+                    best: ScoredMatch::from(&best),
+                    alternatives: alternatives.iter().map(ScoredMatch::from).collect(),
+                }],
+                unmatched: Vec::new(),
+            }))
+        }
+    }
+}
+
+#[cfg(feature = "media")]
+pub(crate) fn search_or_empty(
+    result: Result<Vec<SearchCandidate>, MetadataError>,
+    label: &str,
+) -> Vec<SearchCandidate> {
+    match result {
+        Ok(results) => results,
+        Err(error) => {
+            tracing::warn!(kind = label, error = %error, "TMDB search failed while matching");
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn insert_confirmation(
+    pool: &SqlitePool,
+    filename: &str,
+    kind: &str,
+    candidate_json: &str,
+    confidence: f32,
+) -> Result<i64, ApiError> {
+    let result = sqlx::query(
+        "INSERT INTO confirmations (filename, kind, candidate_json, confidence)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(filename)
+    .bind(kind)
+    .bind(candidate_json)
+    .bind(f64::from(confidence))
+    .execute(pool)
+    .await
+    .map_err(|error| ApiError::from(db_error(error)))?;
+    Ok(result.last_insert_rowid())
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn list_confirmations(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ConfirmationRow>>, ApiError> {
+    let pool = db_pool(&state)?;
+    let rows = sqlx::query(
+        "SELECT id, filename, kind, candidate_json, confidence, created_at
+         FROM confirmations ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| ApiError::from(db_error(error)))?;
+
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(confirmation_from_row(&row)?);
+    }
+    Ok(Json(items))
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn accept_confirmation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<ConfirmationRow>, ApiError> {
+    let pool = db_pool(&state)?;
+    let row = sqlx::query(
+        "SELECT id, filename, kind, candidate_json, confidence, created_at
+         FROM confirmations WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| ApiError::from(db_error(error)))?
+    .ok_or_else(|| ApiError::not_found(format!("confirmation not found: {id}")))?;
+
+    let item = confirmation_from_row(&row)?;
+    delete_confirmation_row(pool, id).await?;
+    tracing::info!(id, filename = %item.filename, "confirmation accepted");
+    Ok(Json(item))
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn dismiss_confirmation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&state)?;
+    delete_confirmation_row(pool, id).await?;
+    Ok(Json(json!({ "ok": true, "id": id })))
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn delete_confirmation(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let pool = db_pool(&state)?;
+    delete_confirmation_row(pool, id).await?;
+    Ok(StatusCode::OK)
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn delete_confirmation_row(pool: &SqlitePool, id: i64) -> Result<(), ApiError> {
+    let result = sqlx::query("DELETE FROM confirmations WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|error| ApiError::from(db_error(error)))?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found(format!("confirmation not found: {id}")));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "media")]
+pub(crate) fn confirmation_from_row(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<ConfirmationRow, ApiError> {
+    let confidence: f64 = row
+        .try_get("confidence")
+        .map_err(|error| ApiError::from(db_error(error)))?;
+    Ok(ConfirmationRow {
+        id: row
+            .try_get("id")
+            .map_err(|error| ApiError::from(db_error(error)))?,
+        filename: row
+            .try_get("filename")
+            .map_err(|error| ApiError::from(db_error(error)))?,
+        kind: row
+            .try_get("kind")
+            .map_err(|error| ApiError::from(db_error(error)))?,
+        candidate_json: row
+            .try_get("candidate_json")
+            .map_err(|error| ApiError::from(db_error(error)))?,
+        confidence: confidence as f32,
+        created_at: row
+            .try_get("created_at")
+            .map_err(|error| ApiError::from(db_error(error)))?,
+    })
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FindQuery {
+    #[serde(default)]
+    imdb: Option<String>,
+    #[serde(default)]
+    tvdb: Option<String>,
+}
+
+pub(crate) async fn metadata_find(
+    State(s): State<AppState>,
+    Query(q): Query<FindQuery>,
+) -> Result<Json<Vec<SearchCandidate>>, ApiError> {
+    let client = tmdb(&s)?;
+    let (id, source) = if let Some(imdb) = q.imdb.filter(|v| !v.trim().is_empty()) {
+        (imdb, "imdb_id")
+    } else if let Some(tvdb) = q.tvdb.filter(|v| !v.trim().is_empty()) {
+        (tvdb, "tvdb_id")
+    } else {
+        return Err(ApiError::bad_request("imdb or tvdb parameter is required"));
+    };
+    Ok(Json(client.find_by_external_id(&id, source).await?))
+}
