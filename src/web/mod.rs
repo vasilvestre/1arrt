@@ -491,7 +491,16 @@ async fn static_handler(uri: axum::http::Uri) -> Response {
     match Assets::get(path) {
         Some(content) => {
             let mime = mime_guess(path);
-            ([(header::CONTENT_TYPE, mime)], content.data.to_vec()).into_response()
+            (
+                [
+                    (header::CONTENT_TYPE, mime),
+                    // The UI is rebuilt with the server binary. Revalidate so a reload picks
+                    // up a fresh wasm instead of the browser's cached copy.
+                    (header::CACHE_CONTROL, "no-cache"),
+                ],
+                content.data.to_vec(),
+            )
+                .into_response()
         }
         None => StatusCode::NOT_FOUND.into_response(),
     }
