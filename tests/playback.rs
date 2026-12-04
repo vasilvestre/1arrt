@@ -271,7 +271,7 @@ mod playback_api {
         let segment = playlist
             .lines()
             .map(str::trim)
-            .find(|line| line.ends_with(".m4s"))
+            .find(|line| line.ends_with(".ts"))
             .expect("segment entry");
         let segment_path = format!("/api/v1/items/{id}/{segment}");
         let segment = app

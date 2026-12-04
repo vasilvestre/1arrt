@@ -103,10 +103,7 @@ fn segment_files(dir: &Path) -> Vec<PathBuf> {
             entries
                 .flatten()
                 .map(|entry| entry.path())
-                .filter(|path| {
-                    path.extension().and_then(|e| e.to_str()) == Some("m4s")
-                        || path.file_name().and_then(|n| n.to_str()) == Some("init.mp4")
-                })
+                .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("ts"))
                 .collect()
         })
         .unwrap_or_default()
@@ -200,10 +197,9 @@ fn hls_session_writes_playlist_and_segments_then_cleans_up() {
 
     let playlist = fs::read_to_string(session.playlist_path()).unwrap();
     assert!(playlist.starts_with("#EXTM3U"));
-    assert!(playlist.contains("#EXT-X-MAP:URI=\"init.mp4\""));
     assert!(
-        playlist.contains(".m4s"),
-        "playlist should reference fMP4 segments: {playlist}"
+        playlist.contains(".ts"),
+        "playlist should reference MPEG-TS segments: {playlist}"
     );
 
     let pid = session.pid().expect("child pid recorded");
@@ -460,7 +456,7 @@ async fn jellyfin_playback_info_and_hls_endpoints() {
     let segment = playlist
         .lines()
         .map(str::trim)
-        .find(|line| line.ends_with(".m4s"))
+        .find(|line| line.ends_with(".ts"))
         .expect("segment entry");
     let segment_res = app
         .clone()
