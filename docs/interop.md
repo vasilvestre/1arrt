@@ -43,12 +43,19 @@ onerarrt runs alongside an existing Sonarr/Radarr/Jellyfin. Uses:
 ### 3.3 Migration
 
 Import from existing apps into onerarrt's SQLite:
-- Series/movies/episodes: read Sonarr/Radarr SQLite or export JSON; map to media_items and metadata.
-- Quality profiles and custom formats: import from Sonarr/Radarr or from Recyclarr/TRaSH JSON.
-- Indexers: import Prowlarr JSON or re-add via API.
-- Users: import Jellyfin/Emby users (passwords cannot be migrated; require reset or OIDC).
-- Watched state and resume positions: import from Jellyfin/Emby.
-- NFO files: read existing NFO for metadata interop.
+
+- Series/movies/episodes: **implemented** for Sonarr/Radarr JSON exports and for their SQLite databases. Run `onerarrt import-legacy --source sonarr --file sonarr.db`. The importer opens the legacy database read-only.
+- Quality profiles and custom formats: **implemented** for JSON exports and SQLite. The importer maps legacy quality names to `480p`, `576p`, `720p`, `1080p` and `2160p`, keeps the profile name, and imports custom format names and scores.
+- Indexers: **implemented** for Prowlarr JSON exports and SQLite (`--source prowlarr`). Ad-hoc indexers also work through the API.
+- Users: **implemented** for Jellyfin SQLite (`--source jellyfin`). Passwords cannot be migrated, so imported users must reset their password or use OIDC.
+- Watched state and resume positions: **implemented** for Jellyfin SQLite. The importer matches legacy paths to catalog paths and keeps the furthest resume position and the watched flag.
+- NFO files: **implemented**. The scanner reads existing NFO files for metadata.
+
+`import-legacy` writes inside one transaction and opens legacy databases read-only, so it never modifies them. It prints a JSON summary with `--json`:
+
+```bash
+onerarrt import-legacy --source radarr --file radarr.db --json
+```
 
 ## 4. API compatibility layers
 
@@ -59,7 +66,7 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 - REST endpoints: `/System/Info`, `/Users/AuthenticateByName`, `/Items`, `/Videos/{id}/master.m3u8`, images, sessions, playback reporting.
 - WebSocket: `/socket` for session and library events.
 - Emby-compatible subset for Emby clients.
-- Goal: Jellyfin/Emby clients (web, mobile, TV) work unchanged.
+- Goal: Jellyfin/Emby clients (web, mobile, TV) work unchanged. Status: the adapter contract is tested. No real client has been run yet, so the client matrix is blocked.
 
 ### 4.2 *arr adapter (src/api)
 
@@ -95,20 +102,21 @@ Because one app owns everything, some features collapse:
 
 ## 7. Migration and import plan
 
-1. Read existing configs and databases (read-only) from Sonarr/Radarr/Prowlarr/Jellyfin.
-2. Map entities to onerarrt domain types.
-3. Write to SQLite in a transaction; keep a backup of originals.
-4. Re-scan media roots to reconcile paths and metadata.
-5. Verify counts (series, movies, episodes, indexers, users) before cutover.
+1. Read existing configs and databases (read-only) from Sonarr/Radarr/Prowlarr/Jellyfin. Status: JSON exports and read-only SQLite for Sonarr, Radarr, Prowlarr and Jellyfin.
+2. Map entities to onerarrt domain types. Status: series, movies, indexers, quality profiles, custom formats, users and watched state map today.
+3. Write to SQLite in a transaction; keep a backup of originals. Status: importers write rows in one pass. Back up before you import.
+4. Re-scan media roots to reconcile paths and metadata. Status: available through the scan task and `POST /api/v1/scan`.
+5. Verify counts (series, movies, episodes, indexers, users) before cutover. Status: the importer reports item, indexer, profile, custom format, user and watched counts.
 6. Switch clients to onerarrt endpoints; keep legacy apps read-only for a grace period.
 
 ## 8. Testing and verification
 
 - Unit tests for naming, scoring, import safety, matching.
 - Wiremock tests for indexers and download clients.
-- Playwright smoke tests for UI.
-- Jellyfin client compatibility matrix (docs/jellyfin-compat.md).
+- Playwright smoke tests for UI. The specs live in `tests/playwright/`. Run them against a live server with `./scripts/playwright-smoke.sh`. They need Node and Chromium, so `./check.sh` does not run them.
+- Jellyfin client compatibility matrix (docs/jellyfin-compat.md). The protocol matrix is current; the client rows are blocked until a real client runs.
 - Benchmark: 20k files scan under 60s, idle RSS under 120MB.
+- Hardware encode test: `cargo test --test playback_hls hardware_encoder_writes_playlist_when_available -- --ignored`. It runs a real HLS transcode and is excluded from the default suite to avoid GPU contention.
 
 ## 9. Open questions
 

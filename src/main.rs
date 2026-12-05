@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
 
 #[cfg(feature = "media")]
+use onerarrt::import;
+#[cfg(feature = "media")]
 use onerarrt::media;
 use onerarrt::{config, db, web};
 
@@ -63,6 +65,20 @@ enum Commands {
         /// Backup database file to restore.
         #[arg(long)]
         from: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import a Sonarr, Radarr or Prowlarr JSON export.
+    #[cfg(feature = "media")]
+    ImportLegacy {
+        #[arg(long)]
+        config: Option<String>,
+        /// Source app: sonarr, radarr or prowlarr.
+        #[arg(long)]
+        source: String,
+        /// Path to the JSON export.
+        #[arg(long)]
+        file: PathBuf,
         #[arg(long)]
         json: bool,
     },
@@ -192,6 +208,55 @@ async fn main() -> anyhow::Result<()> {
                     println!("previous database saved to {}", path.display());
                 }
                 println!("restored database from {}", from.display());
+            }
+            Ok(())
+        }
+        #[cfg(feature = "media")]
+        Commands::ImportLegacy {
+            config,
+            source,
+            file,
+            json,
+        } => {
+            let cfg = config::load(config.as_deref())?;
+            db::migrate(&cfg).await?;
+            let pool = db::connect(&cfg).await?;
+            let kind = match source.to_ascii_lowercase().as_str() {
+                "sonarr" => import::legacy::LegacyKind::Sonarr,
+                "radarr" => import::legacy::LegacyKind::Radarr,
+                "prowlarr" => import::legacy::LegacyKind::Prowlarr,
+                "jellyfin" => import::legacy::LegacyKind::Jellyfin,
+                other => anyhow::bail!(
+                    "unknown source '{other}': use sonarr, radarr, prowlarr or jellyfin"
+                ),
+            };
+            let summary = import::legacy::import(&pool, kind, &file).await?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": true,
+                        "action": "import_legacy",
+                        "source": source,
+                        "items": summary.items,
+                        "indexers": summary.indexers,
+                        "profiles": summary.profiles,
+                        "custom_formats": summary.custom_formats,
+                        "users": summary.users,
+                        "watched": summary.watched
+                    })
+                );
+            } else {
+                println!(
+                    "imported {} items, {} indexers, {} profiles, {} custom formats, {} users and {} watched states from {}",
+                    summary.items,
+                    summary.indexers,
+                    summary.profiles,
+                    summary.custom_formats,
+                    summary.users,
+                    summary.watched,
+                    source
+                );
             }
             Ok(())
         }

@@ -24,6 +24,16 @@ else
 fi
 
 cargo build
+
+# The trimmed builds are release gates: `media` is the product that ships
+# without the *arr pipeline, so it must compile. Each config keeps its own
+# target dir so the check stays warm between runs.
+for feat in "" "media" "media,platform"; do
+    name="${feat:-none}"
+    echo "check: --no-default-features --features '$feat'"
+    CARGO_TARGET_DIR="target/features/${name/,/+}" \
+        cargo check --quiet --no-default-features --features "$feat"
+done
 # rune pin check: every rune git dependency uses the same rev
 rev=$(grep -o 'rev = "054f0738a4a46f179e63f0c6e80765fa6c5fc0a0"' Cargo.toml | sort -u | wc -l)
 if [ "$rev" -lt 1 ]; then echo "rune rev missing"; exit 1; fi

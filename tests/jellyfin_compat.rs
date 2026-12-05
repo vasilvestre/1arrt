@@ -1386,3 +1386,97 @@ async fn session_reporting_tracks_and_stops() {
         .unwrap();
     assert_eq!(body_json(res).await.as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn dlna_connection_manager_protocol_info() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    let metrics = Metrics::new().unwrap();
+    let app = onerarrt::web::router(AppState::default(), pool, metrics);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/dlna/cm/scpd.xml")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("GetProtocolInfo"));
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/dlna/cm/control")
+                .header(
+                    "soapaction",
+                    "\"urn:schemas-upnp-org:service:ConnectionManager:1#GetProtocolInfo\"",
+                )
+                .body(Body::from(
+                    r#"<s:Envelope><s:Body><u:GetProtocolInfo/></s:Body></s:Envelope>"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("SourceProtocolInfo"), "xml: {xml}");
+    assert!(xml.contains("video/mp4"), "xml: {xml}");
+}
+
+#[tokio::test]
+async fn dlna_browse_uses_item_container_profile() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES
+         ('d2','Movie','Matroska Movie',2024,'/tmp/d2.mkv',10,'2026-01-01T00:00:00Z'),
+         ('d3','Movie','MP4 Movie',2024,'/tmp/d3.mp4',10,'2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let metrics = Metrics::new().unwrap();
+    let app = onerarrt::web::router(AppState::default(), pool, metrics);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/dlna/control")
+                .header("host", "127.0.0.1:8096")
+                .header("user-agent", "VLC/3.0.20")
+                .header(
+                    "soapaction",
+                    "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"",
+                )
+                .body(Body::from(
+                    r#"<s:Envelope><s:Body><u:Browse><ObjectID>movies</ObjectID></u:Browse></s:Body></s:Envelope>"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("video/x-matroska"), "{xml}");
+    assert!(xml.contains("AVC_MP4_HD"), "{xml}");
+    assert!(xml.contains("/api/v1/items/d2/stream"), "{xml}");
+}

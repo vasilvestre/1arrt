@@ -297,7 +297,10 @@ pub fn router(state: crate::api::AppState, pool: SqlitePool, metrics: Metrics) -
                 }),
             )
             .route("/dlna/scpd.xml", get(dlna_scpd))
-            .route("/dlna/event", any(dlna_event));
+            .route("/dlna/event", any(dlna_event))
+            .route("/dlna/cm/scpd.xml", get(dlna_cm_scpd))
+            .route("/dlna/cm/control", post(dlna_cm_control))
+            .route("/dlna/cm/event", any(dlna_cm_event));
     }
     #[cfg(feature = "platform")]
     if features::enabled("platform") {
@@ -534,16 +537,21 @@ async fn dlna_control(pool: SqlitePool, headers: axum::http::HeaderMap, body: St
             _ => "",
         };
         let rows = sqlx::query(
-            "SELECT id, title FROM media_items WHERE lower(kind) = lower(?) ORDER BY title COLLATE NOCASE LIMIT 200",
+            "SELECT id, title, path FROM media_items WHERE lower(kind) = lower(?) ORDER BY title COLLATE NOCASE LIMIT 200",
         )
         .bind(kind)
         .fetch_all(&pool)
         .await
         .unwrap_or_default();
-        let items: Vec<(String, String)> =
-            rows.iter().map(|r| (r.get("id"), r.get("title"))).collect();
+        let items: Vec<(String, String, String)> = rows
+            .iter()
+            .map(|r| (r.get("id"), r.get("title"), r.get("path")))
+            .collect();
         let number = items.len();
-        (crate::media::dlna::didl_lite(&base_url, &items), number)
+        (
+            crate::media::dlna::didl_lite_items(&base_url, &items),
+            number,
+        )
     };
     let envelope = crate::media::dlna::browse_envelope(number, number, &didl);
     (
@@ -577,6 +585,32 @@ async fn dlna_event() -> Response {
         (),
     )
         .into_response()
+}
+
+#[cfg(feature = "media")]
+async fn dlna_cm_scpd() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/xml; charset=utf-8")],
+        crate::media::dlna::connection_manager_scpd(),
+    )
+        .into_response()
+}
+
+#[cfg(feature = "media")]
+async fn dlna_cm_control(body: String) -> Response {
+    if !body.contains("GetProtocolInfo") {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "unsupported action").into_response();
+    }
+    (
+        [(header::CONTENT_TYPE, "text/xml; charset=utf-8")],
+        crate::media::dlna::protocol_info_envelope(),
+    )
+        .into_response()
+}
+
+#[cfg(feature = "media")]
+async fn dlna_cm_event() -> Response {
+    StatusCode::OK.into_response()
 }
 
 async fn healthz() -> StatusCode {

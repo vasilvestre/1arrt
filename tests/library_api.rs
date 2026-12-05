@@ -801,3 +801,240 @@ async fn intro_endpoint_returns_null_without_chapters() {
     let body = body_json(res).await;
     assert!(body["start_seconds"].is_null());
 }
+
+#[tokio::test]
+async fn legacy_importers_read_sonarr_and_prowlarr_exports() {
+    let (dir, pool, _app) = app().await;
+    let sonarr = dir.path().join("sonarr.json");
+    tokio::fs::write(
+        &sonarr,
+        r#"[{"id":1,"title":"Legacy Show","year":2020,"tvdbId":81189,"path":"/tv/Legacy Show"}]"#,
+    )
+    .await
+    .unwrap();
+    let summary = onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Sonarr,
+        &sonarr,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.items, 1);
+    let kind: String = sqlx::query_scalar("SELECT kind FROM media_items WHERE title='Legacy Show'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kind, "Series");
+
+    let prowlarr = dir.path().join("prowlarr.json");
+    tokio::fs::write(
+        &prowlarr,
+        r#"[{"name":"legacy-indexer","implementation":"Torznab","fields":[{"name":"baseUrl","value":"http://indexer.test"}]}]"#,
+    )
+    .await
+    .unwrap();
+    let summary = onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Prowlarr,
+        &prowlarr,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.indexers, 1);
+    let name: String = sqlx::query_scalar("SELECT name FROM indexers LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(name, "legacy-indexer");
+}
+
+async fn legacy_db(path: &std::path::Path) -> SqlitePool {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::sqlite::SqlitePoolOptions;
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true);
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn legacy_sqlite_import_reads_sonarr_items_and_profiles() {
+    let (dir, pool, _app) = app().await;
+    let file = dir.path().join("sonarr.db");
+    let legacy = legacy_db(&file).await;
+    sqlx::query("CREATE TABLE Series (Title TEXT, Year INTEGER, Path TEXT)")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO Series VALUES ('Legacy Show', 2020, '/tv/Legacy Show')")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE QualityProfiles (Name TEXT, Items TEXT)")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"INSERT INTO QualityProfiles VALUES ('Legacy HD', '[{"quality":{"name":"Bluray-1080p"}},{"quality":{"name":"WEBDL-720p"}}]')"#,
+    )
+    .execute(&legacy)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE CustomFormats (Name TEXT)")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO CustomFormats VALUES ('x265')")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    legacy.close().await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let summary = onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Sonarr,
+        &file,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.items, 1);
+    assert_eq!(summary.profiles, 1);
+    assert_eq!(summary.custom_formats, 1);
+
+    let kind: String = sqlx::query_scalar("SELECT kind FROM media_items WHERE title='Legacy Show'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kind, "Series");
+    let body: String = sqlx::query_scalar("SELECT body FROM profiles WHERE name='Legacy HD'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(body.contains("allowed = [\"720p\", \"1080p\"]"));
+}
+
+#[tokio::test]
+async fn legacy_sqlite_import_reads_prowlarr_and_jellyfin() {
+    let (dir, pool, _app) = app().await;
+
+    let prowlarr_file = dir.path().join("prowlarr.db");
+    let prowlarr = legacy_db(&prowlarr_file).await;
+    sqlx::query("CREATE TABLE Indexers (Name TEXT, Implementation TEXT, Settings TEXT)")
+        .execute(&prowlarr)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"INSERT INTO Indexers VALUES ('legacy-indexer', 'Torznab', '{"baseUrl":"http://indexer.test"}')"#,
+    )
+    .execute(&prowlarr)
+    .await
+    .unwrap();
+    prowlarr.close().await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let summary = onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Prowlarr,
+        &prowlarr_file,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.indexers, 1);
+
+    let path = "/media/jellyfin-movie.mkv";
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('jf1','Movie','Jellyfin Movie',2021,?,10,'2026-01-01T00:00:00Z')",
+    )
+    .bind(path)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let jellyfin_file = dir.path().join("jellyfin.db");
+    let jellyfin = legacy_db(&jellyfin_file).await;
+    sqlx::query("CREATE TABLE Users (Id TEXT, Username TEXT)")
+        .execute(&jellyfin)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO Users VALUES ('user-1', 'alice')")
+        .execute(&jellyfin)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE TypedBaseItems (guid TEXT, Path TEXT)")
+        .execute(&jellyfin)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO TypedBaseItems VALUES ('guid-1', ?)")
+        .bind(path)
+        .execute(&jellyfin)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE UserDatas (ItemId TEXT, PlaybackPositionTicks INTEGER, Played INTEGER)",
+    )
+    .execute(&jellyfin)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO UserDatas VALUES ('guid-1', 300000000, 1)")
+        .execute(&jellyfin)
+        .await
+        .unwrap();
+    jellyfin.close().await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let summary = onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Jellyfin,
+        &jellyfin_file,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.users, 1);
+    assert_eq!(summary.watched, 1);
+
+    let (seconds, watched): (f64, i64) =
+        sqlx::query_as("SELECT position_seconds, watched FROM playback_state WHERE item_id='jf1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!((seconds - 30.0).abs() < 0.01);
+    assert_eq!(watched, 1);
+}
+
+#[tokio::test]
+async fn legacy_jellyfin_import_keeps_local_user_on_name_collision() {
+    let (dir, pool, _app) = app().await;
+    sqlx::query(
+        "INSERT INTO users (id, name, role, auth_source) VALUES ('local-1', 'bob', 'admin', 'proxy')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let file = dir.path().join("jellyfin-collision.json");
+    tokio::fs::write(
+        &file,
+        r#"{"users":[{"id":"jf-1","name":"bob"}],"userData":[]}"#,
+    )
+    .await
+    .unwrap();
+    let summary = onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Jellyfin,
+        &file,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.users, 1);
+
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT id, auth_source FROM users")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![("local-1".to_string(), "jellyfin".to_string())]);
+}

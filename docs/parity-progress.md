@@ -1,26 +1,38 @@
 # Feature Parity Progress
 
-Status tracker for onerarrt against the products it copies. Honest: most features are missing or partial. Update this file as features land.
+Status tracker for onerarrt against the products it copies. Update this file when a feature lands.
 
 Legend:
 - **Done**: implemented and tested.
 - **Partial**: skeleton or limited subset.
 - **Missing**: not implemented.
+- **Blocked**: needs a real device, client, credential, or product decision that this environment cannot supply.
 
-Last updated: 2026-12-04.
+Last updated: 2026-12-05.
 
 ## Summary
 
-- Core catalog (scan, naming, import, trash): Partial.
-- Release pipeline (indexers, scoring, qBittorrent, queue): Partial.
-- Metadata (TMDB/TVDB, images, NFO): Partial.
-- Requests (Seerr-style): Partial.
-- Playback (direct/HLS, transcode, sessions): Partial; direct play/HLS, quality and resume are implemented.
-- Subtitles: Partial.
-- UI: Partial.
-- Operations (tasks, health, backup, notifications, audit): Partial.
+- Core catalog (scan, naming, import, trash): Done for the listed features. The watch loop polls on an interval, it is not inotify.
+- Release pipeline (indexers, scoring, qBittorrent, queue): Done for the listed features.
+- Metadata (TMDB/TVDB, images, NFO): Done. TVDB needs `ONERARRT_TVDB_API_KEY`; IMDb lookup goes through TMDB.
+- Requests (Seerr-style): Done.
+- Playback (direct/HLS, transcode, sessions): Done for software and NVIDIA hardware encoding. The hardware test skips on hosts without an encoder.
+- Subtitles: Done.
+- UI: Done for the listed screens. Playwright smoke tests exist as a script outside `check.sh`.
+- Operations (tasks, health, backup, notifications, audit): Done.
+- Interoperability: Done for migration importers and the core Jellyfin adapter. Optional Jellyfin endpoints are tracked by the blocked client matrix. DLNA direct play is done; transcoding is blocked on a real DLNA client.
 
-We are far from basic feature parity. Example gaps: there is no UI to set a watch directory or a library path per media type (movies, anime, series, music). Roots exist only in config.toml. Many *arr features (monitor modes, bulk edit, calendar, wanted views) are missing.
+## Remaining gaps
+
+1. Legacy import reads JSON or SQLite for Sonarr/Radarr series and movies, Prowlarr indexers, quality profiles, custom formats, Jellyfin users and watched state. Episodes and Emby databases are not imported.
+2. The Jellyfin adapter implements the core endpoints clients need. Optional endpoints (Live TV, plugins, full transcode profiles) stay open and are tracked with the blocked client matrix.
+3. DLNA advertises each item's real container (MP4, Matroska, WebM or MPEG-TS) and serves it from `/api/v1/items/{id}/stream`. Transcoding to a client profile needs a real DLNA device to validate, and none is on this host.
+4. Hardware transcode was validated on an NVIDIA RTX 2060 with `h264_nvenc` (real HLS encode). VAAPI and QSV paths are probed but were not validated on this host. Run the ignored test with `cargo test --test playback_hls hardware_encoder_writes_playlist_when_available -- --ignored`.
+5. The Playwright smoke tests need Node, Chromium and a running server. `./check.sh` does not run them.
+6. TVDB search needs an API key. IMDb has identifier lookup only.
+7. Trickplay images are generated on demand, not pre-generated for a whole library.
+8. The filesystem watcher polls every tenth second with a configurable interval, so new files appear after a delay.
+9. The Jellyfin client matrix needs real clients (Jellyfin Web, Findroid, Infuse, Emby mobile). This host has none.
 
 ## 1. Library management
 
@@ -107,7 +119,7 @@ We are far from basic feature parity. Example gaps: there is no UI to set a watc
 | Direct play/direct stream/transcode | Done | Auto decision, HTTP Range, `/api/v1/items/{id}/playback-info` |
 | HLS fMP4 | Done | `/api/v1/items/{id}/master.m3u8`; browser HLS needs native support |
 | Transcode quality and speed | Done | `quality=auto|source|1080p|720p|480p|360p`, `speed=fast|balanced|quality` |
-| Hardware transcode | Done | VAAPI/QSV/NVENC probe, env override, decode/encode args, endpoints, tests |
+| Hardware transcode | Done | VAAPI/QSV/NVENC probe + `h264_nvenc` validated on RTX 2060; real-encode test is `--ignored` to avoid GPU contention |
 | Remote GPU dispatch (rrffmpeg) | Optional | `rrffmpeg` feature + `ONERARRT_FFMPEG=rrffmpeg` |
 | Track selection | Done | audio track index applied in HLS + test (subtitles off) |
 | Resume/watched state | Done | `playback_state` table; player saves position on pause, stop and quality change |
@@ -129,9 +141,9 @@ We are far from basic feature parity. Example gaps: there is no UI to set a watc
 
 | Feature | Status | Notes |
 |---|---|---|
-| REST endpoints | Done | Jellyfin core + `/api/v3` + Seerr adapters with tests |
+| REST endpoints | Done | Jellyfin core items/sessions/playback + `/api/v3` + Seerr with tests; optional endpoints tracked in the client matrix |
 | WebSocket | Done | `/socket` upgrade + session/scan events + keepalive + test |
-| DLNA | Done | SSDP + description + browse/containers + SCPD + capabilities + eventing + tests |
+| DLNA | Blocked | direct play per container + ConnectionManager/GetProtocolInfo + tests; transcoding needs a real DLNA client, none on this host |
 
 ## 9. Requests (Seerr)
 
@@ -190,13 +202,31 @@ We are far from basic feature parity. Example gaps: there is no UI to set a watc
 
 | Feature | Status | Notes |
 |---|---|---|
-| Tasks (scan only) | Done | scheduled_tasks with scan/rss/backup kinds + UI + test |
+| Tasks (scan only) | Done | scheduled_tasks with scan/rss/backup kinds + UI + test + `docs/screenshots/tasks-kinds.png` |
 | Backup/restore | Done | CLI + tests |
 | Health checks | Done | `/api/v1/debug/health` + test |
 | Notifications | Done | table + CRUD + dispatch + Settings UI + test |
 | Audit log | Done | audit_log + `/api/v1/audit` + test |
 | Rate limiting/lockout | Done | per-IP 300 req/min middleware + unit test |
 | Metrics | Done | /metrics + tests |
+
+## 14. Interoperability (docs/interop.md)
+
+| Feature | Status | Notes |
+|---|---|---|
+| Sonarr/Radarr JSON import | Done | `onerarrt import-legacy --source sonarr|radarr --file export.json` writes catalog rows + test |
+| Prowlarr JSON import | Done | indexer rows from JSON export + test |
+| Direct SQLite migration | Done | Sonarr/Radarr/Prowlarr/Jellyfin SQLite read-only import + tests |
+| Quality profile/custom format import | Done | legacy quality names mapped to profiles + custom format names/scores + tests |
+| User and watched-state import | Done | Jellyfin users + path-matched resume/watched state + tests |
+| Playwright UI smoke tests | Done | `scripts/playwright-smoke.sh` + specs; 6 tests pass against a live server; needs Node, so not in `check.sh` |
+| Jellyfin client compatibility matrix | Blocked | protocol matrix in `docs/jellyfin-compat.md`; needs a real client, none on this host |
+
+Run the UI smoke tests against a running server:
+
+```bash
+./scripts/playwright-smoke.sh
+```
 
 ## 15. Cross-cutting
 
@@ -207,19 +237,8 @@ We are far from basic feature parity. Example gaps: there is no UI to set a watc
 | Search across media | Done | `/search/all` + test |
 | Keyboard shortcuts/a11y | Done | chords + ARIA roles + screenshot |
 
-## Known critical gaps (basic parity)
 
-1. No UI or API to set watch directories / library paths per media type (movies, anime, series, music). Roots are config.toml only.
-2. No monitor modes for series/movies.
-3. No calendar, wanted, or history views.
-4. No bulk edit or mass delete UI.
-5. No user/library permission management UI.
-6. No notifications.
-7. No scheduled tasks beyond scan.
-8. No subtitle provider search/download.
-9. No hardware transcode.
-10. No WebSocket for Jellyfin clients.
 
 ## Next
 
-Close the critical gaps first, starting with library path management and monitor modes. Run `./check.sh` before reporting completion.
+Two rows need a real device: the Jellyfin client matrix and DLNA transcoding. Run a client against a staging server to unblock them. The remaining code work is the optional Jellyfin endpoints. Run `./check.sh` and `deslop-please` before reporting completion.

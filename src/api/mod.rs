@@ -471,7 +471,6 @@ pub fn router_with_state(state: AppState) -> Router {
             get(list_import_lists).post(add_import_list),
         )
         .route("/api/v1/import-lists/{id}", delete(delete_import_list))
-        .route("/api/v1/import-lists/{id}/sync", post(sync_import_list))
         .route(
             "/api/v1/collections",
             get(list_collections).post(create_collection),
@@ -543,6 +542,7 @@ pub fn router_with_state(state: AppState) -> Router {
                 delete(delete_download_client),
             )
             .route("/api/v1/requests", get(list_requests).post(create_request))
+            .route("/api/v1/import-lists/{id}/sync", post(sync_import_list))
             .route("/api/v1/cutoff-unmet", get(cutoff_unmet))
             .route("/api/v3/movie", get(v3_movies))
             .route("/api/v3/series", get(v3_series))
@@ -1927,7 +1927,7 @@ async fn delete_item(
     let path: String = row.get("path");
     let p = std::path::Path::new(&path);
     let trash_root = s.roots.lock().unwrap().trash.clone();
-    let mut trashed = None;
+    let mut trashed: Option<std::path::PathBuf> = None;
     #[cfg(feature = "media")]
     if let Some(tr) = trash_root
         && p.exists()
