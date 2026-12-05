@@ -4,7 +4,8 @@ use onerarrt::config::{Config, Database, Roots};
 use onerarrt::jellyfin;
 use onerarrt::media;
 use onerarrt::streaming::{
-    self, DeviceProfile, DirectPlayProfile, EncoderChoice, Mode, TranscodeSession,
+    self, DeviceProfile, DirectPlayProfile, EncoderChoice, Mode, PlaybackService, Quality, Speed,
+    TranscodeSession,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -554,4 +555,62 @@ async fn jellyfin_playback_info_and_hls_endpoints() {
         .unwrap();
     let sessions = body_json(sessions).await;
     assert!(sessions.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn two_sessions_for_one_item_coexist() {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg not installed");
+        return;
+    }
+    let fixture_dir = TempDir::new().unwrap();
+    let input = make_long_fixture(fixture_dir.path(), 6);
+    let service = PlaybackService::new();
+
+    let first = service
+        .create_session(
+            "item",
+            input.to_str().unwrap(),
+            Quality::Auto,
+            Speed::Balanced,
+            0.0,
+        )
+        .expect("first session");
+    let second = service
+        .create_session(
+            "item",
+            input.to_str().unwrap(),
+            Quality::Auto,
+            Speed::Balanced,
+            2.0,
+        )
+        .expect("second session");
+    assert_ne!(first, second, "each seek target gets its own session");
+
+    let first_playlist = service.wait_playlist(&first).await.expect("first playlist");
+    let second_playlist = service
+        .wait_playlist(&second)
+        .await
+        .expect("second playlist");
+    assert_ne!(first_playlist, second_playlist);
+    assert!(service.session_encoded_seconds(&first) > 0.0);
+    assert!(service.session_encoded_seconds(&second) > 0.0);
+    assert!(
+        service
+            .session_segment_path(&first, "seg_00000.m4s")
+            .is_some()
+    );
+    assert!(
+        service
+            .session_segment_path(&second, "seg_00000.m4s")
+            .is_some()
+    );
+    assert_ne!(
+        service.session_start(&first),
+        service.session_start(&second)
+    );
+
+    service.session_stop(&first);
+    service.session_stop(&second);
+    assert_eq!(service.active_sessions(), 0);
 }
