@@ -323,6 +323,25 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                         .child(trash_field),
                 )
                 .child(row().gap(8.0).child(save))
+                .child({
+                    let mut lines = col().gap(2.0);
+                    if state.free_space.is_empty() {
+                        lines = lines.child(
+                            text("Free space unavailable".to_string())
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted),
+                        );
+                    } else {
+                        for line in &state.free_space {
+                            lines = lines.child(
+                                text(line.clone())
+                                    .font(kit.ty.small)
+                                    .color(kit.c.text_muted),
+                            );
+                        }
+                    }
+                    lines
+                })
         })
         .child({
             let dir_field = TextInput::new(&state.completed_dir)
@@ -517,8 +536,24 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 })
                 .on_press(|s: &mut State| s.lang = Lang::Fr)
                 .build(kit);
+            let es = Button::new("Español")
+                .variant(if state.lang == Lang::Es {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(|s: &mut State| s.lang = Lang::Es)
+                .build(kit);
+            let de = Button::new("Deutsch")
+                .variant(if state.lang == Lang::De {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(|s: &mut State| s.lang = Lang::De)
+                .build(kit);
             section(kit, "Language", "Interface language.")
-                .child(row().gap(8.0).child(en).child(fr))
+                .child(row().gap(8.0).child(en).child(fr).child(es).child(de))
         })
         .child(activity_card)
 }

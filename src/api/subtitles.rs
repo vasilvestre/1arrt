@@ -70,3 +70,123 @@ pub(crate) async fn subtitle_download(
         .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
     Ok(Json(json!({"ok": true, "path": sidecar_str})))
 }
+
+#[derive(Deserialize)]
+pub(crate) struct SubtitleUpgradeReq {
+    item_id: String,
+    #[serde(default)]
+    languages: Vec<String>,
+}
+
+async fn upgrade_one(
+    pool: &SqlitePool,
+    client: &crate::media::subtitles::OpenSubtitles,
+    item_id: &str,
+    languages: Option<&[String]>,
+) -> Result<u32, ApiError> {
+    let row = sqlx::query("SELECT title, path FROM media_items WHERE id = ?")
+        .bind(item_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+        .ok_or_else(|| ApiError::not_found(format!("item not found: {item_id}")))?;
+    let title: String = row.get("title");
+    let path: String = row.get("path");
+    let media = std::path::Path::new(&path);
+    let parent = media
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let stem = media
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "subtitle".to_string());
+    let mut languages: Vec<String> = match languages {
+        Some(list) if !list.is_empty() => list.to_vec(),
+        _ => {
+            let rows = sqlx::query(
+                "SELECT DISTINCT COALESCE(language, 'en') AS language FROM subtitles WHERE path LIKE ?",
+            )
+            .bind(format!("{parent}%"))
+            .fetch_all(pool)
+            .await
+            .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+            let list: Vec<String> = rows.iter().map(|r| r.get("language")).collect();
+            if list.is_empty() {
+                vec!["en".to_string()]
+            } else {
+                list
+            }
+        }
+    };
+    let mut upgraded = 0;
+    for lang in languages.drain(..) {
+        let hits = client.search(&title, &lang).await.map_err(ApiError::from)?;
+        let Some(hit) = hits.first() else {
+            continue;
+        };
+        let bytes = client.download(hit.file_id).await.map_err(ApiError::from)?;
+        let sidecar = media.with_file_name(format!("{stem}.{lang}.srt"));
+        std::fs::write(&sidecar, &bytes).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO subtitles (path, language, format) VALUES (?, ?, 'srt')",
+        )
+        .bind(sidecar.to_string_lossy().to_string())
+        .bind(&lang)
+        .execute(pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+        upgraded += 1;
+    }
+    Ok(upgraded)
+}
+
+pub(crate) async fn subtitle_upgrade(
+    State(s): State<AppState>,
+    Json(req): Json<SubtitleUpgradeReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let client = crate::media::subtitles::client().ok_or_else(|| {
+        ApiError::service_unavailable(
+            "OpenSubtitles API key is not configured; set ONERARRT_OPENSUBTITLES_API_KEY",
+        )
+    })?;
+    let pool = db_pool(&s)?;
+    let upgraded = upgrade_one(pool, &client, &req.item_id, Some(&req.languages)).await?;
+    Ok(Json(json!({"ok": true, "upgraded": upgraded})))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SubtitleUpgradeAllReq {
+    #[serde(default)]
+    languages: Vec<String>,
+}
+
+pub(crate) async fn subtitle_upgrade_all(
+    State(s): State<AppState>,
+    Json(req): Json<SubtitleUpgradeAllReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let client = crate::media::subtitles::client().ok_or_else(|| {
+        ApiError::service_unavailable(
+            "OpenSubtitles API key is not configured; set ONERARRT_OPENSUBTITLES_API_KEY",
+        )
+    })?;
+    let pool = db_pool(&s)?;
+    let rows = sqlx::query(
+        "SELECT id FROM media_items WHERE path NOT LIKE 'pending:%' ORDER BY updated_at DESC LIMIT 50",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    let mut processed = 0;
+    let mut upgraded = 0;
+    for row in rows {
+        let id: String = row.get("id");
+        if let Ok(count) = upgrade_one(pool, &client, &id, Some(&req.languages)).await {
+            processed += 1;
+            upgraded += count;
+        }
+    }
+    Ok(Json(
+        json!({"ok": true, "items": processed, "upgraded": upgraded}),
+    ))
+}

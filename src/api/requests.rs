@@ -6,7 +6,7 @@ pub(crate) async fn list_requests(
 ) -> Result<Json<Vec<RequestRow>>, ApiError> {
     let pool = db_pool(&state)?;
     let rows = sqlx::query(
-        "SELECT id, title, year, kind, status, requested_by, created_at, updated_at
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at, updated_at
          FROM requests ORDER BY id DESC",
     )
     .fetch_all(pool)
@@ -29,12 +29,14 @@ pub(crate) async fn create_request(
     let pool = db_pool(&state)?;
     super::users::check_quota(pool, &new.requested_by).await?;
     let result = sqlx::query(
-        "INSERT INTO requests (title, year, kind, status, requested_by)
-         VALUES (?, ?, ?, 'pending', ?)",
+        "INSERT INTO requests (title, year, kind, season, episode, status, requested_by)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?)",
     )
     .bind(&new.title)
     .bind(new.year)
     .bind(&new.kind)
+    .bind(new.season)
+    .bind(new.episode)
     .bind(&new.requested_by)
     .execute(pool)
     .await
@@ -128,7 +130,7 @@ pub(crate) async fn delete_request(
 #[cfg(feature = "arr")]
 pub(crate) async fn request_by_id(pool: &SqlitePool, id: i64) -> Result<RequestRow, ApiError> {
     let row = sqlx::query(
-        "SELECT id, title, year, kind, status, requested_by, created_at, updated_at
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at, updated_at
          FROM requests WHERE id = ?",
     )
     .bind(id)
@@ -147,6 +149,8 @@ pub(crate) fn request_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<RequestR
         title: row.try_get("title").map_err(map)?,
         year: row.try_get("year").map_err(map)?,
         kind: row.try_get("kind").map_err(map)?,
+        season: row.try_get("season").ok().flatten(),
+        episode: row.try_get("episode").ok().flatten(),
         status: row.try_get("status").map_err(map)?,
         requested_by: row.try_get("requested_by").map_err(map)?,
         created_at: row.try_get("created_at").map_err(map)?,

@@ -140,6 +140,7 @@ pub struct DownloadClientCfg {
     pub password: Option<String>,
     pub save_path: Option<String>,
     pub category: Option<String>,
+    pub tags: Option<String>,
 }
 
 impl AppState {
@@ -207,6 +208,7 @@ impl AppState {
                     password: Some(password.clone()),
                     save_path: None,
                     category: None,
+                    tags: None,
                 };
                 state.download_client_cfgs.lock().unwrap().push(cfgc);
                 let client = crate::download::QBittorrentClient::with_paths(
@@ -215,6 +217,7 @@ impl AppState {
                     password,
                     q.save_path.clone(),
                     q.category.clone(),
+                    None,
                 );
                 state.download_client = Arc::new(Mutex::new(Some(Arc::new(client))));
             }
@@ -228,6 +231,7 @@ impl AppState {
                     password,
                     c.save_path.clone(),
                     c.category.clone(),
+                    c.tags.clone(),
                 );
                 state.download_client = Arc::new(Mutex::new(Some(Arc::new(client))));
             }
@@ -400,6 +404,15 @@ pub fn router_with_state(state: AppState) -> Router {
         .route("/api/v1/items/{id}/nfo", get(read_nfo).post(write_nfo))
         .route("/api/v1/items/{id}/identify", post(identify_item))
         .route("/api/v1/items/{id}/profile", post(set_item_profile))
+        .route("/api/v1/items/{id}/path", post(set_item_path))
+        .route("/api/v1/items/{id}/move", post(move_item))
+        .route(
+            "/api/v1/items/{id}/genres",
+            get(item_genres_list).post(add_item_genres),
+        )
+        .route("/api/v1/items/{id}/persons", post(add_item_persons))
+        .route("/api/v1/genres", get(list_genres))
+        .route("/api/v1/persons", get(list_persons))
         .route("/api/v1/items/{id}/subtitles", get(list_item_subtitles))
         .route(
             "/api/v1/items/{id}/playback",
@@ -407,6 +420,12 @@ pub fn router_with_state(state: AppState) -> Router {
         )
         .route("/api/v1/items/bulk", post(bulk_edit_items))
         .route("/api/v1/stats", get(stats))
+        .route("/api/v1/search/all", get(search_all))
+        .route("/api/v1/api-keys", get(list_api_keys).post(create_api_key))
+        .route("/api/v1/users", get(list_users).post(create_user))
+        .route("/api/v1/users/{id}/role", post(set_user_role))
+        .route("/api/v1/users/{id}", delete(delete_user))
+        .route("/api/v1/api-keys/{id}", delete(delete_api_key))
         .route(
             "/api/v1/users/{user}/libraries",
             get(list_user_libraries).post(set_user_libraries),
@@ -424,6 +443,20 @@ pub fn router_with_state(state: AppState) -> Router {
             "/api/v1/users/{user}/watchlist/import",
             post(import_watchlist),
         )
+        .route(
+            "/api/v1/auth/password-reset/request",
+            post(request_password_reset),
+        )
+        .route(
+            "/api/v1/auth/password-reset/confirm",
+            post(confirm_password_reset),
+        )
+        .route("/api/v1/quickconnect/initiate", post(quickconnect_initiate))
+        .route(
+            "/api/v1/quickconnect/authorize",
+            post(quickconnect_authorize),
+        )
+        .route("/api/v1/quickconnect/status", get(quickconnect_status))
         .route("/api/v1/free-space", get(free_space))
         .route(
             "/api/v1/release-profiles",
@@ -505,6 +538,10 @@ pub fn router_with_state(state: AppState) -> Router {
                 get(list_download_clients).post(add_download_client),
             )
             .route("/api/v1/download-clients/test", post(test_download_client))
+            .route(
+                "/api/v1/download-clients/{name}",
+                delete(delete_download_client),
+            )
             .route("/api/v1/requests", get(list_requests).post(create_request))
             .route("/api/v1/cutoff-unmet", get(cutoff_unmet))
             .route("/api/v3/movie", get(v3_movies))
@@ -522,6 +559,56 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v3/rootfolder", get(v3_rootfolder))
             .route("/api/v3/qualityprofile", get(v3_qualityprofile))
             .route("/api/v3/indexer", get(v3_indexer))
+            .route("/api/v3/tag", get(v3_tag))
+            .route("/api/v3/downloadclient", get(v3_downloadclient))
+            .route("/api/v1/trash/preview", post(trash_preview))
+            .route("/api/v1/trash/apply", post(trash_apply))
+            .route("/api/v1/custom-formats", get(list_custom_formats))
+            .route(
+                "/api/v1/rss/sync",
+                get(rss_sync_status).post(trigger_rss_sync),
+            )
+            .route("/api/v1/rss/config", post(set_rss_sync))
+            .route("/api/v1/rss/releases", get(list_rss_releases))
+            .route("/api/v1/rss/feeds", get(list_rss_feeds).post(add_rss_feed))
+            .route("/api/v1/rss/feeds/{id}", delete(delete_rss_feed))
+            .route("/api/v1/rss/feeds/{id}/sync", post(sync_rss_feed))
+            .route(
+                "/api/v1/push/targets",
+                get(list_push_targets).post(add_push_target),
+            )
+            .route("/api/v1/push/targets/{id}", delete(delete_push_target))
+            .route("/api/v1/push", post(push_release))
+            .route("/api/v1/quality/explain", post(explain_score))
+            .route("/api/v1/filters", get(list_filters).post(add_filter))
+            .route("/api/v1/filters/{id}", delete(delete_filter))
+            .route("/api/v1/filters/test", post(filter_test))
+            .route(
+                "/api/v1/trash/sources",
+                get(list_trash_sources).post(add_trash_source),
+            )
+            .route("/api/v1/trash/sources/{id}", delete(delete_trash_source))
+            .route("/api/v1/trash/sources/{id}/sync", post(sync_trash_source))
+            .route(
+                "/api/v1/automations",
+                get(list_automations).post(add_automation),
+            )
+            .route("/api/v1/automations/{id}", delete(delete_automation))
+            .route("/api/v1/automations/{id}/run", post(run_automation))
+            .route(
+                "/api/v1/crossseed",
+                get(list_crossseeds).post(detect_crossseed),
+            )
+            .route("/api/v1/crossseed/{id}", delete(delete_crossseed))
+            .route(
+                "/api/v1/irc/networks",
+                get(list_irc_networks).post(add_irc_network),
+            )
+            .route("/api/v1/irc/networks/{id}", delete(delete_irc_network))
+            .route(
+                "/api/v1/irc/announces",
+                get(list_announces).post(ingest_announce),
+            )
             .route("/api/v1/request", get(seerr_list).post(seerr_create))
             .route("/api/v1/request/count", get(seerr_count))
             .route("/api/v1/request/{id}", get(seerr_get))
@@ -545,6 +632,7 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/blacklist", get(list_blacklist).post(add_blacklist))
             .route("/api/v1/blacklist/{id}", delete(delete_blacklist))
             .route("/api/v1/items/{id}/upgrade", post(upgrade_item))
+            .route("/api/v1/items/{id}/regrab", post(regrab_item))
             .route("/api/v1/requests/{id}/approve", post(approve_request))
             .route("/api/v1/requests/{id}/decline", post(decline_request))
             .route("/api/v1/requests/{id}", delete(delete_request))
@@ -567,6 +655,9 @@ pub fn router_with_state(state: AppState) -> Router {
             )
             .route("/api/v1/metadata/match", post(metadata_match))
             .route("/api/v1/metadata/find", get(metadata_find))
+            .route("/api/v1/metadata/tvdb/search", get(tvdb_search))
+            .route("/api/v1/images", get(image_proxy))
+            .route("/api/v1/discover", get(metadata_discover))
             .route("/api/v1/confirmations", get(list_confirmations))
             .route(
                 "/api/v1/confirmations/{id}/accept",
@@ -582,15 +673,45 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/events", get(events))
             .route("/api/v1/roots", get(list_roots).post(save_roots))
             .route("/api/v1/system/hwaccel", get(hwaccel_capabilities))
+            .route("/api/v1/system/encoders", get(encoder_capabilities))
+            .route("/api/v1/items/add", post(add_item))
+            .route("/api/v1/orphans", get(orphan_scan))
+            .route("/api/v1/orphans/scan", post(orphan_scan))
             .route("/api/v1/import/manual", post(manual_import))
+            .route(
+                "/api/v1/naming-templates",
+                get(get_naming_templates).post(set_naming_templates),
+            )
+            .route("/api/v1/watch", get(get_watch_state).post(set_watch_state))
             .route("/api/v1/import/failures", get(import_failures))
             .route("/api/v1/subtitles/search", get(subtitle_search))
             .route("/api/v1/subtitles/download", post(subtitle_download))
+            .route("/api/v1/subtitles/upgrade", post(subtitle_upgrade))
+            .route("/api/v1/subtitles/upgrade-all", post(subtitle_upgrade_all))
             .route("/api/v1/sync/manifest", get(sync_manifest))
             .route("/api/v1/items/{id}/download", get(download_item))
             .route("/api/v1/items/{id}/playback-info", get(playback_info))
+            .route("/api/v1/items/{id}/media-info", get(media_info))
             .route("/api/v1/items/{id}/stream", get(playback_stream))
             .route("/api/v1/items/{id}/master.m3u8", get(playback_master))
+            .route(
+                "/api/v1/items/{id}/playback-session",
+                post(create_playback_session),
+            )
+            .route(
+                "/api/v1/playback/{session_id}/master.m3u8",
+                get(session_master),
+            )
+            .route("/api/v1/playback/{session_id}/status", get(session_status))
+            .route(
+                "/api/v1/playback/{session_id}/position",
+                post(session_position),
+            )
+            .route("/api/v1/playback/{session_id}/stop", post(session_stop))
+            .route(
+                "/api/v1/playback/{session_id}/{segment}",
+                get(session_segment),
+            )
             .route("/api/v1/items/{id}/transcode-status", get(playback_status))
             .route("/api/v1/items/{id}/transcode/stop", post(stop_transcode))
             .route("/api/v1/items/{id}/{segment}", get(playback_segment));
@@ -785,11 +906,9 @@ async fn search(
             .map_err(ApiError::from)?;
         let releases = apply_restrictions(&s, releases).await;
         let releases = apply_blacklist(&s, releases).await;
-        return Ok(Json(apply_profile(
-            releases,
-            q.profile.as_deref(),
-            q.strict,
-        )));
+        let releases = apply_profile(releases, q.profile.as_deref(), q.strict);
+        let releases = apply_release_profiles(&s, releases).await;
+        return Ok(Json(releases));
     }
 
     let selected = select_indexers(&configured, q.indexer.as_deref());
@@ -833,11 +952,9 @@ async fn search(
     }
     let releases = apply_restrictions(&s, releases).await;
     let releases = apply_blacklist(&s, releases).await;
-    Ok(Json(apply_profile(
-        releases,
-        q.profile.as_deref(),
-        q.strict,
-    )))
+    let releases = apply_profile(releases, q.profile.as_deref(), q.strict);
+    let releases = apply_release_profiles(&s, releases).await;
+    Ok(Json(releases))
 }
 
 #[cfg(feature = "arr")]
@@ -943,6 +1060,8 @@ pub(crate) struct RequestRow {
     title: String,
     year: Option<i32>,
     kind: String,
+    season: Option<i64>,
+    episode: Option<i64>,
     status: String,
     requested_by: String,
     created_at: String,
@@ -959,6 +1078,10 @@ pub(crate) struct RequestReq {
     kind: String,
     #[serde(default)]
     requested_by: Option<String>,
+    #[serde(default)]
+    season: Option<i64>,
+    #[serde(default)]
+    episode: Option<i64>,
 }
 
 impl RequestReq {
@@ -982,6 +1105,8 @@ impl RequestReq {
             title,
             year: self.year,
             kind,
+            season: self.season,
+            episode: self.episode,
             requested_by,
         })
     }
@@ -991,6 +1116,8 @@ pub(crate) struct NewRequest {
     title: String,
     year: Option<i32>,
     kind: String,
+    season: Option<i64>,
+    episode: Option<i64>,
     requested_by: String,
 }
 
@@ -1120,7 +1247,7 @@ pub async fn load_indexers(db: &SqlitePool) -> Result<Vec<IndexerConfig>, Error>
 #[cfg(feature = "arr")]
 pub async fn load_download_clients(db: &SqlitePool) -> Result<Vec<DownloadClientCfg>, Error> {
     let rows =
-        sqlx::query("SELECT kind, name, url, username, password, save_path, category FROM download_clients ORDER BY id")
+        sqlx::query("SELECT kind, name, url, username, password, save_path, category, tags FROM download_clients ORDER BY id")
             .fetch_all(db)
             .await
             .map_err(db_error)?;
@@ -1132,8 +1259,9 @@ pub async fn load_download_clients(db: &SqlitePool) -> Result<Vec<DownloadClient
             url: row.try_get("url").map_err(db_error)?,
             username: row.try_get("username").ok().flatten(),
             password: row.try_get("password").ok().flatten(),
-            save_path: row.try_get("save_path").ok().flatten(),
-            category: row.try_get("category").ok().flatten(),
+            save_path: row.try_get::<Option<String>, _>("save_path").ok().flatten(),
+            category: row.try_get::<Option<String>, _>("category").ok().flatten(),
+            tags: row.try_get::<Option<String>, _>("tags").ok().flatten(),
         });
     }
     Ok(out)
@@ -1223,13 +1351,64 @@ async fn add_download(
     if url.is_empty() {
         return Err(ApiError::bad_request("download URL is required"));
     }
-    let client = s.download_client.lock().unwrap().clone().ok_or_else(|| {
-        ApiError::bad_request("no download client configured; add one in Settings")
-    })?;
+    let selected = body
+        .get("client")
+        .or_else(|| body.get("downloadClient"))
+        .and_then(|v| v.as_str())
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    let client: Arc<dyn DownloadClient> = if let Some(name) = &selected {
+        let cfg = s
+            .download_client_cfgs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|cfg| cfg.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .ok_or_else(|| ApiError::bad_request(format!("unknown download client: {name}")))?;
+        if cfg.kind.eq_ignore_ascii_case("transmission") {
+            Arc::new(crate::download::transmission::TransmissionClient::new(
+                cfg.url,
+                cfg.username,
+                cfg.password,
+            ))
+        } else if cfg.kind.eq_ignore_ascii_case("deluge") {
+            Arc::new(crate::download::deluge::DelugeClient::new(
+                cfg.url,
+                cfg.password.unwrap_or_default(),
+            ))
+        } else if cfg.kind.eq_ignore_ascii_case("sabnzbd") {
+            Arc::new(crate::download::sabnzbd::SabnzbdClient::new(
+                cfg.url,
+                cfg.password.unwrap_or_default(),
+            ))
+        } else if cfg.kind.eq_ignore_ascii_case("nzbget") {
+            Arc::new(crate::download::nzbget::NzbgetClient::new(
+                cfg.url,
+                cfg.username.unwrap_or_default(),
+                cfg.password.unwrap_or_default(),
+            ))
+        } else {
+            Arc::new(crate::download::QBittorrentClient::with_paths(
+                cfg.url,
+                cfg.username.unwrap_or_default(),
+                cfg.password.unwrap_or_default(),
+                cfg.save_path,
+                cfg.category,
+                cfg.tags,
+            ))
+        }
+    } else {
+        s.download_client.lock().unwrap().clone().ok_or_else(|| {
+            ApiError::bad_request("no download client configured; add one in Settings")
+        })?
+    };
     let hash = client.add(&url).await.map_err(ApiError::from)?;
     s.downloads.lock().unwrap().push(url.clone());
-    tracing::info!(url = %url, hash = %hash, "grab sent to qBittorrent");
-    Ok(Json(json!({ "ok": true, "hash": hash })))
+    tracing::info!(url = %url, hash = %hash, client = ?selected, "grab sent to qBittorrent");
+    Ok(Json(
+        json!({ "ok": true, "hash": hash, "client": selected }),
+    ))
 }
 
 // ---- download clients ----
@@ -1243,6 +1422,7 @@ pub(crate) struct DownloadClientReq {
     password: Option<String>,
     save_path: Option<String>,
     category: Option<String>,
+    tags: Option<String>,
 }
 
 #[cfg(feature = "arr")]
@@ -1258,6 +1438,8 @@ async fn list_download_clients(State(s): State<AppState>) -> Json<Vec<serde_json
                     "url": c.url,
                     "username": c.username,
                     "has_password": c.password.is_some(),
+                    "category": c.category,
+                    "tags": c.tags,
                 })
             })
             .collect(),
@@ -1280,6 +1462,7 @@ async fn add_download_client(
         password: req.password,
         save_path: req.save_path,
         category: req.category,
+        tags: req.tags,
     };
     {
         let mut cfgs = s.download_client_cfgs.lock().unwrap();
@@ -1296,7 +1479,7 @@ async fn add_download_client(
             .execute(db)
             .await;
         let _ = sqlx::query(
-            "INSERT INTO download_clients (kind, name, url, username, password, save_path, category) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO download_clients (kind, name, url, username, password, save_path, category, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&cfg.kind)
         .bind(&cfg.name)
@@ -1305,6 +1488,7 @@ async fn add_download_client(
         .bind(&cfg.password)
         .bind(&cfg.save_path)
         .bind(&cfg.category)
+        .bind(&cfg.tags)
         .execute(db)
         .await;
     }
@@ -1317,6 +1501,7 @@ async fn add_download_client(
             password,
             cfg.save_path.clone(),
             cfg.category.clone(),
+            cfg.tags.clone(),
         );
         *s.download_client.lock().unwrap() = Some(Arc::new(client));
     }
@@ -1324,16 +1509,83 @@ async fn add_download_client(
 }
 
 #[cfg(feature = "arr")]
+async fn delete_download_client(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (removed, first) = {
+        let mut cfgs = s.download_client_cfgs.lock().unwrap();
+        let before = cfgs.len();
+        cfgs.retain(|cfg| !cfg.name.eq_ignore_ascii_case(&name));
+        (before != cfgs.len(), cfgs.first().cloned())
+    };
+    if let Some(db) = &s.db {
+        let _ = sqlx::query("DELETE FROM download_clients WHERE name = ?")
+            .bind(&name)
+            .execute(db)
+            .await;
+    }
+    if let Some(cfg) = first {
+        let client = crate::download::QBittorrentClient::with_paths(
+            cfg.url,
+            cfg.username.unwrap_or_default(),
+            cfg.password.unwrap_or_default(),
+            cfg.save_path,
+            cfg.category,
+            cfg.tags,
+        );
+        *s.download_client.lock().unwrap() = Some(Arc::new(client));
+    } else {
+        *s.download_client.lock().unwrap() = None;
+    }
+    if !removed {
+        return Err(ApiError::not_found(format!(
+            "download client not found: {name}"
+        )));
+    }
+    Ok(Json(json!({"ok": true, "name": name})))
+}
+
+#[cfg(feature = "arr")]
 async fn test_download_client(
     State(_s): State<AppState>,
     Json(req): Json<DownloadClientReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let client = crate::download::QBittorrentClient::new(
-        req.url.trim().to_string(),
-        req.username.clone().unwrap_or_default(),
-        req.password.clone().unwrap_or_default(),
-    );
-    client.list().await.map_err(ApiError::from)?;
+    let kind = req.kind.as_deref().unwrap_or("qbittorrent");
+    if kind.eq_ignore_ascii_case("transmission") {
+        let client = crate::download::transmission::TransmissionClient::new(
+            req.url.trim().to_string(),
+            req.username.clone(),
+            req.password.clone(),
+        );
+        client.list().await.map_err(ApiError::from)?;
+    } else if kind.eq_ignore_ascii_case("deluge") {
+        let client = crate::download::deluge::DelugeClient::new(
+            req.url.trim().to_string(),
+            req.password.clone().unwrap_or_default(),
+        );
+        client.list().await.map_err(ApiError::from)?;
+    } else if kind.eq_ignore_ascii_case("sabnzbd") {
+        let client = crate::download::sabnzbd::SabnzbdClient::new(
+            req.url.trim().to_string(),
+            req.password.clone().unwrap_or_default(),
+        );
+        client.list().await.map_err(ApiError::from)?;
+    } else if kind.eq_ignore_ascii_case("nzbget") {
+        let client = crate::download::nzbget::NzbgetClient::new(
+            req.url.trim().to_string(),
+            req.username.clone().unwrap_or_default(),
+            req.password.clone().unwrap_or_default(),
+        );
+        client.list().await.map_err(ApiError::from)?;
+    } else {
+        let client = crate::download::QBittorrentClient::new(
+            req.url.trim().to_string(),
+            req.username.clone().unwrap_or_default(),
+            req.password.clone().unwrap_or_default(),
+        );
+        client.list().await.map_err(ApiError::from)?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -1537,7 +1789,7 @@ async fn get_item(
         return Err(ApiError::not_found("no database"));
     };
     let row = sqlx::query(
-        "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile FROM media_items WHERE id = ?",
+        "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile, target_path FROM media_items WHERE id = ?",
     )
     .bind(&id)
     .fetch_optional(db)
@@ -1554,6 +1806,7 @@ async fn get_item(
         "mtime": row.get::<String, _>("mtime"),
         "monitor_mode": row.try_get::<String, _>("monitor_mode").unwrap_or_else(|_| "all".to_string()),
         "quality_profile": row.try_get::<String, _>("quality_profile").ok(),
+        "target_path": row.try_get::<String, _>("target_path").ok(),
     })))
 }
 
@@ -1589,93 +1842,6 @@ async fn set_monitor_mode(
         return Err(ApiError::not_found(format!("item not found: {id}")));
     }
     Ok(Json(json!({"ok": true, "id": id, "monitor_mode": mode})))
-}
-
-async fn read_nfo(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<axum::response::Response, ApiError> {
-    let Some(db) = &s.db else {
-        return Err(ApiError::not_found("no database"));
-    };
-    let row = sqlx::query("SELECT path, kind FROM media_items WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
-        .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
-    let path: String = row.get("path");
-    let kind: String = row.get("kind");
-    let name = if kind.eq_ignore_ascii_case("series") {
-        "tvshow.nfo"
-    } else {
-        "movie.nfo"
-    };
-    let nfo = std::path::Path::new(&path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join(name);
-    match std::fs::read_to_string(&nfo) {
-        Ok(content) => Ok((
-            [(axum::http::header::CONTENT_TYPE, "application/xml")],
-            content,
-        )
-            .into_response()),
-        Err(_) => Err(ApiError::not_found(format!(
-            "nfo not found: {}",
-            nfo.display()
-        ))),
-    }
-}
-
-async fn write_nfo(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let Some(db) = &s.db else {
-        return Err(ApiError::not_found("no database"));
-    };
-    let row = sqlx::query("SELECT title, year, path, kind FROM media_items WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
-        .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
-    let title: String = row.get("title");
-    let year: Option<i64> = row.try_get("year").ok();
-    let path: String = row.get("path");
-    let kind: String = row.get("kind");
-    let p = std::path::Path::new(&path);
-    let dir = p.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let nfo_name = if kind.eq_ignore_ascii_case("series") {
-        "tvshow.nfo"
-    } else {
-        "movie.nfo"
-    };
-    let nfo_path = dir.join(nfo_name);
-    let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<{}>\n  <title>{}</title>\n  <year>{}</year>\n</{}>\n",
-        if kind.eq_ignore_ascii_case("series") {
-            "tvshow"
-        } else {
-            "movie"
-        },
-        xml_escape(&title),
-        year.map(|y| y.to_string()).unwrap_or_default(),
-        if kind.eq_ignore_ascii_case("series") {
-            "tvshow"
-        } else {
-            "movie"
-        },
-    );
-    std::fs::write(&nfo_path, xml).map_err(|e| ApiError::bad_request(e.to_string()))?;
-    Ok(Json(json!({"ok": true, "path": nfo_path})))
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 #[derive(Deserialize)]

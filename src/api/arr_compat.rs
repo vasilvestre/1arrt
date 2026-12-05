@@ -317,3 +317,43 @@ pub(crate) async fn v3_indexer(State(s): State<AppState>) -> Json<serde_json::Va
         .collect();
     Json(json!(items))
 }
+
+pub(crate) async fn v3_tag(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let rows = sqlx::query("SELECT id, name FROM tags ORDER BY name")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<i64,_>("id"),
+                "label": r.get::<String,_>("name"),
+            })
+        })
+        .collect();
+    Ok(Json(json!(items)))
+}
+
+pub(crate) async fn v3_downloadclient(State(s): State<AppState>) -> Json<serde_json::Value> {
+    let cfgs = s.download_client_cfgs.lock().unwrap().clone();
+    let items: Vec<serde_json::Value> = cfgs
+        .iter()
+        .enumerate()
+        .map(|(index, cfg)| {
+            json!({
+                "id": index + 1,
+                "name": cfg.name,
+                "implementation": cfg.kind,
+                "enable": true,
+                "fields": [
+                    { "name": "host", "value": cfg.url },
+                    { "name": "category", "value": cfg.category },
+                    { "name": "tags", "value": cfg.tags },
+                ],
+            })
+        })
+        .collect();
+    Json(json!(items))
+}

@@ -63,7 +63,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         let cards = state
             .discover_results
             .iter()
-            .map(|item| poster_card(kit, item));
+            .map(|item| poster_card(kit, item, &state.discover_kind));
         root = root
             .child(
                 text(format!("Results ({})", state.discover_results.len()))
@@ -98,6 +98,7 @@ fn search(state: &mut State, kind: &'static str) {
         return;
     }
     state.status = format!("searching {query}...");
+    state.discover_kind = kind.to_string();
     crate::client::spawn_get(
         &format!("metadata/{kind}/search?q={}", urlencode(&query)),
         |s, body| crate::apply_metadata_results(s, &body),
@@ -216,7 +217,31 @@ fn confirmation_row(kit: &Kit, item: &ConfirmationRow) -> El {
         .child(dismiss)
 }
 
-fn poster_card(kit: &Kit, item: &MetadataRow) -> El {
+fn poster_card(kit: &Kit, item: &MetadataRow, kind: &str) -> El {
+    let title = item.title.clone();
+    let year = item.year;
+    let tmdb_id = item.tmdb_id;
+    let kind = kind.to_string();
+    let add = Button::new("Add")
+        .variant(ButtonVariant::Submit)
+        .on_press(move |s: &mut State| {
+            let body = serde_json::json!({
+                "title": title,
+                "year": year,
+                "kind": kind,
+                "tmdb_id": tmdb_id,
+            })
+            .to_string();
+            crate::client::spawn_post_json("items/add", body, |s, resp| {
+                s.status = if resp.contains("\"id\"") {
+                    "added to library".to_string()
+                } else {
+                    format!("add failed: {resp}")
+                };
+            });
+        })
+        .build(kit);
+
     let mut poster = el()
         .w(POSTER_W)
         .h(POSTER_H)
@@ -248,6 +273,7 @@ fn poster_card(kit: &Kit, item: &MetadataRow) -> El {
                 .color(kit.c.text_muted)
                 .truncate(),
         )
+        .child(add)
 }
 
 fn urlencode(value: &str) -> String {

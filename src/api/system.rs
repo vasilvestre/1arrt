@@ -673,3 +673,16 @@ mod tests {
 pub(crate) async fn hwaccel_capabilities() -> Json<serde_json::Value> {
     Json(serde_json::to_value(crate::media::hwaccel::detect()).unwrap_or_default())
 }
+
+#[cfg(feature = "media")]
+pub(crate) async fn encoder_capabilities() -> Json<serde_json::Value> {
+    let encoder = crate::media::streaming::detect_encoder();
+    let hw = crate::media::hwaccel::detect();
+    Json(serde_json::json!({
+        "encoder": encoder.name,
+        "hardware": encoder.hardware,
+        "decode_backend": encoder.hwaccel().as_str(),
+        "available": hw.available,
+        "preferred": hw.preferred,
+    }))
+}

@@ -76,6 +76,12 @@ pub async fn run_with_progress(
                     .await;
                 continue;
             }
+            if matches!(
+                ext.as_str(),
+                "nfo" | "jpg" | "jpeg" | "png" | "webp" | "sfv" | "txt"
+            ) {
+                continue;
+            }
 
             let meta = match std::fs::metadata(path) {
                 Ok(m) => m,
@@ -165,6 +171,55 @@ pub async fn run_with_progress(
                 .bind(item.path.to_string_lossy().to_string())
                 .execute(pool)
                 .await;
+            }
+            let nfo_name = if matches!(item.kind, MediaKind::Series | MediaKind::Anime) {
+                "tvshow.nfo"
+            } else {
+                "movie.nfo"
+            };
+            let nfo_path = path.parent().unwrap_or(path).join(nfo_name);
+            if let Ok(xml) = std::fs::read_to_string(&nfo_path) {
+                let meta = crate::media::nfo::parse(&xml);
+                for genre in &meta.genres {
+                    let _ = sqlx::query("INSERT OR IGNORE INTO genres (name) VALUES (?)")
+                        .bind(genre)
+                        .execute(pool)
+                        .await;
+                    if let Ok(Some(id)) =
+                        sqlx::query_scalar::<_, i64>("SELECT id FROM genres WHERE name = ?")
+                            .bind(genre)
+                            .fetch_optional(pool)
+                            .await
+                    {
+                        let _ = sqlx::query(
+                            "INSERT OR IGNORE INTO item_genres (item_id, genre_id) VALUES (?, ?)",
+                        )
+                        .bind(item.id.to_string())
+                        .bind(id)
+                        .execute(pool)
+                        .await;
+                    }
+                }
+                for person in &meta.people {
+                    let _ = sqlx::query("INSERT OR IGNORE INTO persons (name) VALUES (?)")
+                        .bind(person)
+                        .execute(pool)
+                        .await;
+                    if let Ok(Some(id)) =
+                        sqlx::query_scalar::<_, i64>("SELECT id FROM persons WHERE name = ?")
+                            .bind(person)
+                            .fetch_optional(pool)
+                            .await
+                    {
+                        let _ = sqlx::query(
+                            "INSERT OR IGNORE INTO item_persons (item_id, person_id, role) VALUES (?, ?, 'actor')",
+                        )
+                        .bind(item.id.to_string())
+                        .bind(id)
+                        .execute(pool)
+                        .await;
+                    }
+                }
             }
             files_changed += 1;
         }

@@ -1,3 +1,11 @@
+pub mod nzbget;
+
+pub mod sabnzbd;
+
+pub mod deluge;
+
+pub mod transmission;
+
 use std::sync::Mutex;
 
 use crate::domain::Error;
@@ -206,6 +214,7 @@ pub struct QBittorrentClient {
     pub password: String,
     save_path: Option<String>,
     category: Option<String>,
+    tags: Option<String>,
     pub client: reqwest::Client,
     session_cookie: Mutex<Option<String>>,
     webapi_version: Mutex<Option<String>>,
@@ -223,6 +232,7 @@ impl QBittorrentClient {
             password: password.into(),
             save_path: None,
             category: None,
+            tags: None,
             client: reqwest::Client::new(),
             session_cookie: Mutex::new(None),
             webapi_version: Mutex::new(None),
@@ -237,6 +247,7 @@ impl QBittorrentClient {
         password: impl Into<String>,
         save_path: Option<String>,
         category: Option<String>,
+        tags: Option<String>,
     ) -> Self {
         Self {
             base_url: base_url.into(),
@@ -244,6 +255,7 @@ impl QBittorrentClient {
             password: password.into(),
             save_path,
             category,
+            tags,
             client: reqwest::Client::new(),
             session_cookie: Mutex::new(None),
             webapi_version: Mutex::new(None),
@@ -493,6 +505,9 @@ impl DownloadClient for QBittorrentClient {
         }
         if let Some(c) = &self.category {
             form.push(("category".to_string(), c.clone()));
+        }
+        if let Some(t) = &self.tags {
+            form.push(("tags".to_string(), t.clone()));
         }
         let resp = self
             .client

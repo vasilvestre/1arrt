@@ -282,3 +282,93 @@ async fn find_by_imdb_id() {
     let body = body_json(res).await;
     assert_eq!(body[0]["title"], "The Matrix");
 }
+
+#[tokio::test]
+async fn image_proxy_serves_allowed_image() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/poster.jpg"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(b"image-bytes", "image/jpeg"))
+        .mount(&server)
+        .await;
+    unsafe {
+        std::env::set_var("ONERARRT_IMAGE_PROXY_ALLOW", server.uri());
+    }
+    let (_dir, pool) = test_pool().await;
+    let app = app_with(&pool, None).await;
+    let image_url = format!("{}/poster.jpg", server.uri());
+    let encoded = image_url.replace(':', "%3A").replace('/', "%2F");
+    let res = app
+        .oneshot(get(&format!("/api/v1/images?url={encoded}")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get("content-type").unwrap(), "image/jpeg");
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&bytes[..], b"image-bytes");
+    unsafe {
+        std::env::remove_var("ONERARRT_IMAGE_PROXY_ALLOW");
+    }
+}
+
+#[tokio::test]
+async fn discover_trending_movies() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/trending/movie/week"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"results":[{"id":603,"title":"The Matrix","release_date":"1999-03-31"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let (_dir, pool) = test_pool().await;
+    let app = app_with(&pool, Some(&server.uri())).await;
+    let res = app
+        .oneshot(get("/api/v1/discover?kind=movie&list=trending"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body[0]["title"], "The Matrix");
+}
+
+#[tokio::test]
+async fn tvdb_search_provider() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v4/login"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(r#"{"data":{"token":"tok"}}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v4/search"))
+        .and(wiremock::matchers::header("authorization", "Bearer tok"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"data":[{"tvdb_id":121361,"name":"Game of Thrones","year":"2011"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    unsafe {
+        std::env::set_var("ONERARRT_TVDB_API_KEY", "test-key");
+        std::env::set_var("ONERARRT_TVDB_BASE_URL", server.uri());
+    }
+    let (_dir, pool) = test_pool().await;
+    let app = app_with(&pool, None).await;
+    let res = app
+        .oneshot(get("/api/v1/metadata/tvdb/search?q=thrones"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body[0]["title"], "Game of Thrones");
+    assert_eq!(body[0]["ids"]["tvdb"], 121361);
+    unsafe {
+        std::env::remove_var("ONERARRT_TVDB_API_KEY");
+        std::env::remove_var("ONERARRT_TVDB_BASE_URL");
+    }
+}

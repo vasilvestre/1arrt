@@ -1,0 +1,1 @@
+ALTER TABLE download_clients ADD COLUMN tags TEXT;

@@ -188,8 +188,39 @@ fn request_identity(headers: &axum::http::HeaderMap) -> Option<crate::auth::prox
     crate::auth::proxy::from_bearer(token)
 }
 
+async fn api_key_identity(
+    pool: &SqlitePool,
+    headers: &axum::http::HeaderMap,
+) -> Option<crate::auth::proxy::ProxyIdentity> {
+    let key = headers
+        .get("x-api-key")
+        .and_then(|value| value.to_str().ok())?
+        .trim();
+    if key.is_empty() {
+        return None;
+    }
+    let row = sqlx::query("SELECT name, role FROM api_keys WHERE key = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    let name: String = row.try_get("name").ok()?;
+    let role: String = row.try_get("role").ok()?;
+    Some(crate::auth::proxy::ProxyIdentity {
+        user: format!("api:{name}"),
+        groups: if role == "admin" {
+            vec!["admin".to_string()]
+        } else {
+            Vec::new()
+        },
+    })
+}
+
 async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next) -> Response {
-    let identity = request_identity(request.headers());
+    let mut identity = request_identity(request.headers());
+    if identity.is_none() {
+        identity = api_key_identity(&auth.pool, request.headers()).await;
+    }
     let path = request.uri().path().to_string();
     let protected = path.starts_with("/api/v1");
     match identity {
@@ -234,6 +265,8 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next)
 pub fn router(state: crate::api::AppState, pool: SqlitePool, metrics: Metrics) -> Router {
     let readiness_pool = pool.clone();
     let metrics_state = metrics.clone();
+    #[cfg(feature = "media")]
+    let scan_progress = state.scan_progress.clone();
     let mut app = Router::new()
         .route("/healthz", get(healthz))
         .route(
@@ -268,7 +301,25 @@ pub fn router(state: crate::api::AppState, pool: SqlitePool, metrics: Metrics) -
     }
     #[cfg(feature = "platform")]
     if features::enabled("platform") {
-        app = app.merge(crate::jellyfin::router_with_pool(pool.clone()));
+        let (jellyfin_events, _) = tokio::sync::broadcast::channel(64);
+        #[cfg(feature = "media")]
+        {
+            let forward = jellyfin_events.clone();
+            let mut scan_rx = scan_progress.subscribe();
+            tokio::spawn(async move {
+                while let Ok(progress) = scan_rx.recv().await {
+                    let value = serde_json::json!({
+                        "MessageType": "ScanProgress",
+                        "Data": progress,
+                    });
+                    let _ = forward.send(value);
+                }
+            });
+        }
+        app = app.merge(crate::jellyfin::router_with_pool_events(
+            pool.clone(),
+            jellyfin_events,
+        ));
     }
     app.fallback(get(static_handler))
         .layer(middleware::from_fn(request_id))
@@ -293,6 +344,19 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let metrics = Metrics::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    #[cfg(feature = "media")]
+    crate::api::extras::load_naming_templates(&pool).await;
+    #[cfg(feature = "media")]
+    {
+        let pool_watch = pool.clone();
+        let cfg_watch = cfg.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                crate::media::watch::run_due(&pool_watch, &cfg_watch).await;
+            }
+        });
+    }
     #[cfg(feature = "media")]
     {
         // Background scheduler for scheduled tasks.
@@ -344,6 +408,18 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         let base = format!("http://{}", cfg.bind);
         tokio::spawn(async move {
             crate::media::dlna::serve_responder(base).await;
+        });
+    }
+    #[cfg(feature = "arr")]
+    {
+        let pool_sources = pool.clone();
+        let pool_rss = pool.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                crate::api::release_settings::run_due_trash_sources(&pool_sources).await;
+                crate::api::release_settings::run_due_rss_sync(&pool_rss).await;
+            }
         });
     }
     let app = router(state, pool, metrics);
@@ -408,19 +484,60 @@ async fn dlna_control(pool: SqlitePool, headers: axum::http::HeaderMap, body: St
         .and_then(|value| value.to_str().ok())
         .unwrap_or("127.0.0.1:8096");
     let base_url = format!("http://{host}");
+    for action in [
+        "GetSearchCapabilities",
+        "GetSortCapabilities",
+        "GetSystemUpdateID",
+    ] {
+        if body.contains(action)
+            && let Some(envelope) = crate::media::dlna::capability_envelope(action)
+        {
+            return (
+                [(header::CONTENT_TYPE, "text/xml; charset=utf-8")],
+                envelope,
+            )
+                .into_response();
+        }
+    }
     let is_browse = body.contains("Browse");
-    let rows =
-        sqlx::query("SELECT id, title FROM media_items ORDER BY title COLLATE NOCASE LIMIT 200")
+    let object_id = crate::media::dlna::browse_object_id(&body);
+    let (didl, number) = if !is_browse {
+        (crate::media::dlna::didl_lite(&base_url, &[]), 0)
+    } else if object_id == "0" || object_id.is_empty() {
+        let rows = sqlx::query("SELECT DISTINCT kind FROM media_items ORDER BY kind")
             .fetch_all(&pool)
             .await
             .unwrap_or_default();
-    let items: Vec<(String, String)> = rows.iter().map(|r| (r.get("id"), r.get("title"))).collect();
-    let didl = if is_browse {
-        crate::media::dlna::didl_lite(&base_url, &items)
+        let containers: Vec<(String, String)> = rows
+            .iter()
+            .map(|r| {
+                let kind: String = r.get("kind");
+                (kind.to_ascii_lowercase(), kind)
+            })
+            .collect();
+        let number = containers.len();
+        (crate::media::dlna::didl_containers(&containers), number)
     } else {
-        crate::media::dlna::didl_lite(&base_url, &[])
+        let kind = match object_id.as_str() {
+            "movies" => "Movie",
+            "series" | "tv" => "Series",
+            "anime" => "Anime",
+            "music" => "Music",
+            _ => "",
+        };
+        let rows = sqlx::query(
+            "SELECT id, title FROM media_items WHERE lower(kind) = lower(?) ORDER BY title COLLATE NOCASE LIMIT 200",
+        )
+        .bind(kind)
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default();
+        let items: Vec<(String, String)> =
+            rows.iter().map(|r| (r.get("id"), r.get("title"))).collect();
+        let number = items.len();
+        (crate::media::dlna::didl_lite(&base_url, &items), number)
     };
-    let envelope = crate::media::dlna::browse_envelope(items.len(), items.len(), &didl);
+    let envelope = crate::media::dlna::browse_envelope(number, number, &didl);
     (
         [(header::CONTENT_TYPE, "text/xml; charset=utf-8")],
         envelope,
@@ -558,3 +675,19 @@ mod tests {
 }
 
 pub mod notifications;
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::RateLimiter;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
+
+    #[test]
+    fn allows_up_to_the_limit_then_blocks() {
+        let limiter = RateLimiter::new(2, Duration::from_secs(60));
+        let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        assert!(limiter.allow(ip));
+        assert!(limiter.allow(ip));
+        assert!(!limiter.allow(ip));
+    }
+}

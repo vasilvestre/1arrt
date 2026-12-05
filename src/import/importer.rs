@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::domain::{Error, MediaKind};
 use crate::import::{ImportHistoryEntry, Mode, atomic_transfer, files_identical, trash};
 use crate::naming::{
-    ANIME_FILE_TEMPLATE, MOVIE_FILE_TEMPLATE, MOVIE_FOLDER_TEMPLATE, NamingContext,
-    SERIES_DATED_TEMPLATE, SERIES_FILE_TEMPLATE, episode_var, format_medium, format_season,
+    NamingContext, SERIES_DATED_TEMPLATE, episode_var, format_medium, format_season,
     sanitize_relaxed,
 };
 
@@ -244,11 +243,12 @@ pub fn build_destination(
 ) -> Result<PathBuf, Error> {
     let context = context_for(metadata);
     let ext = normalized_extension(extension);
+    let templates = crate::naming::templates();
 
     match kind {
         MediaKind::Movie => {
-            let folder = component(&context.render(MOVIE_FOLDER_TEMPLATE))?;
-            let mut name = context.render(MOVIE_FILE_TEMPLATE);
+            let folder = component(&context.render(&templates.movie_folder))?;
+            let mut name = context.render(&templates.movie_file);
             if let Some(group) = non_empty(metadata.release_group.as_deref()) {
                 name.push('-');
                 name.push_str(group);
@@ -256,13 +256,15 @@ pub fn build_destination(
             let file = file_component(&name, &ext)?;
             Ok(root.join(folder).join(file))
         }
-        MediaKind::Series | MediaKind::Episode => series_destination(root, &context, &ext),
+        MediaKind::Series | MediaKind::Episode => {
+            series_destination(root, &context, &ext, &templates.series_file)
+        }
         MediaKind::Anime => {
             let series = component(non_empty(context.get("Series Title")).unwrap_or("Unknown"))?;
             let template = if context.get("absolute").is_some() {
-                ANIME_FILE_TEMPLATE
+                templates.anime_file.as_str()
             } else {
-                SERIES_FILE_TEMPLATE
+                templates.series_file.as_str()
             };
             let file = file_component(&context.render(template), &ext)?;
             Ok(root.join(series).join(file))
@@ -271,7 +273,12 @@ pub fn build_destination(
     }
 }
 
-fn series_destination(root: &Path, context: &NamingContext, ext: &str) -> Result<PathBuf, Error> {
+fn series_destination(
+    root: &Path,
+    context: &NamingContext,
+    ext: &str,
+    file_template: &str,
+) -> Result<PathBuf, Error> {
     let series = component(non_empty(context.get("Series Title")).unwrap_or("Unknown"))?;
     let season: i32 = context
         .get("season")
@@ -287,11 +294,11 @@ fn series_destination(root: &Path, context: &NamingContext, ext: &str) -> Result
         .map(|value| !value.is_empty())
         .unwrap_or(false)
     {
-        SERIES_FILE_TEMPLATE
+        file_template
     } else if context.get("Air Date").is_some() {
         SERIES_DATED_TEMPLATE
     } else {
-        SERIES_FILE_TEMPLATE
+        file_template
     };
     let file = file_component(&context.render(template), ext)?;
     Ok(root.join(series).join(season_folder).join(file))

@@ -185,3 +185,16 @@ pub async fn load_exclusions(
     }
     Ok(out)
 }
+
+/// Delete an API key by id. Returns `NotFound` when it does not exist.
+pub async fn delete_api_key(pool: &SqlitePool, id: i64) -> Result<(), Error> {
+    let result = sqlx::query("DELETE FROM api_keys WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| Error::Db(e.to_string()))?;
+    if result.rows_affected() == 0 {
+        return Err(Error::NotFound(format!("api key not found: {id}")));
+    }
+    Ok(())
+}

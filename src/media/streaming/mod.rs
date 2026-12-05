@@ -29,6 +29,8 @@ const HLS_LEAD_SECONDS: f64 = 60.0;
 const HLS_LOW_WATER_SECONDS: f64 = 30.0;
 /// Keep this much encoded history behind the playhead. Older segments are deleted.
 const DEFAULT_HLS_RETENTION_SECONDS: f64 = 600.0;
+/// At most this many live sessions for one item.
+const MAX_SESSIONS_PER_ITEM: usize = 3;
 
 fn retention_seconds() -> f64 {
     std::env::var("ONERARRT_HLS_RETENTION_SECONDS")
@@ -459,7 +461,22 @@ fn probe_encoder() -> EncoderChoice {
 }
 
 /// Detect the best H.264 encoder once per process and cache the result.
+/// Parse a forced encoder from `ONERARRT_ENCODER`.
+pub fn encoder_from_override(value: Option<&str>) -> Option<EncoderChoice> {
+    let name = value?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(EncoderChoice {
+        name: name.to_string(),
+        hardware: name != "libx264" && name != "software",
+    })
+}
+
 pub fn detect_encoder() -> EncoderChoice {
+    if let Some(choice) = encoder_from_override(std::env::var("ONERARRT_ENCODER").ok().as_deref()) {
+        return choice;
+    }
     static DETECTED: OnceLock<EncoderChoice> = OnceLock::new();
     DETECTED.get_or_init(probe_encoder).clone()
 }
@@ -490,7 +507,10 @@ fn sanitize_id(id: &str) -> String {
 /// One live transcode. Dropping it kills ffmpeg and removes the work dir.
 #[derive(Debug)]
 pub struct TranscodeSession {
+    /// Registry key. An item may have several sessions (for example 0 and 3600).
     pub id: String,
+    /// The media item this session belongs to.
+    pub item_id: String,
     pub work_dir: PathBuf,
     pub child: Option<Child>,
     pid: Option<u32>,
@@ -499,6 +519,9 @@ pub struct TranscodeSession {
     speed: Speed,
     #[allow(dead_code)]
     paused: bool,
+    audio_track: Option<u32>,
+    start_seconds: f64,
+    last_seen: std::time::Instant,
 }
 
 impl TranscodeSession {
@@ -512,6 +535,7 @@ impl TranscodeSession {
     /// software encoding when hardware may be present.
     pub fn new_with_encoder(id: String, work_dir: PathBuf, encoder: EncoderChoice) -> Self {
         Self {
+            item_id: id.clone(),
             id,
             work_dir,
             child: None,
@@ -520,6 +544,9 @@ impl TranscodeSession {
             quality: Quality::Auto,
             speed: Speed::Balanced,
             paused: false,
+            audio_track: None,
+            start_seconds: 0.0,
+            last_seen: std::time::Instant::now(),
         }
     }
 
@@ -545,8 +572,28 @@ impl TranscodeSession {
         self.quality
     }
 
+    pub fn set_item_id(&mut self, item_id: impl Into<String>) {
+        self.item_id = item_id.into();
+    }
+
+    pub fn touch(&mut self) {
+        self.last_seen = std::time::Instant::now();
+    }
+
+    pub fn last_seen(&self) -> std::time::Instant {
+        self.last_seen
+    }
+
     pub fn speed(&self) -> Speed {
         self.speed
+    }
+
+    pub fn start_seconds(&self) -> f64 {
+        self.start_seconds
+    }
+
+    pub fn audio_track(&self) -> Option<u32> {
+        self.audio_track
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -593,11 +640,16 @@ impl TranscodeSession {
     }
 
     /// True while the ffmpeg child has not exited.
+    #[allow(dead_code)]
     pub fn is_running(&mut self) -> bool {
         match self.child.as_mut() {
             Some(child) => matches!(child.try_wait(), Ok(None)),
             None => false,
         }
+    }
+
+    pub fn has_child(&self) -> bool {
+        self.child.is_some()
     }
 
     /// Spawn ffmpeg to write an HLS playlist into the work dir.
@@ -612,16 +664,52 @@ impl TranscodeSession {
         quality: Quality,
         speed: Speed,
     ) -> Result<(), Error> {
+        self.start_hls_at(input, quality, speed, 0.0)
+    }
+
+    /// Spawn ffmpeg from `start_seconds` in the source. Seeking before the input is fast
+    /// enough for a scrub; the new session's playlist starts at its own zero.
+    pub fn start_hls_at(
+        &mut self,
+        input: &str,
+        quality: Quality,
+        speed: Speed,
+        start_seconds: f64,
+    ) -> Result<(), Error> {
+        self.start_hls_with_audio(input, quality, speed, start_seconds, None)
+    }
+
+    /// Spawn ffmpeg with an explicit audio track index.
+    pub fn start_hls_with_audio(
+        &mut self,
+        input: &str,
+        quality: Quality,
+        speed: Speed,
+        start_seconds: f64,
+        audio: Option<u32>,
+    ) -> Result<(), Error> {
         self.quality = quality;
         self.speed = speed;
+        self.audio_track = audio;
+        self.start_seconds = start_seconds.max(0.0);
+        self.touch();
         let mut command = Command::new(ffmpeg::program());
         command
             .current_dir(&self.work_dir)
-            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-hide_banner", "-loglevel", "error", "-y"]);
+        if self.start_seconds > 0.0 {
+            command.args(["-ss", &format!("{:.3}", self.start_seconds)]);
+        }
+        command
             .args(self.encoder.decode_args())
             .args(["-i", input])
-            // Keep one video stream and the first audio stream when present.
-            .args(["-map", "0:v:0", "-map", "0:a:0?"])
+            // Keep one video stream and the selected (default first) audio stream.
+            .args(["-map", "0:v:0", "-map"])
+            .arg(
+                audio
+                    .map(|index| format!("0:a:{index}?"))
+                    .unwrap_or_else(|| "0:a:0?".to_string()),
+            )
             .args(["-c:v"])
             .arg(&self.encoder.name)
             .args(self.encoder.video_args(quality, speed))
@@ -908,7 +996,16 @@ impl PlaybackService {
     /// request a missing segment and fail the whole media pipeline.
     pub fn ready_playlist(&self, id: &str, nonce: Option<&str>) -> Option<String> {
         let registry = self.registry.lock().ok()?;
-        let session = registry.get(id)?;
+        let session = registry
+            .values()
+            .filter(|session| session.item_id == id)
+            .max_by_key(|session| session.last_seen())?;
+        Self::rendered_playlist(session, nonce)
+    }
+
+    pub fn session_ready_playlist(&self, session_id: &str, nonce: Option<&str>) -> Option<String> {
+        let registry = self.registry.lock().ok()?;
+        let session = registry.get(session_id)?;
         Self::rendered_playlist(session, nonce)
     }
 
@@ -961,7 +1058,49 @@ impl PlaybackService {
         let Ok(registry) = self.registry.lock() else {
             return 0.0;
         };
-        let Some(session) = registry.get(id) else {
+        let Some(session) = registry
+            .values()
+            .filter(|session| session.item_id == id)
+            .max_by_key(|session| session.last_seen())
+        else {
+            return 0.0;
+        };
+        Self::rendered_playlist(session, None)
+            .map(|playlist| Self::playlist_seconds(&playlist))
+            .unwrap_or(0.0)
+    }
+
+    pub fn session_encoded_seconds(&self, session_id: &str) -> f64 {
+        let Ok(registry) = self.registry.lock() else {
+            return 0.0;
+        };
+        let Some(session) = registry.get(session_id) else {
+            return 0.0;
+        };
+        Self::rendered_playlist(session, None)
+            .map(|playlist| Self::playlist_seconds(&playlist))
+            .unwrap_or(0.0)
+    }
+
+    pub fn session_start(&self, session_id: &str) -> Option<f64> {
+        self.registry
+            .lock()
+            .ok()?
+            .get(session_id)
+            .map(TranscodeSession::start_seconds)
+    }
+
+    /// Encoded seconds only when the live session starts at `start`. A playback-info request
+    /// for a different seek target must not report the old session's buffer.
+    pub fn encoded_seconds_at(&self, id: &str, start: f64) -> f64 {
+        let Ok(registry) = self.registry.lock() else {
+            return 0.0;
+        };
+        let Some(session) = registry
+            .values()
+            .filter(|session| session.item_id == id)
+            .find(|session| (session.start_seconds() - start).abs() < 0.5)
+        else {
             return 0.0;
         };
         Self::rendered_playlist(session, None)
@@ -987,6 +1126,63 @@ impl PlaybackService {
             .any(|segment| dir.join(segment).is_file())
     }
 
+    /// The newest live session for an item, for the legacy item-based routes.
+    fn item_session_id(&self, item_id: &str) -> Option<String> {
+        let registry = self.registry.lock().ok()?;
+        registry
+            .values()
+            .filter(|session| session.item_id == item_id)
+            .max_by_key(|session| session.last_seen())
+            .map(|session| session.id.clone())
+    }
+
+    fn matching_item_session_id(
+        &self,
+        item_id: &str,
+        quality: Quality,
+        speed: Speed,
+        start: f64,
+        audio: Option<u32>,
+    ) -> Option<String> {
+        let mut registry = self.registry.lock().ok()?;
+        let mut best: Option<(String, std::time::Instant)> = None;
+        for session in registry.values_mut() {
+            let matches = session.item_id == item_id
+                && session.quality() == quality
+                && session.speed() == speed
+                && session.audio_track() == audio
+                && (session.start_seconds() - start).abs() < 0.5
+                && (session.playlist_exists() || session.is_running());
+            if !matches {
+                continue;
+            }
+            let seen = session.last_seen();
+            if best.as_ref().is_none_or(|(_, current)| seen > *current) {
+                best = Some((session.id.clone(), seen));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    fn session_playlist_path(&self, session_id: &str) -> Option<PathBuf> {
+        let registry = self.registry.lock().ok()?;
+        registry
+            .get(session_id)
+            .map(TranscodeSession::playlist_path)
+    }
+
+    fn session_is_running(&self, session_id: &str) -> bool {
+        self.registry
+            .lock()
+            .ok()
+            .and_then(|mut registry| {
+                registry
+                    .get_mut(session_id)
+                    .map(TranscodeSession::is_running)
+            })
+            .unwrap_or(false)
+    }
+
     /// Start or reuse the HLS session for `id`, then wait for ffmpeg to write
     /// the playlist. Returns the playlist path.
     pub async fn hls_playlist(
@@ -995,70 +1191,114 @@ impl PlaybackService {
         input: &str,
         quality: Quality,
         speed: Speed,
+        start: f64,
+        audio: Option<u32>,
     ) -> Result<PathBuf, Error> {
-        self.ensure_hls(id, input, quality, speed)?;
+        let session_id = self.ensure_hls(id, input, quality, speed, start, audio)?;
+        self.wait_playlist(&session_id).await
+    }
+
+    /// Wait for a session's first complete segment, then return its playlist path.
+    pub async fn wait_playlist(&self, session_id: &str) -> Result<PathBuf, Error> {
         for attempt in 0..100 {
-            if let Some(path) = self.playlist_path(id)
+            if let Some(path) = self.session_playlist_path(session_id)
                 && Self::playlist_ready(&path)
             {
                 return Ok(path);
             }
-            if attempt % 5 == 4 && !self.is_running(id) {
+            if attempt % 5 == 4 && !self.session_is_running(session_id) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         Err(Error::Other(format!(
-            "transcode for '{id}' did not produce a playlist"
+            "transcode for '{session_id}' did not produce a playlist"
         )))
     }
 
     fn ensure_hls(
         &self,
-        id: &str,
+        item_id: &str,
         input: &str,
         quality: Quality,
         speed: Speed,
-    ) -> Result<(), Error> {
-        let Ok(mut registry) = self.registry.lock() else {
-            return Err(Error::Other("transcode registry is poisoned".into()));
-        };
-        if let Some(session) = registry.get_mut(id)
-            && session.quality() == quality
-            && session.speed() == speed
-            && (session.playlist_exists() || session.is_running())
+        start: f64,
+        audio: Option<u32>,
+    ) -> Result<String, Error> {
+        if let Some(session_id) =
+            self.matching_item_session_id(item_id, quality, speed, start, audio)
         {
-            return Ok(());
+            if let Ok(mut registry) = self.registry.lock()
+                && let Some(session) = registry.get_mut(&session_id)
+            {
+                session.touch();
+            }
+            return Ok(session_id);
         }
-        if let Some(mut stale) = registry.remove(id) {
-            stale.cleanup();
-        }
+        let session_id = Uuid::new_v4().simple().to_string();
         let base = transcode_base();
-        let mut session = TranscodeSession::with_base(id, &base)?;
-        session.start_hls_with_options(input, quality, speed)?;
-        registry.insert(id.to_string(), session);
-        Ok(())
-    }
-
-    fn playlist_path(&self, id: &str) -> Option<PathBuf> {
-        let registry = self.registry.lock().ok()?;
-        registry.get(id).map(TranscodeSession::playlist_path)
-    }
-
-    fn is_running(&self, id: &str) -> bool {
-        self.registry
+        let mut session = TranscodeSession::with_base(&session_id, &base)?;
+        session.set_item_id(item_id);
+        session.start_hls_with_audio(input, quality, speed, start, audio)?;
+        let mut registry = self
+            .registry
             .lock()
-            .ok()
-            .and_then(|mut registry| registry.get_mut(id).map(TranscodeSession::is_running))
-            .unwrap_or(false)
+            .map_err(|_| Error::Other("transcode registry is poisoned".into()))?;
+        // Bound one item's concurrent sessions; drop the least recently used.
+        let mut item_sessions: Vec<_> = registry
+            .values()
+            .filter(|session| session.item_id == item_id)
+            .map(|session| (session.id.clone(), session.last_seen()))
+            .collect();
+        if item_sessions.len() >= MAX_SESSIONS_PER_ITEM {
+            item_sessions.sort_by_key(|(_, seen)| *seen);
+            let remove = item_sessions.len() - MAX_SESSIONS_PER_ITEM + 1;
+            for (stale, _) in item_sessions.into_iter().take(remove) {
+                if let Some(mut session) = registry.remove(&stale) {
+                    session.cleanup();
+                }
+            }
+        }
+        registry.insert(session_id.clone(), session);
+        Ok(session_id)
     }
 
-    pub fn playlist_exists(&self, id: &str) -> bool {
-        self.playlist_path(id).is_some_and(|path| path.exists())
+    /// Create or reuse an explicit playback session. The registry key is the returned id, so
+    /// an item can have a session at 0 and another at 3600 at the same time.
+    pub fn create_session(
+        &self,
+        item_id: &str,
+        input: &str,
+        quality: Quality,
+        speed: Speed,
+        start: f64,
+    ) -> Result<String, Error> {
+        self.ensure_hls(item_id, input, quality, speed, start, None)
     }
 
-    /// Resolve a segment name to a file inside the session work dir.
-    pub fn segment_path(&self, id: &str, segment: &str) -> Option<PathBuf> {
+    fn playlist_path(&self, item_id: &str) -> Option<PathBuf> {
+        let session_id = self.item_session_id(item_id)?;
+        self.session_playlist_path(&session_id)
+    }
+
+    #[allow(dead_code)]
+    fn is_running(&self, item_id: &str) -> bool {
+        self.item_session_id(item_id)
+            .is_some_and(|session_id| self.session_is_running(&session_id))
+    }
+
+    pub fn playlist_exists(&self, item_id: &str) -> bool {
+        self.playlist_path(item_id)
+            .is_some_and(|path| path.exists())
+    }
+
+    /// Resolve a segment name to a file inside the newest item session's work dir.
+    pub fn segment_path(&self, item_id: &str, segment: &str) -> Option<PathBuf> {
+        let session_id = self.item_session_id(item_id)?;
+        self.session_segment_path(&session_id, segment)
+    }
+
+    pub fn session_segment_path(&self, session_id: &str, segment: &str) -> Option<PathBuf> {
         if segment.is_empty()
             || segment.contains("..")
             || segment.contains('/')
@@ -1068,13 +1308,29 @@ impl PlaybackService {
         }
         let registry = self.registry.lock().ok()?;
         registry
-            .get(id)
+            .get(session_id)
             .map(|session| session.segment_file(segment))
     }
 
-    /// Stop the HLS session for an item.
-    pub fn stop(&self, id: &str) {
-        remove_session(&self.registry, id);
+    /// Stop every session for an item (legacy route).
+    pub fn stop(&self, item_id: &str) {
+        let Ok(mut registry) = self.registry.lock() else {
+            return;
+        };
+        let ids: Vec<_> = registry
+            .values()
+            .filter(|session| session.item_id == item_id)
+            .map(|session| session.id.clone())
+            .collect();
+        for id in ids {
+            if let Some(mut session) = registry.remove(&id) {
+                session.cleanup();
+            }
+        }
+    }
+
+    pub fn session_stop(&self, session_id: &str) {
+        remove_session(&self.registry, session_id);
     }
 
     pub fn active_sessions(&self) -> usize {
@@ -1084,29 +1340,43 @@ impl PlaybackService {
             .unwrap_or(0)
     }
 
-    /// Record the client's playback position. Pacing keeps the encoder a bounded distance
-    /// ahead of this, not ahead of the segment fetcher.
-    pub fn note_position(&self, id: &str, seconds: f64) {
+    /// Record the client's playback position for the newest item session.
+    pub fn note_position(&self, item_id: &str, seconds: f64) {
+        if let Some(session_id) = self.item_session_id(item_id) {
+            self.note_session_position(&session_id, seconds);
+        }
+    }
+
+    pub fn note_session_position(&self, session_id: &str, seconds: f64) {
         if let Ok(mut heads) = self.playheads.lock() {
-            heads.insert(id.to_string(), seconds.max(0.0));
+            heads.insert(session_id.to_string(), seconds.max(0.0));
         }
         if let Ok(mut registry) = self.registry.lock()
-            && let Some(session) = registry.get_mut(id)
-            && session.paused()
+            && let Some(session) = registry.get_mut(session_id)
         {
-            // A moving playhead may have caught up while the monitor was asleep.
-            session.set_paused(false);
+            session.touch();
+            if session.paused() {
+                session.set_paused(false);
+            }
         }
     }
 
     /// Record that a client requested a segment. This only wakes a paused encoder; the pacing
     /// playhead comes from the player's reported position.
-    pub fn note_segment(&self, id: &str, _segment: &str) {
+    pub fn note_segment(&self, item_id: &str, _segment: &str) {
+        if let Some(session_id) = self.item_session_id(item_id) {
+            self.note_session_segment(&session_id);
+        }
+    }
+
+    pub fn note_session_segment(&self, session_id: &str) {
         if let Ok(mut registry) = self.registry.lock()
-            && let Some(session) = registry.get_mut(id)
-            && session.paused()
+            && let Some(session) = registry.get_mut(session_id)
         {
-            session.set_paused(false);
+            session.touch();
+            if session.paused() {
+                session.set_paused(false);
+            }
         }
     }
 
@@ -1142,25 +1412,32 @@ impl PlaybackService {
 
     /// Opt-in: delete a segment after a client has read it, once it is outside the history
     /// window. On Unix an open response keeps the inode alive until the read finishes.
-    pub fn remove_after_read(&self, id: &str, segment: &str) {
-        if !remove_on_read() {
-            return;
+    pub fn remove_after_read(&self, item_id: &str, segment: &str) {
+        if let Some(session_id) = self.item_session_id(item_id) {
+            self.remove_session_after_read(&session_id, segment);
         }
-        let playhead = self
-            .playheads
-            .lock()
-            .ok()
-            .and_then(|heads| heads.get(id).copied())
-            .unwrap_or(0.0);
-        if playhead <= retention_seconds() {
+    }
+
+    pub fn remove_session_after_read(&self, session_id: &str, segment: &str) {
+        if !remove_on_read() {
             return;
         }
         let Ok(registry) = self.registry.lock() else {
             return;
         };
-        let Some(session) = registry.get(id) else {
+        let Some(session) = registry.get(session_id) else {
             return;
         };
+        let playhead = self
+            .playheads
+            .lock()
+            .ok()
+            .and_then(|heads| heads.get(session_id).copied())
+            .unwrap_or(session.start_seconds())
+            - session.start_seconds();
+        if playhead <= retention_seconds() {
+            return;
+        }
         if let Some(start) = Self::segment_start(session, segment)
             && start + 10.0 < playhead - retention_seconds()
         {
@@ -1197,7 +1474,9 @@ fn spawn_pacing(
                 let playhead = heads
                     .as_ref()
                     .and_then(|heads| heads.get(id).copied())
-                    .unwrap_or(0.0);
+                    .unwrap_or(session.start_seconds())
+                    - session.start_seconds();
+                let playhead = playhead.max(0.0);
                 if playhead > retention {
                     for (name, start) in PlaybackService::segment_entries(session) {
                         if start + 10.0 < playhead - retention {
@@ -1250,4 +1529,22 @@ fn probe_file(path: &str) -> ProbeSummary {
         }
     }
     summary
+}
+
+#[cfg(test)]
+mod encoder_override_tests {
+    use super::{EncoderChoice, encoder_from_override};
+
+    #[test]
+    fn parses_encoder_override() {
+        let nvenc = encoder_from_override(Some("h264_nvenc")).unwrap();
+        assert_eq!(nvenc.name, "h264_nvenc");
+        assert!(nvenc.is_hardware());
+        let software = encoder_from_override(Some("libx264")).unwrap();
+        assert_eq!(software.name, "libx264");
+        assert!(!software.is_hardware());
+        assert!(encoder_from_override(None).is_none());
+        assert!(encoder_from_override(Some("  ")).is_none());
+        let _ = EncoderChoice::software();
+    }
 }

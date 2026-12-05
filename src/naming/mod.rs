@@ -249,3 +249,44 @@ mod tests {
         assert!(!out.ends_with(' '));
     }
 }
+
+/// User-configurable naming templates, one set per media type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Templates {
+    pub movie_folder: String,
+    pub movie_file: String,
+    pub series_file: String,
+    pub anime_file: String,
+}
+
+impl Default for Templates {
+    fn default() -> Self {
+        Self {
+            movie_folder: MOVIE_FOLDER_TEMPLATE.to_string(),
+            movie_file: MOVIE_FILE_TEMPLATE.to_string(),
+            series_file: SERIES_FILE_TEMPLATE.to_string(),
+            anime_file: ANIME_FILE_TEMPLATE.to_string(),
+        }
+    }
+}
+
+static TEMPLATES: std::sync::OnceLock<std::sync::RwLock<Templates>> = std::sync::OnceLock::new();
+
+fn store() -> &'static std::sync::RwLock<Templates> {
+    TEMPLATES.get_or_init(|| std::sync::RwLock::new(Templates::default()))
+}
+
+/// Current naming templates (a clone, so callers never hold the lock).
+pub fn templates() -> Templates {
+    store()
+        .read()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
+/// Replace the active naming templates.
+pub fn set_templates(value: Templates) {
+    if let Ok(mut guard) = store().write() {
+        *guard = value;
+    }
+}

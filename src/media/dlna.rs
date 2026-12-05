@@ -246,3 +246,92 @@ mod service_tests {
         assert!(xml.contains("A_ARG_TYPE_ObjectID"));
     }
 }
+
+/// SOAP envelope for ContentDirectory capability actions.
+pub fn capability_envelope(action: &str) -> Option<String> {
+    let (response, body) = match action {
+        "GetSearchCapabilities" => (
+            "GetSearchCapabilitiesResponse",
+            "<SearchCaps></SearchCaps>".to_string(),
+        ),
+        "GetSortCapabilities" => (
+            "GetSortCapabilitiesResponse",
+            "<SortCaps>dc:title</SortCaps>".to_string(),
+        ),
+        "GetSystemUpdateID" => ("GetSystemUpdateIDResponse", "<Id>1</Id>".to_string()),
+        _ => return None,
+    };
+    Some(format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{response} xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">{body}</u:{response}></s:Body></s:Envelope>"#
+    ))
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn capability_envelopes() {
+        assert!(
+            capability_envelope("GetSortCapabilities")
+                .unwrap()
+                .contains("dc:title")
+        );
+        assert!(
+            capability_envelope("GetSystemUpdateID")
+                .unwrap()
+                .contains("<Id>1</Id>")
+        );
+        assert!(capability_envelope("Unknown").is_none());
+    }
+}
+
+/// Render DIDL-Lite containers for the root `Browse` reply.
+pub fn didl_containers(containers: &[(String, String)]) -> String {
+    let mut out = String::from(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">
+"#,
+    );
+    for (id, title) in containers {
+        out.push_str(&format!(
+            "<container id=\"{}\" parentID=\"0\" restricted=\"1\" searchable=\"1\"><dc:title>{}</dc:title><upnp:class>object.container.storageFolder</upnp:class></container>\n",
+            escape(id),
+            escape(title)
+        ));
+    }
+    out.push_str("</DIDL-Lite>");
+    out
+}
+
+/// Extract the `<ObjectID>` value from a SOAP Browse request body.
+pub fn browse_object_id(body: &str) -> String {
+    let lower = body.to_ascii_lowercase();
+    if let Some(start) = lower.find("<objectid>") {
+        let rest = &body[start + "<objectid>".len()..];
+        if let Some(end) = rest.find("</") {
+            return rest[..end].trim().to_string();
+        }
+    }
+    "0".to_string()
+}
+
+#[cfg(test)]
+mod browse_object_tests {
+    use super::*;
+
+    #[test]
+    fn reads_object_id() {
+        let body = "<u:Browse><ObjectID>movies</ObjectID></u:Browse>";
+        assert_eq!(browse_object_id(body), "movies");
+        assert_eq!(browse_object_id("<u:Browse/>"), "0");
+    }
+
+    #[test]
+    fn renders_containers() {
+        let xml = didl_containers(&[("movies".to_string(), "Movies".to_string())]);
+        assert!(xml.contains("object.container.storageFolder"));
+        assert!(xml.contains(">Movies<"));
+    }
+}

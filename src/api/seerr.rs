@@ -11,11 +11,14 @@ fn status_code(status: &str) -> i64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn seerr_request(
     id: i64,
     title: &str,
     year: Option<i64>,
     kind: &str,
+    season: Option<i64>,
+    episode: Option<i64>,
     status: &str,
     user: &str,
     created: &str,
@@ -28,7 +31,7 @@ fn seerr_request(
     json!({
         "id": id,
         "status": status_code(status),
-        "media": { "mediaType": media_type, "title": title, "year": year },
+        "media": { "mediaType": media_type, "title": title, "year": year, "season": season, "episode": episode },
         "requestedBy": { "displayName": user },
         "createdAt": created,
         "title": title,
@@ -43,7 +46,7 @@ pub(crate) async fn seerr_list(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
     let rows = sqlx::query(
-        "SELECT id, title, year, kind, status, requested_by, created_at FROM requests ORDER BY id DESC",
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at FROM requests ORDER BY id DESC",
     )
     .fetch_all(pool)
     .await
@@ -56,6 +59,8 @@ pub(crate) async fn seerr_list(
                 &r.get::<String, _>("title"),
                 r.try_get("year").ok(),
                 &r.get::<String, _>("kind"),
+                r.try_get("season").ok().flatten(),
+                r.try_get("episode").ok().flatten(),
                 &r.get::<String, _>("status"),
                 &r.get::<String, _>("requested_by"),
                 &r.get::<String, _>("created_at"),
@@ -78,6 +83,10 @@ pub(crate) struct SeerrCreate {
     media_type: Option<String>,
     #[serde(default, alias = "requestedBy")]
     requested_by: Option<String>,
+    #[serde(default)]
+    season: Option<i64>,
+    #[serde(default)]
+    episode: Option<i64>,
 }
 
 pub(crate) async fn seerr_create(
@@ -97,11 +106,13 @@ pub(crate) async fn seerr_create(
     let pool = db_pool(&s)?;
     super::users::check_quota(pool, &user).await?;
     let result = sqlx::query(
-        "INSERT INTO requests (title, year, kind, status, requested_by) VALUES (?, ?, ?, 'pending', ?)",
+        "INSERT INTO requests (title, year, kind, season, episode, status, requested_by) VALUES (?, ?, ?, ?, ?, 'pending', ?)",
     )
     .bind(&title)
     .bind(req.year)
     .bind(kind)
+    .bind(req.season)
+    .bind(req.episode)
     .bind(&user)
     .execute(pool)
     .await
@@ -123,7 +134,7 @@ pub(crate) async fn seerr_get(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
     let row = sqlx::query(
-        "SELECT id, title, year, kind, status, requested_by, created_at FROM requests WHERE id = ?",
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at FROM requests WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -135,6 +146,8 @@ pub(crate) async fn seerr_get(
         &row.get::<String, _>("title"),
         row.try_get("year").ok(),
         &row.get::<String, _>("kind"),
+        row.try_get("season").ok().flatten(),
+        row.try_get("episode").ok().flatten(),
         &row.get::<String, _>("status"),
         &row.get::<String, _>("requested_by"),
         &row.get::<String, _>("created_at"),
@@ -365,7 +378,7 @@ pub(crate) async fn seerr_user_requests(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
     let rows = sqlx::query(
-        "SELECT id, title, year, kind, status, requested_by, created_at FROM requests WHERE requested_by = ? ORDER BY id DESC",
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at FROM requests WHERE requested_by = ? ORDER BY id DESC",
     )
     .bind(&user)
     .fetch_all(pool)
@@ -379,6 +392,8 @@ pub(crate) async fn seerr_user_requests(
                 &r.get::<String, _>("title"),
                 r.try_get("year").ok(),
                 &r.get::<String, _>("kind"),
+                r.try_get("season").ok().flatten(),
+                r.try_get("episode").ok().flatten(),
                 &r.get::<String, _>("status"),
                 &r.get::<String, _>("requested_by"),
                 &r.get::<String, _>("created_at"),
