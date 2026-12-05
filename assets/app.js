@@ -1,5 +1,5 @@
 /* @ts-self-types="./app.d.ts" */
-import { mountVideo, videoSetMuted, videoSetSubtitle, videoState } from './snippets/onerarrt-ui-eccfd61b97fd76db/src/hls.js';
+import { clientCapabilities, mountVideo, videoSetMuted, videoSetSubtitle, videoState } from './snippets/onerarrt-ui-eccfd61b97fd76db/src/hls.js';
 import { announceA11y, claimPickedFile, claimWebFile, focusA11y, mount, openFilePicker, pastedImage, releasePickedFile, releaseWebFile, scheduleA11yIdle, scheduleA11y, scheduleTouchHoldConfirm, showMenu, syncA11y, syncCopy, syncDropClaimed, syncDrop, syncFamilies, syncGesture, syncKeepAwake, syncKey, syncMediaKeys, syncPage, syncScrollX, syncSecondary, syncWebImages, syncWheel, sync } from './snippets/rune-bcdf3621eaa7cec8/src/platform/web/bridge.js';
 import { putCpuRect } from './snippets/rune-bcdf3621eaa7cec8/src/platform/web/cpu_canvas.js';
 import { dispatchGpuFallback, gpuSummary, watchGpu, watchWebglContext } from './snippets/rune-bcdf3621eaa7cec8/src/platform/web/health.js';
@@ -365,6 +365,13 @@ function __wbg_get_imports() {
         },
         __wbg_clear_cb96796cc568b7c8: function(arg0, arg1) {
             arg0.clear(arg1 >>> 0);
+        },
+        __wbg_clientCapabilities_cc27c8a095cdc694: function(arg0) {
+            const ret = clientCapabilities();
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
         },
         __wbg_clientHeight_33dd2a2c8630a1f1: function(arg0) {
             const ret = arg0.clientHeight;

@@ -538,6 +538,17 @@ fn stream_args(tracks: TrackSelection) -> Vec<String> {
     args
 }
 
+/// Everything one session needs beyond its input file.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SessionOptions {
+    pub quality: Quality,
+    pub speed: Speed,
+    /// Source seconds where the transcode starts.
+    pub start: f64,
+    pub tracks: TrackSelection,
+    pub strategy: MediaStrategy,
+}
+
 /// One live transcode. Dropping it kills ffmpeg and removes the work dir.
 #[derive(Debug)]
 pub struct TranscodeSession {
@@ -555,6 +566,7 @@ pub struct TranscodeSession {
     paused: bool,
     start_seconds: f64,
     tracks: TrackSelection,
+    strategy: MediaStrategy,
     last_seen: std::time::Instant,
 }
 
@@ -580,6 +592,7 @@ impl TranscodeSession {
             paused: false,
             start_seconds: 0.0,
             tracks: TrackSelection::default(),
+            strategy: MediaStrategy::default(),
             last_seen: std::time::Instant::now(),
         }
     }
@@ -624,6 +637,10 @@ impl TranscodeSession {
 
     pub fn tracks(&self) -> TrackSelection {
         self.tracks
+    }
+
+    pub fn strategy(&self) -> MediaStrategy {
+        self.strategy
     }
 
     pub fn start_seconds(&self) -> f64 {
@@ -712,10 +729,12 @@ impl TranscodeSession {
     ) -> Result<(), Error> {
         self.start_hls_at_tracks(
             input,
-            quality,
-            speed,
-            start_seconds,
-            TrackSelection::default(),
+            SessionOptions {
+                quality,
+                speed,
+                start: start_seconds,
+                ..Default::default()
+            },
         )
     }
 
@@ -723,15 +742,20 @@ impl TranscodeSession {
     pub fn start_hls_at_tracks(
         &mut self,
         input: &str,
-        quality: Quality,
-        speed: Speed,
-        start_seconds: f64,
-        tracks: TrackSelection,
+        options: SessionOptions,
     ) -> Result<(), Error> {
+        let SessionOptions {
+            quality,
+            speed,
+            start,
+            tracks,
+            strategy,
+        } = options;
         self.tracks = tracks;
+        self.strategy = strategy;
         self.quality = quality;
         self.speed = speed;
-        self.start_seconds = start_seconds.max(0.0);
+        self.start_seconds = start.max(0.0);
         self.touch();
         let mut command = Command::new(ffmpeg::program());
         command
@@ -743,18 +767,34 @@ impl TranscodeSession {
         command
             .args(self.encoder.decode_args())
             .args(["-i", input])
-            .args(stream_args(tracks))
-            .args(["-c:v"])
-            .arg(&self.encoder.name)
-            .args(self.encoder.video_args(quality, speed))
-            .args([
+            .args(stream_args(tracks));
+        if strategy.copy_video {
+            command.args(["-c:v", "copy"]);
+        } else {
+            if strategy.tone_map {
+                command.args([
+                    "-vf",
+                    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,                     tonemap=hable,zscale=t=bt709:m=bt709:r=tv,format=yuv420p",
+                ]);
+            }
+            command
+                .args(["-c:v"])
+                .arg(&self.encoder.name)
+                .args(self.encoder.video_args(quality, speed));
+        }
+        if strategy.copy_audio {
+            command.args(["-c:a", "copy"]);
+        } else {
+            command.args([
                 "-c:a",
                 "aac",
                 "-b:a",
                 &format!("{}k", quality.audio_kbps()),
                 "-ac",
                 "2",
-            ])
+            ]);
+        }
+        command
             .args(["-f", "hls", "-hls_time"])
             .arg(HLS_SEGMENT_SECONDS.to_string())
             .args([
@@ -875,6 +915,86 @@ pub struct ProbeSummary {
     pub duration_seconds: f64,
     pub width: u32,
     pub height: u32,
+    /// High dynamic range source that needs tone mapping for a standard display.
+    pub hdr: bool,
+}
+
+/// What the browser says it can decode. The web UI fills this from MediaSource
+/// capability checks; API clients that omit it get the baseline profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct ClientProfile {
+    #[serde(default = "yes")]
+    pub h264: bool,
+    #[serde(default = "yes")]
+    pub aac: bool,
+    #[serde(default = "yes")]
+    pub mp4: bool,
+    #[serde(default)]
+    pub hdr: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for ClientProfile {
+    fn default() -> Self {
+        Self {
+            h264: true,
+            aac: true,
+            mp4: true,
+            hdr: false,
+        }
+    }
+}
+
+/// How the transcoder should handle each stream.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MediaStrategy {
+    /// Copy compressed video instead of encoding it (remux).
+    pub copy_video: bool,
+    /// Copy compressed audio instead of encoding it.
+    pub copy_audio: bool,
+    /// Apply an HDR to SDR tone map while encoding.
+    pub tone_map: bool,
+}
+
+/// Pick direct play, a remux, an audio-only encode or a full transcode.
+pub fn choose_strategy(
+    summary: &ProbeSummary,
+    quality: Quality,
+    client: &ClientProfile,
+) -> (PlaybackMode, MediaStrategy) {
+    let capped = matches!(
+        quality,
+        Quality::P1080 | Quality::P720 | Quality::P480 | Quality::P360
+    );
+    let container_ok = client.mp4 && matches!(summary.container.as_str(), "mp4" | "m4v" | "mov");
+    let video_ok = client.h264 && summary.video_codec == "h264";
+    let audio_ok = summary.audio_codec.is_empty()
+        || (client.aac && matches!(summary.audio_codec.as_str(), "aac" | "mp3"));
+    if !capped && container_ok && video_ok && audio_ok {
+        return (PlaybackMode::Direct, MediaStrategy::default());
+    }
+    // HDR cannot be copied to a standard display: the picture must be tone mapped.
+    let copy_video = video_ok && !capped && !(summary.hdr && !client.hdr);
+    let strategy = MediaStrategy {
+        copy_video,
+        copy_audio: audio_ok,
+        tone_map: !copy_video && summary.hdr && !client.hdr && tone_map_available(),
+    };
+    (PlaybackMode::Transcode, strategy)
+}
+
+fn tone_map_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        std::process::Command::new(ffmpeg::program())
+            .args(["-hide_banner", "-filters"])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).contains(" zscale "))
+            .unwrap_or(false)
+    })
 }
 
 /// What the server tells a client to do.
@@ -900,6 +1020,7 @@ pub struct PlaybackPlan {
     pub quality: Quality,
     pub speed: Speed,
     pub summary: ProbeSummary,
+    pub strategy: MediaStrategy,
 }
 
 impl PlaybackPlan {
@@ -999,30 +1120,33 @@ impl PlaybackService {
         quality: Quality,
         speed: Speed,
     ) -> PlaybackPlan {
+        self.plan_with_client(path, mode, quality, speed, &ClientProfile::default())
+    }
+
+    /// Resolve direct play, remux, audio-only encode or a full transcode for one
+    /// browser profile.
+    pub fn plan_with_client(
+        &self,
+        path: &str,
+        mode: Option<&str>,
+        quality: Quality,
+        speed: Speed,
+        client: &ClientProfile,
+    ) -> PlaybackPlan {
         let summary = self.probe(path);
-        let requested = match mode.map(str::trim) {
-            Some("direct" | "direct-play" | "directplay") => Some(PlaybackMode::Direct),
-            Some("transcode" | "hls") => Some(PlaybackMode::Transcode),
-            _ => None,
+        let (decided, strategy) = choose_strategy(&summary, quality, client);
+        let mode = match mode.map(str::trim) {
+            Some("direct" | "direct-play" | "directplay") => PlaybackMode::Direct,
+            Some("transcode" | "hls") => PlaybackMode::Transcode,
+            _ => decided,
         };
-        let plan = PlaybackPlan {
-            mode: PlaybackMode::Transcode,
+        PlaybackPlan {
+            mode,
             quality,
             speed,
             summary,
-        };
-        let capped = matches!(
-            quality,
-            Quality::P1080 | Quality::P720 | Quality::P480 | Quality::P360
-        );
-        let mode = requested.unwrap_or_else(|| {
-            if capped || !plan.direct_capable() {
-                PlaybackMode::Transcode
-            } else {
-                PlaybackMode::Direct
-            }
-        });
-        PlaybackPlan { mode, ..plan }
+            strategy,
+        }
     }
 
     /// The playlist with only segments whose files are complete. ffmpeg adds a segment entry
@@ -1178,22 +1302,16 @@ impl PlaybackService {
             .map(|session| session.id.clone())
     }
 
-    fn matching_item_session_id(
-        &self,
-        item_id: &str,
-        quality: Quality,
-        speed: Speed,
-        start: f64,
-        tracks: TrackSelection,
-    ) -> Option<String> {
+    fn matching_item_session_id(&self, item_id: &str, options: SessionOptions) -> Option<String> {
         let mut registry = self.registry.lock().ok()?;
         let mut best: Option<(String, std::time::Instant)> = None;
         for session in registry.values_mut() {
             let matches = session.item_id == item_id
-                && session.quality() == quality
-                && session.speed() == speed
-                && (session.start_seconds() - start).abs() < 0.5
-                && session.tracks() == tracks
+                && session.quality() == options.quality
+                && session.speed() == options.speed
+                && (session.start_seconds() - options.start).abs() < 0.5
+                && session.tracks() == options.tracks
+                && session.strategy() == options.strategy
                 && (session.playlist_exists() || session.is_running());
             if !matches {
                 continue;
@@ -1235,8 +1353,16 @@ impl PlaybackService {
         speed: Speed,
         start: f64,
     ) -> Result<PathBuf, Error> {
-        let session_id =
-            self.ensure_hls(id, input, quality, speed, start, TrackSelection::default())?;
+        let session_id = self.ensure_hls(
+            id,
+            input,
+            SessionOptions {
+                quality,
+                speed,
+                start,
+                ..Default::default()
+            },
+        )?;
         self.wait_playlist(&session_id).await
     }
 
@@ -1262,14 +1388,9 @@ impl PlaybackService {
         &self,
         item_id: &str,
         input: &str,
-        quality: Quality,
-        speed: Speed,
-        start: f64,
-        tracks: TrackSelection,
+        options: SessionOptions,
     ) -> Result<String, Error> {
-        if let Some(session_id) =
-            self.matching_item_session_id(item_id, quality, speed, start, tracks)
-        {
+        if let Some(session_id) = self.matching_item_session_id(item_id, options) {
             if let Ok(mut registry) = self.registry.lock()
                 && let Some(session) = registry.get_mut(&session_id)
             {
@@ -1281,7 +1402,7 @@ impl PlaybackService {
         let base = transcode_base();
         let mut session = TranscodeSession::with_base(&session_id, &base)?;
         session.set_item_id(item_id);
-        session.start_hls_at_tracks(input, quality, speed, start, tracks)?;
+        session.start_hls_at_tracks(input, options)?;
         let mut registry = self
             .registry
             .lock()
@@ -1318,10 +1439,12 @@ impl PlaybackService {
         self.ensure_hls(
             item_id,
             input,
-            quality,
-            speed,
-            start,
-            TrackSelection::default(),
+            SessionOptions {
+                quality,
+                speed,
+                start,
+                ..Default::default()
+            },
         )
     }
 
@@ -1331,12 +1454,9 @@ impl PlaybackService {
         &self,
         item_id: &str,
         input: &str,
-        quality: Quality,
-        speed: Speed,
-        start: f64,
-        tracks: TrackSelection,
+        options: SessionOptions,
     ) -> Result<String, Error> {
-        self.ensure_hls(item_id, input, quality, speed, start, tracks)
+        self.ensure_hls(item_id, input, options)
     }
 
     fn playlist_path(&self, item_id: &str) -> Option<PathBuf> {
@@ -1595,6 +1715,10 @@ fn probe_file(path: &str) -> ProbeSummary {
                 summary.video_codec = stream.codec_name.clone().unwrap_or_default();
                 summary.width = stream.width.unwrap_or(0);
                 summary.height = stream.height.unwrap_or(0);
+                summary.hdr = matches!(
+                    stream.color_transfer.as_deref(),
+                    Some("smpte2084" | "arib-std-b67")
+                );
             }
             Some("audio") if summary.audio_codec.is_empty() => {
                 summary.audio_codec = stream.codec_name.clone().unwrap_or_default();
@@ -1641,5 +1765,85 @@ mod track_args {
                 "0:2"
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod strategy_tests {
+    use super::{
+        ClientProfile, MediaStrategy, PlaybackMode, ProbeSummary, Quality, choose_strategy,
+    };
+
+    fn summary(container: &str, video: &str, audio: &str) -> ProbeSummary {
+        ProbeSummary {
+            container: container.into(),
+            video_codec: video.into(),
+            audio_codec: audio.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn direct_play_for_mp4_with_supported_codecs() {
+        let (mode, strategy) = choose_strategy(
+            &summary("mp4", "h264", "aac"),
+            Quality::Auto,
+            &ClientProfile::default(),
+        );
+        assert_eq!(mode, PlaybackMode::Direct);
+        assert_eq!(strategy, MediaStrategy::default());
+    }
+
+    #[test]
+    fn remuxes_h264_mkv() {
+        let (mode, strategy) = choose_strategy(
+            &summary("mkv", "h264", "aac"),
+            Quality::Auto,
+            &ClientProfile::default(),
+        );
+        assert_eq!(mode, PlaybackMode::Transcode);
+        assert!(strategy.copy_video);
+        assert!(strategy.copy_audio);
+    }
+
+    #[test]
+    fn encodes_audio_when_the_client_cannot_decode_it() {
+        let (_, strategy) = choose_strategy(
+            &summary("mkv", "h264", "ac3"),
+            Quality::Auto,
+            &ClientProfile::default(),
+        );
+        assert!(strategy.copy_video);
+        assert!(!strategy.copy_audio);
+    }
+
+    #[test]
+    fn hevc_needs_a_full_transcode() {
+        let (_, strategy) = choose_strategy(
+            &summary("mkv", "hevc", "aac"),
+            Quality::Auto,
+            &ClientProfile::default(),
+        );
+        assert!(!strategy.copy_video);
+        assert!(strategy.copy_audio);
+    }
+
+    #[test]
+    fn a_quality_cap_forces_a_video_encode() {
+        let (_, strategy) = choose_strategy(
+            &summary("mp4", "h264", "aac"),
+            Quality::P720,
+            &ClientProfile::default(),
+        );
+        assert!(!strategy.copy_video);
+        assert!(strategy.copy_audio);
+    }
+
+    #[test]
+    fn hdr_never_copies_to_a_standard_display() {
+        let mut hdr = summary("mkv", "h264", "aac");
+        hdr.hdr = true;
+        let (_, strategy) = choose_strategy(&hdr, Quality::Auto, &ClientProfile::default());
+        assert!(!strategy.copy_video);
     }
 }

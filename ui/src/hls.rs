@@ -4,6 +4,9 @@
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(module = "/src/hls.js")]
 extern "C" {
+    #[wasm_bindgen(js_name = clientCapabilities)]
+    pub fn client_capabilities() -> String;
+
     #[wasm_bindgen(js_name = createHlsSource)]
     pub fn create_hls_source(playlist_url: &str, duration: f64) -> String;
 
@@ -18,6 +21,11 @@ extern "C" {
 }
 
 /// Native builds have no MediaSource; use the playlist URL directly.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn client_capabilities() -> String {
+    r#"{"mp4":true,"h264":true,"aac":true,"hdr":false}"#.to_string()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn create_hls_source(playlist_url: &str, _duration: f64) -> String {
     playlist_url.to_string()

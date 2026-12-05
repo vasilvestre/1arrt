@@ -1,7 +1,10 @@
 //! Playback endpoints backed by `PlaybackService`.
 
 use super::*;
-use crate::media::streaming::{HLS_SEGMENT_SECONDS, PlaybackMode, Quality, Speed, TrackSelection};
+use crate::media::streaming::{
+    ClientProfile, HLS_SEGMENT_SECONDS, PlaybackMode, Quality, SessionOptions, Speed,
+    TrackSelection,
+};
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct PlaybackOptions {
@@ -451,6 +454,8 @@ pub(crate) struct SessionRequest {
     audio_track: Option<u32>,
     /// Image subtitle stream to burn in. Text subtitles go through WebVTT instead.
     subtitle_track: Option<u32>,
+    /// What the browser can decode. Omitted means the baseline H.264/AAC profile.
+    client: Option<ClientProfile>,
 }
 
 pub(crate) async fn create_playback_session(
@@ -486,16 +491,22 @@ pub(crate) async fn create_playback_session(
     } else {
         request.mode.clone()
     };
+    let client = request.client.unwrap_or_default();
     let service = s.playback.clone();
     let probe_path = path.clone();
     let plan = tokio::task::spawn_blocking(move || {
-        service.plan(&probe_path, mode.as_deref(), quality, speed)
+        service.plan_with_client(&probe_path, mode.as_deref(), quality, speed, &client)
     })
     .await
     .map_err(|e| ApiError::service_unavailable(e.to_string()))?;
     let (resume_seconds, watched) = resume_state(&s, &id).await;
     let duration = plan.summary.duration_seconds;
     let direct = plan.mode == PlaybackMode::Direct;
+    let mut strategy = plan.strategy;
+    if tracks.subtitle.is_some() {
+        // Burning subtitles in requires decoded frames.
+        strategy.copy_video = false;
+    }
     let requested = request
         .start_seconds
         .unwrap_or_else(|| {
@@ -516,7 +527,17 @@ pub(crate) async fn create_playback_session(
     } else {
         Some(
             s.playback
-                .create_session_with_tracks(&id, &path, quality, speed, start, tracks)
+                .create_session_with_tracks(
+                    &id,
+                    &path,
+                    SessionOptions {
+                        quality,
+                        speed,
+                        start,
+                        tracks,
+                        strategy,
+                    },
+                )
                 .map_err(|e| ApiError::service_unavailable(e.to_string()))?,
         )
     };
@@ -554,6 +575,9 @@ pub(crate) async fn create_playback_session(
         "watched": watched,
         "audio_track": tracks.audio,
         "subtitle_track": tracks.subtitle,
+        "copy_video": strategy.copy_video,
+        "copy_audio": strategy.copy_audio,
+        "tone_map": strategy.tone_map,
     })))
 }
 

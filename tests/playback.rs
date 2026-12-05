@@ -256,6 +256,187 @@ mod playback_api {
         (app, id, dir)
     }
 
+    async fn setup_codec(video: &str, audio: &str) -> (axum::Router, String, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("movies");
+        let media_dir = root.join("Codec (2020)");
+        fs::create_dir_all(&media_dir).unwrap();
+        let path = media_dir.join("Codec (2020).mkv");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=4:size=320x240:rate=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=4",
+                "-shortest",
+                "-c:v",
+                video,
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                audio,
+            ])
+            .arg(&path)
+            .status()
+            .expect("run ffmpeg");
+        assert!(
+            status.success(),
+            "ffmpeg failed to build {video}/{audio} fixture"
+        );
+
+        let db_path = dir.path().join("t.db");
+        let cfg = Config {
+            bind: "127.0.0.1:8096".into(),
+            roots: Roots {
+                movies: Some(root.clone()),
+                ..Default::default()
+            },
+            database: Database { path: db_path },
+            downloads: Default::default(),
+            tmdb_api_key: None,
+            completed_downloads: None,
+        };
+        onerarrt::db::migrate(&cfg).await.unwrap();
+        let pool = onerarrt::db::connect(&cfg).await.unwrap();
+        media::scan::run(&pool, &cfg, false).await.unwrap();
+        let state = api::AppState::from_pool_with_config(pool, &cfg)
+            .await
+            .unwrap();
+        let app = api::router_with_state(state);
+        let items = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/items")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let items = body_json(items).await;
+        let id = items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| {
+                item["title"]
+                    .as_str()
+                    .is_some_and(|title| title.contains("Codec"))
+            })
+            .and_then(|item| item["id"].as_str())
+            .expect("item id")
+            .to_string();
+        (app, id, dir)
+    }
+
+    async fn session_for(app: &axum::Router, id: &str, body: Value) -> Value {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/items/{id}/playback-session"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        body_json(response).await
+    }
+
+    fn baseline_client() -> Value {
+        serde_json::json!({"mp4": true, "h264": true, "aac": true, "hdr": false})
+    }
+
+    #[tokio::test]
+    async fn direct_play_for_a_browser_supported_mp4() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup().await;
+        let session = session_for(
+            &app,
+            &id,
+            serde_json::json!({"quality": "auto", "speed": "balanced", "client": baseline_client()}),
+        )
+        .await;
+        assert_eq!(session["mode"], "direct");
+        assert_eq!(session["direct_play"], true);
+        assert!(session["session_id"].is_null());
+    }
+
+    #[tokio::test]
+    async fn remuxes_an_h264_mkv_without_reencoding() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup_codec("libx264", "aac").await;
+        let session = session_for(
+            &app,
+            &id,
+            serde_json::json!({"quality": "auto", "speed": "balanced", "client": baseline_client()}),
+        )
+        .await;
+        assert_eq!(session["mode"], "transcode");
+        assert_eq!(session["copy_video"], true);
+        assert_eq!(session["copy_audio"], true);
+        let session_id = session["session_id"].as_str().expect("session id");
+        let playlist = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/playback/{session_id}/master.m3u8"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(playlist.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(playlist.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("#EXTINF"));
+    }
+
+    #[tokio::test]
+    async fn transcodes_an_hevc_mkv() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup_codec("libx265", "aac").await;
+        let session = session_for(
+            &app,
+            &id,
+            serde_json::json!({"quality": "auto", "speed": "balanced", "client": baseline_client()}),
+        )
+        .await;
+        assert_eq!(session["mode"], "transcode");
+        assert_eq!(session["copy_video"], false);
+        let session_id = session["session_id"].as_str().expect("session id");
+        let playlist = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/playback/{session_id}/master.m3u8"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(playlist.status(), StatusCode::OK);
+    }
+
     #[tokio::test]
     async fn tracks_list_audio_and_subtitles_with_webvtt() {
         if !ffmpeg_available() {

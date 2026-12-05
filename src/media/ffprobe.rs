@@ -28,6 +28,12 @@ pub struct StreamInfo {
     pub tags: Tags,
     #[serde(default)]
     pub disposition: Disposition,
+    #[serde(default)]
+    pub color_transfer: Option<String>,
+    #[serde(default)]
+    pub color_primaries: Option<String>,
+    #[serde(default)]
+    pub pix_fmt: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

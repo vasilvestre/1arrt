@@ -8,6 +8,19 @@ const LEAD_SECONDS = 30;
 const KEEP_BEHIND_SECONDS = 120;
 const sources = new Map();
 
+// Capability report for the server's direct-play and remux decision.
+export function clientCapabilities() {
+    const supported = (type) => {
+        try { return MediaSource.isTypeSupported(type); } catch { return false; }
+    };
+    return JSON.stringify({
+        mp4: true,
+        h264: supported('video/mp4; codecs="avc1.42E01E"'),
+        aac: supported('video/mp4; codecs="mp4a.40.2"'),
+        hdr: !!(window.matchMedia && window.matchMedia("(dynamic-range: high)").matches),
+    });
+}
+
 export function createHlsSource(playlistUrl, duration) {
     const media = new MediaSource();
     const url = URL.createObjectURL(media);
@@ -114,9 +127,11 @@ async function pump(state) {
 }
 
 async function loadPlaylist(state) {
-    const response = await fetch(state.playlistUrl, { cache: "no-store", signal: abortSignal(state) });
-    if (!response.ok) {
-        state.lastError = `playlist ${response.status}`;
+    let response;
+    try {
+        response = await fetchWithRetry(state.playlistUrl, state);
+    } catch (error) {
+        state.lastError = `playlist ${error}`;
         return false;
     }
     const text = await response.text();
@@ -210,9 +225,27 @@ function append(state, bytes) {
     });
 }
 
+// Retry a failed request with exponential backoff so a short network drop does
+// not end the media pipeline.
+async function fetchWithRetry(url, state, attempts = 4) {
+    let last = new Error("request failed");
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+        if (state.aborted) throw last;
+        try {
+            const response = await fetch(url, { cache: "no-store", signal: abortSignal(state) });
+            if (response.ok) return response;
+            last = new Error(`HTTP ${response.status}`);
+        } catch (error) {
+            if (state.aborted) throw error;
+            last = error;
+        }
+        await sleep(250 * 2 ** attempt);
+    }
+    throw last;
+}
+
 async function fetchBytes(url, state) {
-    const response = await fetch(url, { cache: "no-store", signal: abortSignal(state) });
-    if (!response.ok) throw new Error(`segment ${response.status}`);
+    const response = await fetchWithRetry(url, state);
     return response.arrayBuffer();
 }
 

@@ -61,6 +61,10 @@ pub fn load(state: &mut State) {
     } else {
         None
     };
+    let client: serde_json::Value = serde_json::from_str(&crate::hls::client_capabilities())
+        .unwrap_or_else(
+            |_| serde_json::json!({"mp4": true, "h264": true, "aac": true, "hdr": false}),
+        );
     let body = serde_json::json!({
         "quality": quality,
         "speed": speed,
@@ -69,6 +73,7 @@ pub fn load(state: &mut State) {
         "resume": resume,
         "audio_track": state.playback.audio_track,
         "subtitle_track": burn,
+        "client": client,
     })
     .to_string();
     crate::client::spawn_post_json(
