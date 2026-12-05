@@ -49,10 +49,21 @@ pub fn load(state: &mut State) {
     };
     let quality = state.playback.quality.clone();
     let speed = state.playback.speed.clone();
+    let start = state.playback.start_hint;
     state.playback.loading = true;
     state.playback.error = None;
-    let path = format!("items/{id}/playback-info?quality={quality}&speed={speed}");
-    crate::client::spawn_get(&path, |state, body| apply_info(state, &body));
+    let body = serde_json::json!({
+        "quality": quality,
+        "speed": speed,
+        "start_seconds": start,
+        "mode": "auto",
+    })
+    .to_string();
+    crate::client::spawn_post_json(
+        &format!("items/{id}/playback-session"),
+        body,
+        |state, body| apply_info(state, &body),
+    );
 }
 
 fn apply_info(state: &mut State, body: &str) {
@@ -73,15 +84,23 @@ fn apply_info(state: &mut State, body: &str) {
     state.playback.video_codec = value["video_codec"].as_str().unwrap_or("").to_string();
     state.playback.direct_capable = value["direct_capable"].as_bool().unwrap_or(false);
     state.playback.duration = value["duration_seconds"].as_f64().unwrap_or(0.0);
-    state.playback.buffered = value["encoded_seconds"].as_f64().unwrap_or(0.0);
+    state.playback.session_id = value["session_id"].as_str().map(str::to_string);
+    state.playback.base = value["start_seconds"]
+        .as_f64()
+        .or_else(|| value["base_seconds"].as_f64())
+        .unwrap_or(0.0);
+    state.playback.buffered =
+        state.playback.base + value["encoded_seconds"].as_f64().unwrap_or(0.0);
     state.playback.status_tick = 0.0;
     state.playback.resume_seconds = value["resume_seconds"].as_f64().unwrap_or(0.0);
-    // A new player starts at zero. A quality or speed change keeps its position because
-    // build_player carries the running player's time across the rebuild.
-    state.playback.position = 0.0;
+    state.playback.position = state.playback.base;
+    state.playback.start_hint = state.playback.base;
     state.playback.next_tick = 0.0;
     state.playback.stream_url = value["stream_url"].as_str().map(str::to_string);
-    state.playback.hls_url = value["hls_url"].as_str().map(str::to_string);
+    state.playback.hls_url = value["playlist_url"]
+        .as_str()
+        .or_else(|| value["hls_url"].as_str())
+        .map(str::to_string);
     state.status = format!("{} / {}", state.playback.mode, state.playback.quality);
     build_player(state);
 }
@@ -103,27 +122,29 @@ fn build_player(state: &mut State) {
     let volume = previous.as_ref().map(Player::volume).unwrap_or(0.8);
     let muted = previous.as_ref().map(Player::muted).unwrap_or(true);
     let rate = previous.as_ref().map(Player::rate).unwrap_or(1.0);
-    let position = previous.as_ref().map(Player::time).unwrap_or(0.0);
     if let Some(old) = previous {
         old.pause();
     }
     if let Some(old) = state.playback.hls_source.take() {
         crate::hls::dispose_hls_source(&old);
     }
-    let source = crate::hls::create_hls_source(&url, state.playback.duration);
-    state.playback.hls_source = Some(source.clone());
+    let direct = state.playback.mode == "direct";
+    let source = if direct {
+        url
+    } else {
+        crate::hls::create_hls_source(&url, state.playback.duration)
+    };
+    if !direct {
+        state.playback.hls_source = Some(source.clone());
+    }
     let player = Player::url(source);
     player.set_volume(volume);
     player.set_rate(rate);
     // Browsers only autoplay muted media without a gesture; the controls unmute.
     player.set_muted(muted);
-    let resume = position;
-    state.playback.position = resume;
+    state.playback.position = state.playback.base;
     state.playback.next_tick = 0.0;
     state.playback.loading = true;
-    if resume > 1.0 {
-        player.seek(resume);
-    }
     player.play();
     state.playback.player = Some(player);
 }
@@ -137,7 +158,9 @@ pub fn stop(state: &mut State) {
     if let Some(source) = state.playback.hls_source.take() {
         crate::hls::dispose_hls_source(&source);
     }
-    if let Some(id) = state.playback.item_id.clone() {
+    if let Some(session) = state.playback.session_id.take() {
+        crate::client::spawn_post_json(&format!("playback/{session}/stop"), "{}".into(), |_, _| {});
+    } else if let Some(id) = state.playback.item_id.clone() {
         crate::client::spawn_post_json(
             &format!("items/{id}/transcode/stop"),
             "{}".into(),
@@ -148,13 +171,10 @@ pub fn stop(state: &mut State) {
 
 /// Persist the current position. A position near the end marks the item watched.
 pub fn save(state: &mut State) {
-    let (Some(id), Some(player)) = (
-        state.playback.item_id.clone(),
-        state.playback.player.as_ref(),
-    ) else {
+    let Some(id) = state.playback.item_id.clone() else {
         return;
     };
-    let position = player.time();
+    let position = state.playback.position;
     if position < 1.0 {
         return;
     }
@@ -165,6 +185,32 @@ pub fn save(state: &mut State) {
     })
     .to_string();
     crate::client::spawn_post_json(&format!("items/{id}/playback"), body, |_, _| {});
+}
+
+/// Seek within the current transcode when the target is already encoded, otherwise restart
+/// the transcode at the target. Direct play seeks the original file.
+fn seek_to(state: &mut State, target: f64) {
+    let target = target.clamp(0.0, state.playback.duration.max(0.0));
+    if state.playback.mode == "direct" {
+        if let Some(player) = state.playback.player.as_ref() {
+            player.seek(target);
+        }
+        state.playback.position = target;
+        return;
+    }
+    let base = state.playback.base;
+    let encoded_end = state.playback.buffered.max(base);
+    if target >= base && target <= encoded_end {
+        if let Some(player) = state.playback.player.as_ref() {
+            player.seek(target - base);
+        }
+        state.playback.position = target;
+    } else {
+        state.playback.start_hint = target;
+        state.playback.position = target;
+        state.playback.loading = true;
+        load(state);
+    }
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
@@ -282,10 +328,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .unwrap_or_else(|| "Idle".to_string());
 
     let current = state.playback.position;
-    let duration = player
-        .and_then(Player::duration)
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(state.playback.duration);
+    let duration = state.playback.duration;
 
     let play_pause = Button::new(if player.is_some_and(Player::is_playing) {
         "Pause"
@@ -313,21 +356,15 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let back = Button::new("-10s")
         .variant(ButtonVariant::Ghost)
         .on_press(|state: &mut State| {
-            if let Some(player) = state.playback.player.as_ref() {
-                let target = (player.time() - 10.0).max(0.0);
-                player.seek(target);
-                state.playback.position = target;
-            }
+            let target = state.playback.position - 10.0;
+            seek_to(state, target);
         })
         .build(kit);
     let forward = Button::new("+30s")
         .variant(ButtonVariant::Ghost)
         .on_press(|state: &mut State| {
-            if let Some(player) = state.playback.player.as_ref() {
-                let target = player.time() + 30.0;
-                player.seek(target);
-                state.playback.position = target;
-            }
+            let target = state.playback.position + 30.0;
+            seek_to(state, target);
         })
         .build(kit);
 
@@ -348,12 +385,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             format_time(buffered)
         ))
         .on_change(|state: &mut State, value, done| {
-            if let Some(player) = state.playback.player.as_ref() {
-                if done {
-                    player.seek(value as f64);
-                } else {
-                    player.seek_fast(value as f64);
-                }
+            if done {
+                seek_to(state, value as f64);
+            } else {
                 state.playback.position = value as f64;
             }
         })
@@ -449,6 +483,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                         return;
                     }
                     save(state);
+                    state.playback.start_hint = state.playback.position;
                     state.playback.quality = quality.clone();
                     load(state);
                 }) as Box<dyn Fn(&mut State)>
@@ -467,6 +502,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                         return;
                     }
                     save(state);
+                    state.playback.start_hint = state.playback.position;
                     state.playback.speed = speed.clone();
                     load(state);
                 }) as Box<dyn Fn(&mut State)>

@@ -1,7 +1,7 @@
 //! Playback endpoints backed by `PlaybackService`.
 
 use super::*;
-use crate::media::streaming::{PlaybackMode, Quality, Speed};
+use crate::media::streaming::{HLS_SEGMENT_SECONDS, PlaybackMode, Quality, Speed};
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct PlaybackOptions {
@@ -12,6 +12,9 @@ pub(crate) struct PlaybackOptions {
     /// cannot reuse byte ranges cached for the previous one.
     #[serde(rename = "_")]
     nonce: Option<String>,
+    /// Start the transcode at this source position. The new playlist starts at zero and the
+    /// API reports `base_seconds` so the UI can show absolute time.
+    start: Option<f64>,
 }
 
 impl PlaybackOptions {
@@ -24,6 +27,12 @@ impl PlaybackOptions {
 
     fn speed(&self) -> Speed {
         self.speed.as_deref().map(Speed::parse).unwrap_or_default()
+    }
+
+    fn start(&self) -> f64 {
+        self.start
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(0.0)
     }
 }
 
@@ -79,6 +88,16 @@ pub(crate) async fn playback_info(
     .await
     .map_err(|e| ApiError::service_unavailable(e.to_string()))?;
     let (resume_seconds, watched) = resume_state(&s, &id).await;
+    let base_seconds = if plan.mode == PlaybackMode::Direct {
+        0.0
+    } else {
+        options.start()
+    };
+    let hls_url = format!(
+        "/api/v1/items/{id}/master.m3u8?quality={}&speed={}&start={base_seconds}",
+        plan.quality.as_str(),
+        plan.speed.as_str()
+    );
     Ok(Json(json!({
         "id": id,
         "title": title,
@@ -94,15 +113,12 @@ pub(crate) async fn playback_info(
         "width": plan.summary.width,
         "height": plan.summary.height,
         "duration_seconds": plan.summary.duration_seconds,
-        "encoded_seconds": s.playback.encoded_seconds(&id),
+        "encoded_seconds": s.playback.encoded_seconds_at(&id, base_seconds),
+        "base_seconds": base_seconds,
         "resume_seconds": resume_seconds,
         "watched": watched,
         "stream_url": format!("/api/v1/items/{id}/stream"),
-        "hls_url": format!(
-            "/api/v1/items/{id}/master.m3u8?quality={}&speed={}",
-            plan.quality.as_str(),
-            plan.speed.as_str()
-        ),
+        "hls_url": hls_url,
         "qualities": ["auto", "source", "1080p", "720p", "480p", "360p"],
         "speeds": ["fast", "balanced", "quality"],
     })))
@@ -151,7 +167,13 @@ pub(crate) async fn playback_master(
         )));
     }
     s.playback
-        .hls_playlist(&id, &path, options.quality(), options.speed())
+        .hls_playlist(
+            &id,
+            &path,
+            options.quality(),
+            options.speed(),
+            options.start(),
+        )
         .await
         .map_err(|e| {
             tracing::warn!(item = %id, error = %e, "HLS playlist failed");
@@ -174,6 +196,187 @@ pub(crate) async fn playback_master(
         body,
     )
         .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SessionRequest {
+    quality: Option<String>,
+    speed: Option<String>,
+    start_seconds: Option<f64>,
+    mode: Option<String>,
+}
+
+pub(crate) async fn create_playback_session(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<SessionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let (path, title) = item_path(pool, &id).await?;
+    if !std::path::Path::new(&path).is_file() {
+        return Err(ApiError::not_found(format!(
+            "media file is missing: {path}"
+        )));
+    }
+    let quality = request
+        .quality
+        .as_deref()
+        .map(Quality::parse)
+        .unwrap_or_default();
+    let speed = request
+        .speed
+        .as_deref()
+        .map(Speed::parse)
+        .unwrap_or_default();
+    let mode = request.mode.clone();
+    let service = s.playback.clone();
+    let probe_path = path.clone();
+    let plan = tokio::task::spawn_blocking(move || {
+        service.plan(&probe_path, mode.as_deref(), quality, speed)
+    })
+    .await
+    .map_err(|e| ApiError::service_unavailable(e.to_string()))?;
+    let (resume_seconds, watched) = resume_state(&s, &id).await;
+    let duration = plan.summary.duration_seconds;
+    let direct = plan.mode == PlaybackMode::Direct;
+    let requested = request.start_seconds.unwrap_or(0.0).max(0.0);
+    let start = if direct {
+        0.0
+    } else {
+        (requested - 2.0 * f64::from(HLS_SEGMENT_SECONDS)).max(0.0)
+    };
+    let session_id = if direct {
+        None
+    } else {
+        Some(
+            s.playback
+                .create_session(&id, &path, quality, speed, start)
+                .map_err(|e| ApiError::service_unavailable(e.to_string()))?,
+        )
+    };
+    let playlist_url = session_id
+        .as_ref()
+        .map(|session| format!("/api/v1/playback/{session}/master.m3u8"))
+        .unwrap_or_else(|| format!("/api/v1/items/{id}/stream"));
+    let base = session_id
+        .as_ref()
+        .and_then(|session| s.playback.session_start(session))
+        .unwrap_or(0.0);
+    let encoded = session_id
+        .as_ref()
+        .map(|session| s.playback.session_encoded_seconds(session))
+        .unwrap_or(0.0);
+    Ok(Json(json!({
+        "id": id,
+        "title": title,
+        "session_id": session_id,
+        "playlist_url": playlist_url,
+        "hls_url": playlist_url,
+        "stream_url": format!("/api/v1/items/{id}/stream"),
+        "start_seconds": base,
+        "encoded_seconds": encoded,
+        "duration_seconds": duration,
+        "mode": plan.mode.as_str(),
+        "direct_play": direct,
+        "direct_capable": plan.direct_capable(),
+        "quality": plan.quality.as_str(),
+        "speed": plan.speed.as_str(),
+        "container": plan.summary.container,
+        "video_codec": plan.summary.video_codec,
+        "audio_codec": plan.summary.audio_codec,
+        "resume_seconds": resume_seconds,
+        "watched": watched,
+    })))
+}
+
+pub(crate) async fn session_master(
+    State(s): State<AppState>,
+    Path(session_id): Path<String>,
+    Query(options): Query<PlaybackOptions>,
+) -> Result<Response, ApiError> {
+    s.playback.session_touch(&session_id);
+    s.playback.wait_playlist(&session_id).await.map_err(|e| {
+        tracing::warn!(session = %session_id, error = %e, "HLS session playlist failed");
+        ApiError::service_unavailable(e.to_string())
+    })?;
+    let body = s
+        .playback
+        .session_ready_playlist(&session_id, options.nonce.as_deref())
+        .ok_or_else(|| ApiError::not_found(format!("session not found: {session_id}")))?;
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/vnd.apple.mpegurl",
+            ),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+pub(crate) async fn session_segment(
+    State(s): State<AppState>,
+    Path((session_id, segment)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    let path = s
+        .playback
+        .session_segment_path(&session_id, &segment)
+        .ok_or_else(|| ApiError::not_found(format!("session not found: {session_id}")))?;
+    s.playback.note_session_segment(&session_id);
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let mut response = crate::media::streaming::serve_file(&path, range.as_deref()).await;
+    s.playback.remove_session_after_read(&session_id, &segment);
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SessionPosition {
+    position_seconds: f64,
+}
+
+pub(crate) async fn session_position(
+    State(s): State<AppState>,
+    Path(session_id): Path<String>,
+    Json(body): Json<SessionPosition>,
+) -> Json<serde_json::Value> {
+    if body.position_seconds.is_finite() {
+        s.playback
+            .note_session_position(&session_id, body.position_seconds);
+    }
+    Json(json!({"ok": true, "session_id": session_id}))
+}
+
+pub(crate) async fn session_status(
+    State(s): State<AppState>,
+    Path(session_id): Path<String>,
+    Query(query): Query<TranscodeStatusQuery>,
+) -> Json<serde_json::Value> {
+    if let Some(position) = query.position.filter(|position| position.is_finite()) {
+        s.playback.note_session_position(&session_id, position);
+    }
+    Json(json!({
+        "session_id": session_id,
+        "start_seconds": s.playback.session_start(&session_id).unwrap_or(0.0),
+        "encoded_seconds": s.playback.session_encoded_seconds(&session_id),
+    }))
+}
+
+pub(crate) async fn session_stop(
+    State(s): State<AppState>,
+    Path(session_id): Path<String>,
+) -> Json<serde_json::Value> {
+    s.playback.session_stop(&session_id);
+    Json(json!({"ok": true, "session_id": session_id}))
 }
 
 pub(crate) async fn stop_transcode(

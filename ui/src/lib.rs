@@ -179,9 +179,16 @@ pub struct PlaybackState {
     /// Last sampled playback position, in seconds. The player element advances on its own;
     /// `poll` copies it here so the controls redraw while the video plays.
     pub position: f64,
+    /// Source seconds where the current transcode session starts. The player element's clock
+    /// is relative to this, while the UI shows absolute movie time.
+    pub base: f64,
+    /// Position to ask the server to restart the transcode at on the next load.
+    pub start_hint: f64,
     /// Next clock time at which `poll` should ask for another redraw.
     pub next_tick: f64,
     pub player: Option<rune::Player>,
+    /// Server playback session id. Several sessions of one item can coexist.
+    pub session_id: Option<String>,
     /// MediaSource object URL feeding the player, so it can be disposed with the session.
     pub hls_source: Option<String>,
     pub error: Option<String>,
@@ -1071,34 +1078,28 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
             }
         };
     }
-    let position = player.time();
+    let relative = player.time();
+    let position = state.playback.base + relative;
     let mut changed = false;
     if clock >= state.playback.status_tick {
         state.playback.status_tick = clock + 1.0;
-        if let Some(id) = state.playback.item_id.clone() {
+        if let Some(session) = state.playback.session_id.clone() {
             crate::client::spawn_get(
-                &format!("items/{id}/transcode-status?position={position:.3}"),
+                &format!("playback/{session}/status?position={position:.3}"),
                 |state, body| {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
-                        state.playback.buffered = value["encoded_seconds"].as_f64().unwrap_or(0.0);
+                        state.playback.buffered =
+                            state.playback.base + value["encoded_seconds"].as_f64().unwrap_or(0.0);
                     }
                 },
             );
         }
     }
     if let Some(source) = &state.playback.hls_source {
-        crate::hls::set_hls_playhead(source, position);
+        crate::hls::set_hls_playhead(source, relative);
     }
     if (position - state.playback.position).abs() > 0.05 {
         state.playback.position = position;
-        changed = true;
-    }
-    if let Some(duration) = player
-        .duration()
-        .filter(|duration| duration.is_finite() && *duration > 0.0)
-        && (duration - state.playback.duration).abs() > 0.5
-    {
-        state.playback.duration = duration;
         changed = true;
     }
     if player.is_playing() && clock >= state.playback.next_tick {
