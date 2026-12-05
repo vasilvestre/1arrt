@@ -243,18 +243,20 @@ async fn main() -> anyhow::Result<()> {
                         "profiles": summary.profiles,
                         "custom_formats": summary.custom_formats,
                         "users": summary.users,
-                        "watched": summary.watched
+                        "watched": summary.watched,
+                        "skipped": summary.skipped
                     })
                 );
             } else {
                 println!(
-                    "imported {} items, {} indexers, {} profiles, {} custom formats, {} users and {} watched states from {}",
+                    "imported {} items, {} indexers, {} profiles, {} custom formats, {} users, {} watched states and {} skipped rows from {}",
                     summary.items,
                     summary.indexers,
                     summary.profiles,
                     summary.custom_formats,
                     summary.users,
                     summary.watched,
+                    summary.skipped,
                     source
                 );
             }

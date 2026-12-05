@@ -44,9 +44,9 @@ onerarrt runs alongside an existing Sonarr/Radarr/Jellyfin. Uses:
 
 Import from existing apps into onerarrt's SQLite:
 
-- Series/movies/episodes: **implemented** for Sonarr/Radarr JSON exports and for their SQLite databases. Run `onerarrt import-legacy --source sonarr --file sonarr.db`. The importer opens the legacy database read-only.
-- Quality profiles and custom formats: **implemented** for JSON exports and SQLite. The importer maps legacy quality names to `480p`, `576p`, `720p`, `1080p` and `2160p`, keeps the profile name, and imports custom format names and scores.
-- Indexers: **implemented** for Prowlarr JSON exports and SQLite (`--source prowlarr`). Ad-hoc indexers also work through the API.
+- Series/movies/episodes: **implemented** for Sonarr/Radarr JSON exports and for their SQLite databases. Radarr titles and years come from `MovieMetadata` through `Movies.MovieMetadataId`. Run `onerarrt import-legacy --source sonarr --file sonarr.db`. The importer opens the legacy database read-only.
+- Quality profiles and custom formats: **implemented** for JSON exports and SQLite. The importer resolves Servarr numeric quality ids through `QualityDefinitions`, respects each entry's `allowed` flag, maps the result to `480p`, `576p`, `720p`, `1080p` and `2160p`, and prefixes profile names with the source app so Sonarr and Radarr profiles with the same name both survive. SQLite custom formats bring names; scores are per profile in Servarr and are not imported.
+- Indexers: **implemented** for Prowlarr JSON exports and SQLite (`--source prowlarr`). An indexer with no stored base URL is counted as skipped in the import summary. Ad-hoc indexers also work through the API.
 - Users: **implemented** for Jellyfin SQLite (`--source jellyfin`). Passwords cannot be migrated, so imported users must reset their password or use OIDC.
 - Watched state and resume positions: **implemented** for Jellyfin SQLite. The importer matches legacy paths to catalog paths and keeps the furthest resume position and the watched flag.
 - NFO files: **implemented**. The scanner reads existing NFO files for metadata.
