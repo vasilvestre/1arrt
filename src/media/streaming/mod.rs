@@ -975,12 +975,16 @@ impl PlaybackService {
         let Ok(playlist) = std::fs::read_to_string(path) else {
             return false;
         };
-        let Some(segment) = playlist.lines().map(str::trim).find(|line| {
-            !line.starts_with('#') && (line.ends_with(".ts") || line.ends_with(".m4s"))
-        }) else {
+        let Some(dir) = path.parent() else {
             return false;
         };
-        path.parent().is_some_and(|dir| dir.join(segment).is_file())
+        // Retention deletes old segments, so the first entry may be gone while the session
+        // is still healthy. Any complete segment means the playlist can be served.
+        playlist
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#') && line.ends_with(".m4s"))
+            .any(|segment| dir.join(segment).is_file())
     }
 
     /// Start or reuse the HLS session for `id`, then wait for ffmpeg to write
