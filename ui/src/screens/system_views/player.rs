@@ -94,8 +94,10 @@ fn apply_info(state: &mut State, body: &str) {
     state.playback.client_buffered = 0.0;
     state.playback.status_tick = 0.0;
     state.playback.resume_seconds = value["resume_seconds"].as_f64().unwrap_or(0.0);
-    state.playback.position = state.playback.base;
-    state.playback.start_hint = state.playback.base;
+    // The server starts a little before the requested target so the first frame has a
+    // running start. Keep the requested position and seek into the session by the difference.
+    let requested = state.playback.start_hint.max(state.playback.base);
+    state.playback.position = requested;
     state.playback.next_tick = 0.0;
     state.playback.stream_url = value["stream_url"].as_str().map(str::to_string);
     state.playback.hls_url = value["playlist_url"]
@@ -143,9 +145,13 @@ fn build_player(state: &mut State) {
     player.set_rate(rate);
     // Browsers only autoplay muted media without a gesture; the controls unmute.
     player.set_muted(muted);
-    state.playback.position = state.playback.base;
+    state.playback.position = state.playback.position.max(state.playback.base);
+    let offset = state.playback.position - state.playback.base;
     state.playback.next_tick = 0.0;
     state.playback.loading = true;
+    if offset > 0.5 {
+        player.seek(offset);
+    }
     player.play();
     state.playback.player = Some(player);
 }
