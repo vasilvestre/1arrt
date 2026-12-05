@@ -1,6 +1,6 @@
 # Plan du lecteur vidéo
 
-Objectif: un lecteur qui gère les cas d'un lecteur récent, avec le saut hors zone transcodée comme cas central. Aujourd'hui un saut à une heure attend un transcodage depuis zéro ou échoue, parce qu'une seule session ffmpeg est liée à l'item et commence toujours à 0.
+Objectif: un lecteur qui couvre les cas d'un lecteur récent, avec le saut hors zone transcodée comme cas central. Aujourd'hui un saut à une heure attend un transcodage depuis zéro ou échoue, parce qu'une seule session ffmpeg est liée à l'item et commence toujours à 0.
 
 ## Décisions structurantes
 
@@ -46,7 +46,7 @@ La barre, le temps courant et le buffered utilisent `position_absolue`. Un saut 
 
 ### 4. Élément vidéo possédé par l'application
 
-Rune cache son `<video>`. Pour Picture-in-Picture, pistes de sous-titres, pistes audio, plein écran et statistiques, l'application doit posséder son propre `<video>` en superposition du canvas, ou étendre l'API Rune. Le plan recommande l'élément possédé, avec:
+Rune cache son `<video>`. Pour Picture-in-Picture, pistes de sous-titres, pistes audio, plein écran, Media Session et statistiques, l'application doit posséder son propre `<video>` en superposition du canvas, ou étendre l'API Rune. Le plan recommande l'élément possédé, avec:
 
 - position et taille synchronisées avec la zone vidéo du layout
 - `pointer-events: none` sauf sur les contrôles
@@ -66,6 +66,148 @@ Rune cache son `<video>`. Pour Picture-in-Picture, pistes de sous-titres, pistes
 | Qualité ou vitesse changée | nouvelle session à la position courante, pas à 0 |
 
 La marge de sécurité est de deux segments. Le serveur choisit le keyframe au plus proche avant la cible et renvoie `start_seconds`. Le client affiche la position absolue.
+
+## Catalogue des cas d'usage
+
+### Démarrage et reprise
+
+- Démarrage à zéro.
+- Reprise explicite: bouton `Reprendre à 1:02:03`, bouton `Recommencer`.
+- Reprise par épisode, pas seulement par série.
+- Reprise synchronisée entre appareils.
+- Marquer comme vu à la fin, ou après un seuil configurable.
+- Reprendre après une coupure serveur ou un rechargement de page.
+- Reprendre après un changement de qualité, de vitesse ou de piste audio.
+- Choix du comportement par défaut: demander, reprendre, recommencer.
+
+### Lecture et pause
+
+- Lecture, pause, reprise.
+- Pause automatique quand l'onglet passe en arrière-plan, optionnelle.
+- Reprise à la visibilité, si l'utilisateur le permet.
+- Pause à la navigation hors de l'écran Player, avec sauvegarde de la position.
+- Pause quand le transcode est arrêté, message clair.
+- Reprise après un buffer vide.
+- Vitesse de lecture: 0.5x à 2x, avec conservation du pitch.
+- Avance et recul: `-10s`, `+30s`, `-5s`, `+5s` selon la configuration.
+- Lecture de la piste suivante ou de l'épisode suivant.
+- Fin de lecture: écran de fin, autoplay, retour à la fiche.
+
+### Barre de progression
+
+- Temps courant, durée totale, temps restant.
+- Zone bufferisée, distincte de la zone encodée par le serveur.
+- Zone encodée affichée pendant le transcodage.
+- Chapitres et marqueurs.
+- Aperçu du temps au survol.
+- Vignettes d'aperçu au survol, si disponibles.
+- Aperçu pendant le drag, sans lancer de session.
+- Saut clavier et accessibilité avec valeur ARIA.
+- Masquage automatique avec les contrôles.
+- Barre toujours visible en pause, en erreur, en buffering et quand un menu est ouvert.
+- Double-clic ou double-tap à gauche et à droite pour `-10s` et `+10s`.
+- Glissement sur la barre avec debounce, une seule session à la fin.
+- Indicateur de chargement quand la cible n'est pas encore encodée.
+
+### Contrôles et chrome
+
+- Contrôles visibles au chargement puis masqués après trois secondes d'inactivité en lecture.
+- Réapparition au mouvement de souris, au tap, au clavier, au focus et à l'ouverture d'un menu.
+- Curseur masqué avec les contrôles.
+- Overlay central lecture/pause.
+- Spinner de buffering.
+- Overlay d'erreur avec `Réessayer`, `Changer de qualité`, `Signaler`.
+- Volume, mute, mémorisation du volume.
+- Plein écran et sortie du plein écran.
+- Picture-in-Picture.
+- Media Session: métadonnées, lecture, pause, saut, piste suivante et précédente, touches matérielles et écran verrouillé.
+- Raccourcis: espace, flèches, J/L, K, M, F, C, P, `,` et `.`.
+- Menu contextuel: qualité, vitesse, audio, sous-titres, statistiques.
+- Masquage des contrôles désactivable dans les réglages.
+
+### Réglages du lecteur
+
+- Qualité par défaut: auto, source, 1080p, 720p, 480p, 360p.
+- Vitesse par défaut.
+- Comportement de reprise.
+- Lecture automatique de l'épisode suivant.
+- Délai du compte à rebours avant l'épisode suivant.
+- Saut automatique de l'intro et du générique.
+- Taille, couleur, fond et position des sous-titres.
+- Langue audio et langue de sous-titres préférées.
+- Volume par défaut et normalisation.
+- Masquage automatique des contrôles, délai.
+- Affichage des statistiques.
+- Thème clair, sombre ou système.
+- Réinitialisation des réglages.
+- Réglages persistés par utilisateur, pas seulement dans le navigateur.
+
+### Séries et file de lecture
+
+- Bouton `Épisode suivant` visible avant la fin.
+- Compte à rebours d'autoplay avec annulation.
+- Passage automatique à l'épisode suivant.
+- Saut du générique de fin.
+- Bouton `Passer l'intro` quand un marqueur existe.
+- Navigation saison et épisode.
+- File de lecture: suivant, précédent, ajout à la file.
+- Marquer l'épisode comme vu et passer au suivant.
+- Reprendre la série à l'épisode non vu suivant.
+- Écran de fin avec épisode suivant, retour à la série et replay.
+
+### Pistes audio et sous-titres
+
+- Choix de la piste audio par session, position conservée.
+- Choix de la langue audio par défaut.
+- Sous-titres activés, désactivés, forcés.
+- Sous-titres embarqués convertis en WebVTT.
+- Sous-titres externes.
+- Décalage des sous-titres.
+- Style et position.
+- Sous-titres image: burn-in avec avertissement.
+- Sous-titres en plein écran et en PiP.
+
+### Qualité, réseau et codecs
+
+- Qualité automatique selon la bande passante.
+- Qualité manuelle.
+- Changement de qualité sans perdre la position.
+- Mode économie de données.
+- Détection des capacités du navigateur.
+- Direct play, remux sans réencodage, transcodage complet.
+- HEVC, AV1, HDR et tone mapping.
+- Audio non supporté: transcodage audio seul.
+- Coupure réseau: reprise avec backoff.
+- Serveur lent: message, baisse de qualité proposée.
+- 503, 404, segment manquant: réessai puis erreur actionnable.
+
+### Plein écran, PiP et mobile
+
+- Plein écran natif, contrôles accessibles.
+- PiP avec lecture, pause et saut.
+- Orientation et safe area sur mobile.
+- Gestes tactiles: tap pour les contrôles, double-tap pour sauter, glissement vertical pour le volume ou la luminosité si disponible.
+- Verrouillage des contrôles.
+- Lecture en arrière-plan audio, si autorisé.
+- Reprise après verrouillage de l'écran.
+
+### Accessibilité
+
+- Navigation complète au clavier.
+- Focus visible.
+- Valeurs ARIA pour la barre, le volume et les menus.
+- Sous-titres accessibles.
+- Contraste suffisant.
+- Respect de `prefers-reduced-motion`.
+- Annonces des changements d'état: chargement, erreur, épisode suivant.
+
+### Statistiques et diagnostic
+
+- Résolution, codecs, bitrate.
+- `encoded`, `buffered`, `currentTime`, `duration`.
+- Images perdues, latence, état du buffer.
+- Identifiant de session et qualité.
+- Bouton copier les statistiques.
 
 ## Phases
 
@@ -102,61 +244,81 @@ Critère: saut à 1h avec 2 minutes encodées. La première image arrive en moin
 
 Critère: un client qui saute en avant ne fait jamais grossir le disque au-delà de la fenêtre, et un saut en arrière dans la fenêtre relit sans ffmpeg.
 
-### Phase 3. Contrôles et UX
+### Phase 3. Surface de lecture et chrome
 
-- Reprise explicite: `Reprendre à 1:02:03` ou `Recommencer`.
-- Lecture, pause, `-10s`, `+30s`, vitesse, volume, mute.
-- Plein écran, Picture-in-Picture.
-- Raccourcis: espace, flèches, J/L, K, M, F, C.
-- Menu qualité, vitesse et statistiques (`encoded`, `buffered`, `dropped`, `bitrate`).
-- Fin de lecture: épisode suivant, autoplay, retour à la fiche.
-- Sous-titres et pistes audio dans le menu.
+- Élément `<video>` possédé par l'application, positionné sur la zone vidéo.
+- Lecture, pause, reprise, vitesse.
+- Contrôles qui se masquent après inactivité et reviennent au mouvement, au tap et au clavier.
+- Barre avec courant, durée, buffer, encodé, chapitres et aperçu.
+- Plein écran, PiP, Media Session.
+- Overlays de chargement et d'erreur.
+- Raccourcis clavier complets.
 
-Critère: toutes les actions sont utilisables au clavier et à la souris, sans perte de position.
+Critère: toutes les actions de lecture sont utilisables à la souris, au clavier et au tactile, et les contrôles ne cachent jamais un état d'erreur ou de buffering.
 
-### Phase 4. Pistes et sous-titres
+### Phase 4. Réglages et préférences
 
-- Sous-titres WebVTT générés depuis les pistes embarquées.
-- Sous-titres externes et préférences de langue.
-- Piste audio par session: `-map 0:a:<index>`, position conservée.
-- Sous-titres image: burn-in avec avertissement.
-- Style, taille, décalage, position.
+- Menu de réglages du lecteur.
+- Persistance par utilisateur.
+- Qualité, vitesse, reprise, autoplay, sous-titres, audio, volume, contrôles.
+- Langues préférées.
+- Statistiques activables.
+
+Critère: un réglage change le comportement au prochain chargement, sans redémarrage du serveur.
+
+### Phase 5. Séries et file de lecture
+
+- Épisode suivant, autoplay et compte à rebours.
+- Saut d'intro et de générique quand les marqueurs existent.
+- File de lecture.
+- Reprise par épisode.
+- Écran de fin.
+
+Critère: après un épisode, le suivant démarre à la bonne position, ou l'utilisateur peut annuler le compte à rebours.
+
+### Phase 6. Pistes, sous-titres et audio
+
+- WebVTT depuis les pistes embarquées.
+- Sous-titres externes et style.
+- Piste audio par session, position conservée.
+- Burn-in pour les sous-titres image.
 
 Critère: changer de piste audio ou de sous-titre conserve la position à la seconde près.
 
-### Phase 5. Direct play et codecs
+### Phase 7. Direct play, codecs et réseau
 
-- Détection des capacités du navigateur, pas seulement du conteneur.
-- Remux sans réencodage quand le codec est supporté.
-- HEVC, AV1, HDR: décision directe, remux ou tone mapping.
-- Audio non supporté: transcodage audio seul.
-- Direct play avec HTTP Range et saut natif.
-- Message clair quand le direct play n'est pas possible.
+- Détection des capacités réelles du navigateur.
+- Remux sans réencodage.
+- HEVC, AV1, HDR, tone mapping.
+- Transcodage audio seul.
+- Direct play avec HTTP Range.
+- Reprise réseau et backoff.
 
 Critère: un MP4 H.264/AAC part en direct, un MKV HEVC part en HLS, et le saut fonctionne dans les deux.
 
-### Phase 6. Résilience et tests
+### Phase 8. Résilience, accessibilité et tests
 
-- Retry avec backoff sur 503, 404 et coupure réseau.
 - Session perdue ou serveur redémarré: nouvelle session à la position courante.
 - Messages d'erreur actionnables.
-- Tests unitaires du registre et du calcul de keyframe.
-- Tests d'intégration ffmpeg avec un fichier court.
-- Test navigateur du MSE: lecture, saut avant, saut arrière, changement de qualité.
-- Matrice de saut: buffer, encodé, hors encodé, avant rétention, arrière rétention.
+- Tests unitaires du registre et du keyframe.
+- Tests d'intégration ffmpeg.
+- Tests navigateur MSE: lecture, saut, qualité, pistes.
+- Matrice de saut et matrice de panne.
+- Audit accessibilité.
 
 Critère: aucun ffmpeg orphelin après arrêt, et la matrice de saut passe sur Chrome et Safari.
 
-## Cas d'usage à couvrir
+## Matrice de saut
 
-- Démarrer à 0, reprendre, recommencer.
-- Saut dans le buffer, dans l'encodé, au-delà de l'encodé, en arrière dans et hors rétention.
-- Glissement rapide, double-clic, raccourcis clavier.
-- Changement de qualité, de vitesse, de piste audio, de sous-titre.
-- Coupure réseau, 503, 404, session perdue, serveur redémarré.
-- Deux clients sur le même item, un en direct et un en transcodage.
-- Plein écran, PiP, fin de lecture, épisode suivant.
-- Direct play, remux, transcodage complet.
+| Cible | Session actuelle | Action |
+|---|---|---|
+| Dans le buffer | oui | seek local |
+| Dans l'encodé | oui | fetcher avance |
+| Au-delà de l'encodé | non | nouvelle session |
+| Arrière dans la rétention | oui | seek local ou fetcher |
+| Arrière hors rétention | non | nouvelle session |
+| Drag en cours | non | aperçu seulement |
+| Drag terminé | selon la cible | une seule action |
 
 ## Risques
 
@@ -165,3 +327,4 @@ Critère: aucun ffmpeg orphelin après arrêt, et la matrice de saut passe sur C
 - Plusieurs sessions augmentent le disque et l'usage GPU. Le plafond et le TTL sont obligatoires.
 - Le changement de piste audio par nouvelle session est simple mais peu fluide. Une version ultérieure peut utiliser plusieurs `SourceBuffer`.
 - Le Picture-in-Picture impose de posséder l'élément vidéo, donc de quitter le lecteur Rune pour la surface vidéo.
+- Les réglages par utilisateur demandent un stockage côté serveur, pas seulement `localStorage`.
