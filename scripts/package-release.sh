@@ -2,17 +2,18 @@
 # Package one release binary with the files a new install needs.
 set -euo pipefail
 
-usage="usage: package-release.sh VERSION TARGET BINARY OUT_DIR"
+usage="usage: package-release.sh VERSION TARGET BINARY OUT_DIR [SUFFIX]"
 version=${1:?$usage}
 target=${2:?$usage}
 binary=${3:?$usage}
 out=${4:?$usage}
+suffix=${5:-}
 
 [[ -f $binary ]] || { echo "missing binary: $binary" >&2; exit 1; }
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
-name="onerarrt-${version}-${target}"
+name="onerarrt${suffix}-${version}-${target}"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 

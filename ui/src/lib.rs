@@ -38,6 +38,43 @@ pub enum Screen {
     Player,
 }
 
+impl Screen {
+    /// Screens that need the `arr` slice: release search, the grab pipeline and
+    /// the request queue. A `media` build serves none of their routes.
+    pub fn needs_arr(self) -> bool {
+        matches!(
+            self,
+            Screen::Search
+                | Screen::Wanted
+                | Screen::ImportLists
+                | Screen::Downloads
+                | Screen::Requests
+        )
+    }
+}
+
+/// What the server says it can do, from `/api/v1/capabilities`.
+#[derive(Clone, Copy, Debug)]
+pub struct Caps {
+    pub media: bool,
+    pub arr: bool,
+    pub platform: bool,
+    pub rrffmpeg: bool,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        // Before the server answers, show every screen. The response trims the
+        // navigation a moment later, so nothing flashes away on a full build.
+        Self {
+            media: true,
+            arr: true,
+            platform: true,
+            rrffmpeg: true,
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct DownloadRow {
     pub name: String,
@@ -462,6 +499,31 @@ pub fn apply_download_clients(state: &mut State, body: &str) {
     }
 }
 
+/// Read `/api/v1/capabilities` and trim the UI to what the server serves.
+pub fn apply_capabilities(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let list = value.get("enabled_features").and_then(|v| v.as_array());
+    let flag = |name: &str| -> bool {
+        value
+            .get("capabilities")
+            .and_then(|caps| caps.get(name))
+            .and_then(|v| v.as_bool())
+            .or_else(|| list.map(|items| items.iter().any(|item| item.as_str() == Some(name))))
+            .unwrap_or(true)
+    };
+    state.caps = Caps {
+        media: flag("media"),
+        arr: flag("arr"),
+        platform: flag("platform"),
+        rrffmpeg: flag("rrffmpeg"),
+    };
+    if !state.available(state.screen) {
+        state.screen = Screen::Home;
+    }
+}
+
 pub fn apply_indexers(state: &mut State, body: &str) {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body)
         && let Some(arr) = v.as_array()
@@ -880,6 +942,7 @@ pub fn with_handle(f: impl FnOnce(&mut State) + Send + 'static) {
 
 pub struct State {
     pub screen: Screen,
+    pub caps: Caps,
     pub lang: i18n::Lang,
     pub client: Client,
     pub seq: AtomicU64,
@@ -982,6 +1045,7 @@ impl Default for State {
         };
         Self {
             screen,
+            caps: Caps::default(),
             lang: match INITIAL_LANG.load(std::sync::atomic::Ordering::Relaxed) {
                 1 => i18n::Lang::Fr,
                 2 => i18n::Lang::Es,
@@ -1081,6 +1145,11 @@ impl State {
     pub fn next(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1
     }
+
+    /// Whether this build can show `screen`.
+    pub fn available(&self, screen: Screen) -> bool {
+        !screen.needs_arr() || self.caps.arr
+    }
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -1113,7 +1182,14 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         sidebar = sidebar.child(nav_group(&kit, state, title, items));
     }
 
-    let body = match state.screen {
+    // The server decides which slices this build runs. A screen whose routes are
+    // not registered falls back to Home instead of rendering empty panels.
+    let screen = if state.available(state.screen) {
+        state.screen
+    } else {
+        Screen::Home
+    };
+    let body = match screen {
         Screen::Login => login::view(state, cx, &kit),
         Screen::Home => home::view(state, cx, &kit),
         Screen::Library => library::view(state, cx, &kit),
@@ -1141,8 +1217,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .gap(20.0)
         .child(components::page_header(
             &kit,
-            i18n::t(state.lang, page_title(state.screen)),
-            i18n::t(state.lang, page_subtitle(state.screen)),
+            i18n::t(state.lang, page_title(screen)),
+            i18n::t(state.lang, page_subtitle(screen)),
         ))
         .child(body);
 
@@ -1200,12 +1276,20 @@ fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 4] {
 }
 
 fn nav_group(kit: &Kit, state: &State, title: &str, items: &[(&str, Screen)]) -> El {
+    let visible: Vec<(&str, Screen)> = items
+        .iter()
+        .copied()
+        .filter(|(_, screen)| state.available(*screen))
+        .collect();
+    if visible.is_empty() {
+        return col().w_full();
+    }
     let mut group = col().gap(6.0).w_full().mt(tokens::SPACE_2).child(
         text(i18n::t(state.lang, title).to_uppercase())
             .font(kit.ty.small)
             .color(kit.c.text_faint),
     );
-    for &(label, screen) in items {
+    for (label, screen) in visible {
         let label = i18n::t(state.lang, label);
         let variant = if state.screen == screen {
             ButtonVariant::Contrast
@@ -1413,7 +1497,7 @@ fn shortcuts(state: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx) -> boo
         ('b', Screen::Discover),
     ];
     for (letter, screen) in MAP {
-        if key.is_command(letter) {
+        if key.is_command(letter) && state.available(screen) {
             state.screen = screen;
             return true;
         }
@@ -1486,24 +1570,38 @@ pub fn start() {
     crate::client::spawn_get("player-settings?user=default", |s, body| {
         crate::apply_player_settings(s, &body);
     });
-    crate::client::spawn_get("indexers", |s, body| {
-        crate::apply_indexers(s, &body);
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("capabilities", |s, body| {
+        crate::apply_capabilities(s, &body);
+        if !s.caps.arr {
+            return;
+        }
+        crate::client::spawn_get("indexers", |s, body| {
+            crate::apply_indexers(s, &body);
+        });
+        crate::client::spawn_get("download-clients", |s, body| {
+            crate::apply_download_clients(s, &body);
+        });
+        crate::client::spawn_get("requests", |s, body| {
+            crate::apply_requests(s, &body);
+        });
+        crate::client::spawn_get("import-lists", |s, body| {
+            crate::apply_import_lists(s, &body);
+        });
+        crate::client::spawn_get("downloads", |s, body| {
+            crate::apply_downloads(s, &body);
+        });
+        crate::client::spawn_get("wanted", |s, body| {
+            crate::apply_wanted(s, &body);
+        });
     });
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("settings/access", |s, body| {
         crate::apply_access(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("download-clients", |s, body| {
-        crate::apply_download_clients(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("confirmations", |s, body| {
         crate::apply_confirmations(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("requests", |s, body| {
-        crate::apply_requests(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("items?limit=500", |s, body| {
@@ -1526,10 +1624,6 @@ pub fn start() {
         crate::apply_stats(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("wanted", |s, body| {
-        crate::apply_wanted(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("subtitles", |s, body| {
         crate::apply_subtitles(s, &body);
     });
@@ -1542,10 +1636,6 @@ pub fn start() {
         crate::apply_studios(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("import-lists", |s, body| {
-        crate::apply_import_lists(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("calendar", |s, body| {
         crate::apply_calendar(s, &body);
     });
@@ -1556,10 +1646,6 @@ pub fn start() {
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("free-space", |s, body| {
         crate::apply_free_space(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("downloads", |s, body| {
-        crate::apply_downloads(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
     if let Some(q) = INITIAL_QUERY.lock().ok().and_then(|q| q.clone())
