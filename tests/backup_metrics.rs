@@ -1,4 +1,5 @@
 //! Backup/restore and Prometheus metrics integration tests.
+#![cfg(feature = "media")]
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -197,6 +198,7 @@ async fn capabilities_match_the_compiled_features() {
         },
         downloads: Downloads::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     db::migrate(&cfg).await.expect("migrations run");

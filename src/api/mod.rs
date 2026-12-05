@@ -395,6 +395,7 @@ pub fn router() -> Router {
 }
 
 pub fn router_with_state(state: AppState) -> Router {
+    #[cfg_attr(not(any(feature = "media", feature = "arr")), allow(unused_mut))]
     let mut router = Router::new()
         .route("/api/v1/tasks", get(list_tasks))
         .route("/api/v1/items", get(list_items))
@@ -1918,15 +1919,21 @@ async fn delete_item(
     let Some(db) = &s.db else {
         return Err(ApiError::not_found("no database"));
     };
+    // Without `media` the row only proves the item exists.
+    #[cfg_attr(not(feature = "media"), allow(unused_variables))]
     let row = sqlx::query("SELECT path FROM media_items WHERE id = ?")
         .bind(&id)
         .fetch_optional(db)
         .await
         .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
         .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
+    #[cfg(feature = "media")]
     let path: String = row.get("path");
+    #[cfg(feature = "media")]
     let p = std::path::Path::new(&path);
+    #[cfg(feature = "media")]
     let trash_root = s.roots.lock().unwrap().trash.clone();
+    #[cfg_attr(not(feature = "media"), allow(unused_mut))]
     let mut trashed: Option<std::path::PathBuf> = None;
     #[cfg(feature = "media")]
     if let Some(tr) = trash_root

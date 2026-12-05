@@ -1,3 +1,4 @@
+#![cfg(feature = "media")]
 use onerarrt::streaming::{Mode, TranscodeSession, decide};
 use std::process::Command;
 use tempfile::TempDir;

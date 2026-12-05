@@ -1,3 +1,4 @@
+#![cfg(feature = "media")]
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
@@ -149,6 +150,7 @@ async fn media_info_detects_embedded_subtitles() {
     assert_eq!(body["embedded_subtitles"].as_array().unwrap().len(), 1);
 }
 
+#[cfg(feature = "arr")]
 #[tokio::test]
 async fn release_profiles_filter_search() {
     let (_dir, _pool, app) = app().await;
@@ -215,6 +217,7 @@ async fn identify_sets_tmdb_id() {
     assert!(metadata.unwrap().contains("603"));
 }
 
+#[cfg(feature = "arr")]
 #[tokio::test]
 async fn rss_sync_fetches_and_records_releases() {
     use wiremock::matchers::{method, path};
@@ -466,6 +469,7 @@ async fn user_management_roles_and_password() {
     assert_eq!(body_json(res).await.as_array().unwrap().len(), 0);
 }
 
+#[cfg(feature = "arr")]
 #[tokio::test]
 async fn audit_log_and_health_report() {
     let (_dir, _pool, app) = app().await;
@@ -496,6 +500,7 @@ async fn audit_log_and_health_report() {
     assert_eq!(body_json(res).await["database"], true);
 }
 
+#[cfg(feature = "arr")]
 #[tokio::test]
 async fn regrab_dry_run_selects_release() {
     let (_dir, pool, app) = app().await;
@@ -583,6 +588,7 @@ async fn per_type_naming_template_is_used_by_import() {
     app.oneshot(reset).await.unwrap();
 }
 
+#[cfg(feature = "arr")]
 #[tokio::test]
 async fn season_and_episode_requests_round_trip() {
     let (_dir, pool, app) = app().await;
@@ -626,6 +632,7 @@ async fn season_and_episode_requests_round_trip() {
     assert_eq!(stored, (Some(2), Some(5)));
 }
 
+#[cfg(feature = "arr")]
 #[tokio::test]
 async fn generic_rss_feed_sync_records_releases() {
     use wiremock::matchers::{method, path};
@@ -667,6 +674,7 @@ async fn generic_rss_feed_sync_records_releases() {
     assert_eq!(body_json(res).await[0]["title"], "Generic.Release.1080p");
 }
 
+#[cfg(feature = "arr")]
 #[tokio::test]
 async fn push_to_external_arr_target() {
     use wiremock::matchers::{body_string_contains, header, method, path};
