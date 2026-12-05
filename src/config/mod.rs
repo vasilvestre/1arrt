@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -18,7 +18,37 @@ pub struct Config {
     /// Optional mirror of the Remote access settings. The UI (database) wins
     /// once it has saved something; this only seeds a fresh install.
     #[serde(default)]
-    pub access: Option<crate::web::access::Settings>,
+    pub access: Option<AccessSettings>,
+}
+
+/// Remote access settings. Also the shape of `[access]` in config.toml.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccessSettings {
+    /// `ip:port` addresses to listen on. Empty means the `bind` setting.
+    pub listen: Vec<String>,
+    /// CIDRs (or single IPs) allowed to connect. Empty means no IP filter.
+    pub allow_ips: Vec<String>,
+    /// Proxies whose `X-Forwarded-For` and identity headers are believed.
+    /// Loopback is always trusted.
+    pub trusted_proxies: Vec<String>,
+    pub basic_user: Option<String>,
+    /// Argon2 hash of the basic auth password. Never sent to the UI.
+    #[serde(alias = "basic_password_hash")]
+    pub basic_hash: Option<String>,
+    /// Also require basic auth on Jellyfin-compatible routes (breaks clients).
+    pub basic_jellyfin: bool,
+}
+
+const LOCAL: &str = "127.0.0.1:8096";
+
+impl AccessSettings {
+    pub fn local() -> Self {
+        Self {
+            listen: vec![LOCAL.to_string()],
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

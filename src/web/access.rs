@@ -10,6 +10,7 @@
 //! the machine itself.
 
 use crate::auth::{hash_password, verify_password};
+use crate::config::AccessSettings as Settings;
 use axum::{
     Json, Router,
     extract::{ConnectInfo, Request, State},
@@ -20,43 +21,13 @@ use axum::{
 };
 use base64::Engine;
 use ipnet::IpNet;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tokio::task::JoinHandle;
-
-const LOCAL: &str = "127.0.0.1:8096";
-
-/// Stored settings. Also the shape of `[access]` in config.toml.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    /// `ip:port` addresses to listen on. Empty means the `bind` setting.
-    pub listen: Vec<String>,
-    /// CIDRs (or single IPs) allowed to connect. Empty means no IP filter.
-    pub allow_ips: Vec<String>,
-    /// Proxies whose `X-Forwarded-For` and identity headers are believed.
-    /// Loopback is always trusted.
-    pub trusted_proxies: Vec<String>,
-    pub basic_user: Option<String>,
-    /// Argon2 hash of the basic auth password. Never sent to the UI.
-    #[serde(alias = "basic_password_hash")]
-    pub basic_hash: Option<String>,
-    /// Also require basic auth on Jellyfin-compatible routes (breaks clients).
-    pub basic_jellyfin: bool,
-}
-
-impl Settings {
-    fn local() -> Self {
-        Self {
-            listen: vec![LOCAL.to_string()],
-            ..Self::default()
-        }
-    }
-}
 
 struct Parsed {
     addrs: Vec<SocketAddr>,
@@ -214,6 +185,27 @@ impl Access {
         self.cur.read().unwrap().parsed.clone()
     }
 
+    async fn view(&self) -> serde_json::Value {
+        let c = self.cur.read().unwrap();
+        let s = &c.settings;
+        let interfaces: Vec<_> = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| !i.is_loopback() && i.ip().is_ipv4())
+            .map(|i| serde_json::json!({ "name": i.name, "ip": i.ip().to_string() }))
+            .collect();
+        serde_json::json!({
+            "source": c.source,
+            "listen": s.listen,
+            "allow_ips": s.allow_ips,
+            "trusted_proxies": s.trusted_proxies,
+            "basic_user": s.basic_user,
+            "basic_password_set": s.basic_hash.is_some(),
+            "basic_jellyfin": s.basic_jellyfin,
+            "interfaces": interfaces,
+        })
+    }
+
     /// Bind every configured address and start serving `app` on them.
     pub async fn start(&self, app: Router) -> anyhow::Result<()> {
         let _ = self.app.set(app.clone());
@@ -323,29 +315,8 @@ pub fn routes(access: Arc<Access>) -> Router {
         .with_state(access)
 }
 
-async fn view(a: &Access) -> serde_json::Value {
-    let c = a.cur.read().unwrap();
-    let s = &c.settings;
-    let interfaces: Vec<_> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|i| !i.is_loopback() && i.ip().is_ipv4())
-        .map(|i| serde_json::json!({ "name": i.name, "ip": i.ip().to_string() }))
-        .collect();
-    serde_json::json!({
-        "source": c.source,
-        "listen": s.listen,
-        "allow_ips": s.allow_ips,
-        "trusted_proxies": s.trusted_proxies,
-        "basic_user": s.basic_user,
-        "basic_password_set": s.basic_hash.is_some(),
-        "basic_jellyfin": s.basic_jellyfin,
-        "interfaces": interfaces,
-    })
-}
-
 async fn show(State(a): State<Arc<Access>>) -> Json<serde_json::Value> {
-    Json(view(&a).await)
+    Json(a.view().await)
 }
 
 #[derive(Deserialize)]
@@ -399,7 +370,7 @@ async fn update(
     let outcome = result.as_ref().map(|_| "ok").unwrap_or("rejected");
     crate::api::system::insert_audit(&a.pool, "access.update", None, "ui", outcome).await;
     result.map_err(bad)?;
-    Ok(Json(view(&a).await))
+    Ok(Json(a.view().await))
 }
 
 async fn reset(State(a): State<Arc<Access>>) -> Result<Json<serde_json::Value>, ApiErr> {
@@ -407,7 +378,7 @@ async fn reset(State(a): State<Arc<Access>>) -> Result<Json<serde_json::Value>, 
     let result = a.apply(seed, a.seed_source, false).await;
     crate::api::system::insert_audit(&a.pool, "access.reset", None, "ui", "ok").await;
     result.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(view(&a).await))
+    Ok(Json(a.view().await))
 }
 
 /// Last entry of `X-Forwarded-For`: the one our trusted proxy appended.
