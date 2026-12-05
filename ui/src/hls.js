@@ -378,6 +378,11 @@ export function videoBuffered() {
     if (!videoEl || !videoEl.buffered.length) return 0;
     return videoEl.buffered.end(videoEl.buffered.length - 1);
 }
+export function videoSourceError() {
+    const state = surfaceSource ? sources.get(surfaceSource) : null;
+    return state ? state.lastError : "";
+}
+
 export function videoState() {
     if (!videoEl) return "idle";
     if (videoEl.error) return `failed:${videoEl.error.message}`;

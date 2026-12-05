@@ -833,6 +833,8 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
 
     let mut video = el()
         .key("video")
+        .role("img")
+        .label("Video surface")
         .w_full()
         .aspect_ratio(16.0 / 9.0)
         .radius(kit.radius.md)
@@ -1004,6 +1006,8 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .build(kit);
 
     let controls = row()
+        .role("group")
+        .label("Player controls")
         .w_full()
         .gap(12.0)
         .items_center()

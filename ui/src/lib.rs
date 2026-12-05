@@ -272,6 +272,8 @@ pub struct PlaybackState {
     pub subtitle_sidecar: Option<i64>,
     pub burn_subtitle: bool,
     pub subtitle_url: Option<String>,
+    /// Earliest clock time at which a lost stream may start a new session.
+    pub recover_at: f64,
 }
 
 impl PlaybackState {
@@ -1219,6 +1221,21 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
             return true;
         }
         return false;
+    }
+    let source_error = crate::hls::video_source_error();
+    if !source_error.is_empty() && clock >= state.playback.recover_at {
+        // The server restarted or the session expired. Start a new session where the
+        // viewer is, instead of leaving a dead picture on screen.
+        state.playback.recover_at = clock + 3.0;
+        state.playback.start_hint = state.playback.position;
+        state.playback.error = Some(format!(
+            "Stream lost ({}); restarting at {}",
+            source_error,
+            crate::format_time(state.playback.position)
+        ));
+        state.playback.loading = true;
+        crate::screens::player::load(state);
+        return true;
     }
     let relative = crate::hls::video_time();
     let position = state.playback.base + relative;

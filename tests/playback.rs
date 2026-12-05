@@ -359,6 +359,115 @@ mod playback_api {
     }
 
     #[tokio::test]
+    async fn seek_targets_reuse_or_start_sessions() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup_codec("libx264", "aac").await;
+        let start = |target: f64| {
+            let app = app.clone();
+            let id = id.clone();
+            async move {
+                session_for(
+                    &app,
+                    &id,
+                    serde_json::json!({
+                        "quality": "auto",
+                        "speed": "balanced",
+                        "start_seconds": target,
+                        "client": baseline_client(),
+                    }),
+                )
+                .await
+            }
+        };
+        let first = start(1.0).await;
+        let inside = start(2.0).await;
+        let beyond = start(12.0).await;
+        let backward = start(1.0).await;
+        assert_eq!(first["start_seconds"], 0.0);
+        assert_eq!(inside["start_seconds"], 0.0);
+        assert_eq!(
+            inside["session_id"], first["session_id"],
+            "inside the window reuses the session"
+        );
+        assert_eq!(beyond["start_seconds"], 4.0);
+        assert_ne!(
+            beyond["session_id"], first["session_id"],
+            "beyond the window starts a session"
+        );
+        assert_eq!(
+            backward["session_id"], first["session_id"],
+            "backward inside retention reuses the session"
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_a_session_removes_its_work_dir() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup_codec("libx264", "aac").await;
+        let session = session_for(
+            &app,
+            &id,
+            serde_json::json!({
+                "quality": "auto",
+                "speed": "balanced",
+                "client": baseline_client(),
+            }),
+        )
+        .await;
+        let session_id = session["session_id"]
+            .as_str()
+            .expect("session id")
+            .to_string();
+        let base = std::env::var("ONERARRT_TRANSCODE_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("/tmp/onerarrt-transcode"));
+        let find_work_dir = || {
+            std::fs::read_dir(&base)
+                .ok()?
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with(&session_id))
+                })
+        };
+        let mut work = None;
+        for _ in 0..50 {
+            work = find_work_dir();
+            if work.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let work = work.expect("session work dir exists while running");
+        let stop = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/playback/{session_id}/stop"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stop.status(), StatusCode::OK);
+        for _ in 0..50 {
+            if !work.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(!work.exists(), "stop kills ffmpeg and removes the work dir");
+    }
+
+    #[tokio::test]
     async fn direct_play_for_a_browser_supported_mp4() {
         if !ffmpeg_available() {
             eprintln!("skipping: ffmpeg not installed");

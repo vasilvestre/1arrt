@@ -87,6 +87,9 @@ extern "C" {
     #[wasm_bindgen(js_name = videoState)]
     pub fn video_state() -> String;
 
+    #[wasm_bindgen(js_name = videoSourceError)]
+    pub fn video_source_error() -> String;
+
     #[wasm_bindgen(js_name = videoSetPlayhead)]
     pub fn video_set_playhead(seconds: f64);
 
@@ -134,6 +137,10 @@ pub fn video_buffered() -> f64 {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn video_state() -> String {
     "idle".to_string()
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub fn video_source_error() -> String {
+    String::new()
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub fn video_set_playhead(_: f64) {}

@@ -39,6 +39,12 @@ impl PlaybackOptions {
     }
 }
 
+/// Start a session two segments before the target so the client can seek past the
+/// margin and still land on a complete segment. Clamped to the start of the file.
+pub(crate) fn session_start(target: f64) -> f64 {
+    (target - 2.0 * f64::from(HLS_SEGMENT_SECONDS)).max(0.0)
+}
+
 async fn item_path(pool: &SqlitePool, id: &str) -> Result<(String, String), ApiError> {
     let row = sqlx::query("SELECT path, title FROM media_items WHERE id = ?")
         .bind(id)
@@ -520,7 +526,7 @@ pub(crate) async fn create_playback_session(
     let start = if direct {
         0.0
     } else {
-        (requested - 2.0 * f64::from(HLS_SEGMENT_SECONDS)).max(0.0)
+        session_start(requested)
     };
     let session_id = if direct {
         None
@@ -702,4 +708,21 @@ pub(crate) async fn playback_segment(
         axum::http::HeaderValue::from_static("no-store"),
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod seek_math {
+    use super::session_start;
+
+    #[test]
+    fn starts_two_segments_before_the_target() {
+        assert_eq!(session_start(30.0), 22.0);
+        assert_eq!(session_start(12.5), 4.5);
+    }
+
+    #[test]
+    fn clamps_at_the_start_of_the_file() {
+        assert_eq!(session_start(0.0), 0.0);
+        assert_eq!(session_start(3.0), 0.0);
+    }
 }
