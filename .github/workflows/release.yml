@@ -102,6 +102,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y binaryen
       - name: Build web assets
         run: scripts/web-build.sh onerarrt-ui --opt
+      - name: Stage the built bundle
+        # `assets/` is what rust-embed compiles into the binary, so the release
+        # must embed the bundle built here, not the one committed for `cargo build`.
+        run: |
+          rm -rf assets
+          cp -r target/web assets
       - name: Pack web assets
         run: tar -czf web-assets.tar.gz assets
       - uses: actions/upload-artifact@v7
@@ -111,14 +117,24 @@ jobs:
           if-no-files-found: error
 
   build:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.target.target }} (${{ matrix.variant.label }})
     needs: [prepare, web]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
+        # Two artifacts per platform. `media,platform` is the shipped product:
+        # the library, the player and the Jellyfin/Emby API. The full build adds
+        # the *arr pipeline for people who want grabbing inside the same process.
+        variant:
+          - label: media
+            suffix: ""
+            features: "media,platform"
+          - label: full
+            suffix: "-full"
+            features: ""
+        target:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             tool: cross
@@ -147,15 +163,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target.target }}
       - name: Install cross
-        if: matrix.tool == 'cross'
+        if: matrix.target.tool == 'cross'
         uses: taiki-e/install-action@v2
         with:
           tool: cross
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: ${{ matrix.target.target }}-${{ matrix.variant.label }}
       - uses: actions/download-artifact@v8
         with:
           name: web-assets
@@ -165,24 +181,32 @@ jobs:
         shell: bash
         env:
           ONERARRT_GIT_COMMIT: ${{ needs.prepare.outputs.sha }}
+          TOOL: ${{ matrix.target.tool }}
+          TARGET: ${{ matrix.target.target }}
+          FEATURES: ${{ matrix.variant.features }}
         run: |
-          if [[ "${{ matrix.tool }}" == "cross" ]]; then
-            cross build --release --locked -p onerarrt --target "${{ matrix.target }}"
+          args=(build --release --locked -p onerarrt --target "$TARGET")
+          if [[ -n "$FEATURES" ]]; then
+            args+=(--no-default-features --features "$FEATURES")
+          fi
+          if [[ "$TOOL" == "cross" ]]; then
+            cross "${args[@]}"
           else
-            cargo build --release --locked -p onerarrt --target "${{ matrix.target }}"
+            cargo "${args[@]}"
           fi
       - name: Package
         shell: bash
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
-          TARGET: ${{ matrix.target }}
+          TARGET: ${{ matrix.target.target }}
+          SUFFIX: ${{ matrix.variant.suffix }}
         run: |
           ext=""
           [[ "$TARGET" == *windows* ]] && ext=".exe"
-          bash scripts/package-release.sh "$TAG" "$TARGET" "target/$TARGET/release/onerarrt$ext" dist
+          bash scripts/package-release.sh "$TAG" "$TARGET" "target/$TARGET/release/onerarrt$ext" dist "$SUFFIX"
       - uses: actions/upload-artifact@v7
         with:
-          name: onerarrt-${{ matrix.target }}
+          name: onerarrt-${{ matrix.target.target }}-${{ matrix.variant.label }}
           path: dist/*
           if-no-files-found: error
 
@@ -207,6 +231,17 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: onerarrt ${{ needs.prepare.outputs.tag }}
-          generate_release_notes: true
+          body: |
+            Two builds ship for every platform.
+
+            | Archive | Features | What it does |
+            |---|---|---|
+            | `onerarrt-<target>` | `media`, `platform` | Library, playback, transcoding, DLNA and the Jellyfin/Emby API. |
+            | `onerarrt-full-<target>` | all | The build above plus release search, indexers, download clients and requests. |
+
+            The trimmed build registers no *arr routes, and the UI hides the screens that are not there.
+            Feed it with an existing *arr stack or by hand, then run `onerarrt scan`.
+
+            See `CHANGELOG.md` for the changes in this release.
           prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
           files: dist/*

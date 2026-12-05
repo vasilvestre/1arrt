@@ -242,7 +242,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                     .color(kit.c.text_muted),
                 ),
         )
-        .child(indexers_card)
+        .child(crate::components::if_cap(state.caps.arr, indexers_card))
         .child({
             let scan = Button::new("Scan library")
                 .variant(ButtonVariant::Submit)
@@ -343,7 +343,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                     lines
                 })
         })
-        .child({
+        .child(crate::components::if_cap(state.caps.arr, {
             let dir_field = TextInput::new(&state.completed_dir)
                 .on_edit(|s: &mut State| &mut s.completed_dir)
                 .label("Completed downloads folder")
@@ -374,8 +374,8 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             section(kit, "Import", "Where finished downloads are imported from.")
                 .child(col().gap(8.0).child(dir_field))
                 .child(row().gap(8.0).child(save_dir).child(scan))
-        })
-        .child({
+        }))
+        .child(crate::components::if_cap(state.caps.arr, {
             let url_field = TextInput::new(&state.qbit_url)
                 .on_edit(|s: &mut State| &mut s.qbit_url)
                 .label("URL")
@@ -464,7 +464,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                     .child(pass_field),
             )
             .child(row().gap(8.0).child(add).child(test))
-        })
+        }))
         .child({
             let field = |edit: &crate::TextEdit,
                          label: &str,
@@ -661,7 +661,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             section(kit, "Language", "Interface language.")
                 .child(row().gap(8.0).child(en).child(fr).child(es).child(de))
         })
-        .child(activity_card)
+        .child(crate::components::if_cap(state.caps.arr, activity_card))
 }
 
 fn section(kit: &Kit, title: &str, description: &str) -> El {

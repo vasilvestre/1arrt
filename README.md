@@ -30,6 +30,17 @@ The release contains:
 - Windows on x86-64.
 - `SHA256SUMS` for every archive.
 
+Each platform ships two archives:
+
+- `onerarrt-<version>-<target>` is the media build. It has the library, the
+  player, transcoding, DLNA and the Jellyfin/Emby API.
+- `onerarrt-full-<version>-<target>` adds release search, indexers, download
+  clients and requests.
+
+The media build leaves the *arr routes out. The UI reads `/api/v1/capabilities`
+and hides the screens whose routes are missing. Fill its library with an
+existing *arr stack or by hand, then run `onerarrt scan`.
+
 Each archive holds the `onerarrt` binary, `config.example.toml` and the README.
 Install `ffmpeg` on `PATH` before you run the binary.
 

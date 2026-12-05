@@ -50,3 +50,11 @@ pub fn stat(kit: &Kit, label: impl Into<String>, value: impl Into<String>) -> El
 pub fn divider(kit: &Kit) -> El {
     el().w_full().h(1.0).fill(kit.c.border_muted)
 }
+
+/// Keep `el` in the tree only when this build serves the feature behind it.
+///
+/// Screens use this for cards whose routes the server does not register, such
+/// as indexers and download clients in a `media` build.
+pub fn if_cap(show: bool, el: El) -> El {
+    if show { el } else { col() }
+}
