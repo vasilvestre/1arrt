@@ -157,6 +157,33 @@ pub struct Stats {
 }
 
 /// Live player state for the active item.
+#[derive(Clone)]
+pub struct PlayerSettings {
+    pub quality: String,
+    pub speed: String,
+    pub resume_behavior: String,
+    pub autoplay_next: bool,
+    pub volume: f64,
+    pub auto_hide: bool,
+    pub audio_language: String,
+    pub subtitle_language: String,
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self {
+            quality: "auto".to_string(),
+            speed: "balanced".to_string(),
+            resume_behavior: "ask".to_string(),
+            autoplay_next: true,
+            volume: 0.8,
+            auto_hide: true,
+            audio_language: String::new(),
+            subtitle_language: String::new(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PlaybackState {
     pub item_id: Option<String>,
@@ -199,6 +226,7 @@ pub struct PlaybackState {
     pub session_id: Option<String>,
     pub error: Option<String>,
     pub loading: bool,
+    pub settings_open: bool,
 }
 
 impl PlaybackState {
@@ -598,6 +626,30 @@ pub fn apply_tasks(state: &mut State, body: &str) {
         .collect();
 }
 
+/// Fill per-user player preferences from `/api/v1/player-settings`.
+pub fn apply_player_settings(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let settings = &mut state.player_settings;
+    settings.quality = value["quality"].as_str().unwrap_or("auto").to_string();
+    settings.speed = value["speed"].as_str().unwrap_or("balanced").to_string();
+    settings.resume_behavior = value["resume_behavior"]
+        .as_str()
+        .unwrap_or("ask")
+        .to_string();
+    settings.autoplay_next = value["autoplay_next"].as_bool().unwrap_or(true);
+    settings.volume = value["volume"].as_f64().unwrap_or(0.8);
+    settings.auto_hide = value["auto_hide"].as_bool().unwrap_or(true);
+    settings.audio_language = value["audio_language"].as_str().unwrap_or("").to_string();
+    settings.subtitle_language = value["subtitle_language"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    state.player_audio_language = TextEdit::new(settings.audio_language.clone());
+    state.player_subtitle_language = TextEdit::new(settings.subtitle_language.clone());
+}
+
 /// Fill the library root inputs from `/api/v1/roots`.
 pub fn apply_roots(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -709,6 +761,9 @@ pub struct State {
     pub selected_items: Vec<String>,
     pub selected_item: Option<String>,
     pub playback: PlaybackState,
+    pub player_settings: PlayerSettings,
+    pub player_audio_language: TextEdit,
+    pub player_subtitle_language: TextEdit,
     pub status: String,
     // editable inputs (TextEdit keeps editor state across frames)
     pub login_user: TextEdit,
@@ -799,6 +854,9 @@ impl Default for State {
             selected_items: Vec::new(),
             selected_item: None,
             playback: PlaybackState::default(),
+            player_settings: PlayerSettings::default(),
+            player_audio_language: TextEdit::new(""),
+            player_subtitle_language: TextEdit::new(""),
             status: String::new(),
             login_user: TextEdit::new(""),
             login_pass: TextEdit::new("").secure(),
@@ -1204,6 +1262,10 @@ pub fn start() {
         ..rune::AppSpec::new("onerarrt", (1200.0, 800.0), State::default, view)
     });
     set_handle(app.handle());
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("player-settings?user=default", |s, body| {
+        crate::apply_player_settings(s, &body);
+    });
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("indexers", |s, body| {
         crate::apply_indexers(s, &body);

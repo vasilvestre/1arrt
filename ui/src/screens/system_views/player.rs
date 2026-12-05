@@ -1,6 +1,6 @@
 use crate::{PlaybackState, State, format_time};
 use rune::{Cx, El, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Slider};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Slider, TextInput};
 
 const RATES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
 const QUALITIES: [&str; 6] = ["auto", "source", "1080p", "720p", "480p", "360p"];
@@ -16,12 +16,12 @@ pub fn open(state: &mut State, item_id: String) {
         return;
     };
     let quality = if state.playback.quality.is_empty() {
-        "auto".to_string()
+        state.player_settings.quality.clone()
     } else {
         state.playback.quality.clone()
     };
     let speed = if state.playback.speed.is_empty() {
-        "balanced".to_string()
+        state.player_settings.speed.clone()
     } else {
         state.playback.speed.clone()
     };
@@ -33,6 +33,9 @@ pub fn open(state: &mut State, item_id: String) {
         mode: "auto".to_string(),
         quality,
         speed,
+        volume: state.player_settings.volume,
+        muted: true,
+        rate: 1.0,
         loading: true,
         ..Default::default()
     };
@@ -50,11 +53,13 @@ pub fn load(state: &mut State) {
     let start = state.playback.start_hint;
     state.playback.loading = true;
     state.playback.error = None;
+    let resume = start <= 0.5 && state.player_settings.resume_behavior != "start_over";
     let body = serde_json::json!({
         "quality": quality,
         "speed": speed,
         "start_seconds": start,
         "mode": "auto",
+        "resume": resume,
     })
     .to_string();
     crate::client::spawn_post_json(
@@ -210,6 +215,172 @@ fn seek_to(state: &mut State, target: f64) {
     }
 }
 
+fn settings_panel(state: &State, kit: &Kit) -> El {
+    let quality = chips(
+        kit,
+        "Default quality",
+        QUALITIES.iter().map(|quality| {
+            let quality = quality.to_string();
+            (
+                quality.clone(),
+                state.player_settings.quality == quality,
+                Box::new(move |state: &mut State| {
+                    state.player_settings.quality = quality.clone();
+                    save_player_settings(state);
+                }) as Box<dyn Fn(&mut State)>,
+            )
+        }),
+    );
+    let speed = chips(
+        kit,
+        "Default speed",
+        SPEEDS.iter().map(|speed| {
+            let speed = speed.to_string();
+            (
+                speed.clone(),
+                state.player_settings.speed == speed,
+                Box::new(move |state: &mut State| {
+                    state.player_settings.speed = speed.clone();
+                    save_player_settings(state);
+                }) as Box<dyn Fn(&mut State)>,
+            )
+        }),
+    );
+    let resume = chips(
+        kit,
+        "Resume",
+        [
+            ("ask", "Ask"),
+            ("resume", "Resume"),
+            ("start_over", "Start over"),
+        ]
+        .into_iter()
+        .map(|(value, label)| {
+            let value = value.to_string();
+            (
+                label.to_string(),
+                state.player_settings.resume_behavior == value,
+                Box::new(move |state: &mut State| {
+                    state.player_settings.resume_behavior = value.clone();
+                    save_player_settings(state);
+                }) as Box<dyn Fn(&mut State)>,
+            )
+        }),
+    );
+    let autoplay = chips(
+        kit,
+        "Autoplay next",
+        [(true, "On"), (false, "Off")]
+            .into_iter()
+            .map(|(value, label)| {
+                (
+                    label.to_string(),
+                    state.player_settings.autoplay_next == value,
+                    Box::new(move |state: &mut State| {
+                        state.player_settings.autoplay_next = value;
+                        save_player_settings(state);
+                    }) as Box<dyn Fn(&mut State)>,
+                )
+            }),
+    );
+    let controls = chips(
+        kit,
+        "Controls",
+        [(true, "Auto-hide"), (false, "Always show")]
+            .into_iter()
+            .map(|(value, label)| {
+                (
+                    label.to_string(),
+                    state.player_settings.auto_hide == value,
+                    Box::new(move |state: &mut State| {
+                        state.player_settings.auto_hide = value;
+                        save_player_settings(state);
+                    }) as Box<dyn Fn(&mut State)>,
+                )
+            }),
+    );
+    let volume = Slider::new("settings-volume", state.player_settings.volume as f32)
+        .range(0.0..=1.0)
+        .width(180.0)
+        .label("Default volume")
+        .on_change(|state: &mut State, value, _done| {
+            state.player_settings.volume = f64::from(value);
+            save_player_settings(state);
+        })
+        .build(kit);
+    let audio = TextInput::new(&state.player_audio_language)
+        .on_edit(|state: &mut State| &mut state.player_audio_language)
+        .label("Audio language")
+        .placeholder("for example en")
+        .width(None)
+        .build(kit);
+    let subtitle = TextInput::new(&state.player_subtitle_language)
+        .on_edit(|state: &mut State| &mut state.player_subtitle_language)
+        .label("Subtitle language")
+        .placeholder("for example fr")
+        .width(None)
+        .build(kit);
+    let actions = row()
+        .gap(8.0)
+        .items_center()
+        .child(
+            Button::new("Save")
+                .variant(ButtonVariant::Submit)
+                .on_press(|state: &mut State| save_player_settings(state))
+                .build(kit),
+        )
+        .child(
+            Button::new("Close")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|state: &mut State| state.playback.settings_open = false)
+                .build(kit),
+        );
+    col()
+        .w_full()
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(
+            text("Player settings".to_string())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .child(quality)
+        .child(speed)
+        .child(resume)
+        .child(autoplay)
+        .child(controls)
+        .child(volume)
+        .child(audio)
+        .child(subtitle)
+        .child(actions)
+}
+
+fn save_player_settings(state: &mut State) {
+    state.player_settings.audio_language = state.player_audio_language.text.clone();
+    state.player_settings.subtitle_language = state.player_subtitle_language.text.clone();
+    let body = serde_json::json!({
+        "user": "default",
+        "quality": state.player_settings.quality,
+        "speed": state.player_settings.speed,
+        "resume_behavior": state.player_settings.resume_behavior,
+        "autoplay_next": state.player_settings.autoplay_next,
+        "volume": state.player_settings.volume,
+        "auto_hide": state.player_settings.auto_hide,
+        "audio_language": state.player_settings.audio_language,
+        "subtitle_language": state.player_settings.subtitle_language,
+    })
+    .to_string();
+    crate::client::spawn_post_json("player-settings", body, |state, response| {
+        if !response.contains("error") {
+            state.status = "Player settings saved".to_string();
+        }
+    });
+}
+
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
     if state.playback.item_id.is_none() {
@@ -266,6 +437,14 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .child(
                     Badge::new(state.playback.speed.clone())
                         .variant(BadgeVariant::Subtle)
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Settings")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(|state: &mut State| {
+                            state.playback.settings_open = !state.playback.settings_open;
+                        })
                         .build(kit),
                 ),
         );
@@ -534,12 +713,16 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .color(kit.c.text_faint),
         );
 
-    col()
+    let mut layout = col()
         .w_full()
         .gap(16.0)
         .child(title_bar)
         .child(video)
-        .child(controls)
+        .child(controls);
+    if state.playback.settings_open {
+        layout = layout.child(settings_panel(state, kit));
+    }
+    layout
         .child(rate_row)
         .child(quality_row)
         .child(speed_row)

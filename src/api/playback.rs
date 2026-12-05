@@ -204,6 +204,8 @@ pub(crate) struct SessionRequest {
     speed: Option<String>,
     start_seconds: Option<f64>,
     mode: Option<String>,
+    /// When no explicit start is given, start at the item's saved resume position.
+    resume: Option<bool>,
 }
 
 pub(crate) async fn create_playback_session(
@@ -239,7 +241,16 @@ pub(crate) async fn create_playback_session(
     let (resume_seconds, watched) = resume_state(&s, &id).await;
     let duration = plan.summary.duration_seconds;
     let direct = plan.mode == PlaybackMode::Direct;
-    let requested = request.start_seconds.unwrap_or(0.0).max(0.0);
+    let requested = request
+        .start_seconds
+        .unwrap_or_else(|| {
+            if request.resume == Some(true) {
+                resume_seconds
+            } else {
+                0.0
+            }
+        })
+        .max(0.0);
     let start = if direct {
         0.0
     } else {

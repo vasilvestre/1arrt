@@ -268,3 +268,127 @@ pub(crate) async fn import_watchlist(
     }
     Ok(Json(json!({"ok": true, "user": user, "created": created})))
 }
+
+// Per-user player preferences.
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct PlayerSettings {
+    pub quality: String,
+    pub speed: String,
+    pub resume_behavior: String,
+    pub autoplay_next: bool,
+    pub volume: f64,
+    pub auto_hide: bool,
+    pub audio_language: String,
+    pub subtitle_language: String,
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self {
+            quality: "auto".to_string(),
+            speed: "balanced".to_string(),
+            resume_behavior: "ask".to_string(),
+            autoplay_next: true,
+            volume: 0.8,
+            auto_hide: true,
+            audio_language: String::new(),
+            subtitle_language: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SettingsQuery {
+    user: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SettingsBody {
+    user: Option<String>,
+    #[serde(flatten)]
+    settings: PlayerSettings,
+}
+
+fn user_of(value: Option<String>) -> String {
+    value
+        .filter(|user| !user.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string())
+}
+
+fn from_row(row: &sqlx::sqlite::SqliteRow) -> PlayerSettings {
+    PlayerSettings {
+        quality: row.get("quality"),
+        speed: row.get("speed"),
+        resume_behavior: row.get("resume_behavior"),
+        autoplay_next: row.get::<i64, _>("autoplay_next") != 0,
+        volume: row.get("volume"),
+        auto_hide: row.get::<i64, _>("auto_hide") != 0,
+        audio_language: row.get("audio_language"),
+        subtitle_language: row.get("subtitle_language"),
+    }
+}
+
+pub(crate) async fn get_player_settings(
+    State(s): State<AppState>,
+    Query(query): Query<SettingsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let user = user_of(query.user);
+    let row = sqlx::query("SELECT * FROM user_player_settings WHERE user_id = ?")
+        .bind(&user)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| ApiError::from(Error::Db(error.to_string())))?;
+    let settings = row.as_ref().map(from_row).unwrap_or_default();
+    Ok(Json(json!({
+        "user": user,
+        "quality": settings.quality,
+        "speed": settings.speed,
+        "resume_behavior": settings.resume_behavior,
+        "autoplay_next": settings.autoplay_next,
+        "volume": settings.volume,
+        "auto_hide": settings.auto_hide,
+        "audio_language": settings.audio_language,
+        "subtitle_language": settings.subtitle_language,
+    })))
+}
+
+pub(crate) async fn save_player_settings(
+    State(s): State<AppState>,
+    Json(body): Json<SettingsBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let user = user_of(body.user);
+    let settings = body.settings;
+    sqlx::query(
+        "INSERT INTO user_player_settings
+            (user_id, quality, speed, resume_behavior, autoplay_next, volume, auto_hide,
+             audio_language, subtitle_language, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET
+            quality=excluded.quality,
+            speed=excluded.speed,
+            resume_behavior=excluded.resume_behavior,
+            autoplay_next=excluded.autoplay_next,
+            volume=excluded.volume,
+            auto_hide=excluded.auto_hide,
+            audio_language=excluded.audio_language,
+            subtitle_language=excluded.subtitle_language,
+            updated_at=datetime('now')",
+    )
+    .bind(&user)
+    .bind(&settings.quality)
+    .bind(&settings.speed)
+    .bind(&settings.resume_behavior)
+    .bind(i64::from(settings.autoplay_next))
+    .bind(settings.volume)
+    .bind(i64::from(settings.auto_hide))
+    .bind(&settings.audio_language)
+    .bind(&settings.subtitle_language)
+    .execute(pool)
+    .await
+    .map_err(|error| ApiError::from(Error::Db(error.to_string())))?;
+    Ok(Json(json!({"ok": true, "user": user})))
+}

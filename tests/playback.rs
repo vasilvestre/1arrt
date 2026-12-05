@@ -233,6 +233,68 @@ mod playback_api {
     }
 
     #[tokio::test]
+    async fn player_settings_are_per_user() {
+        let (app, _id, _dir) = setup().await;
+        let get = |app: axum::Router, user: &'static str| async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/player-settings?user={user}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            body_json(response).await
+        };
+        let defaults = get(app.clone(), "alice").await;
+        assert_eq!(defaults["quality"], "auto");
+        assert_eq!(defaults["resume_behavior"], "ask");
+        assert_eq!(defaults["volume"], 0.8);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/player-settings")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "user": "alice",
+                            "quality": "720p",
+                            "speed": "fast",
+                            "resume_behavior": "start_over",
+                            "autoplay_next": false,
+                            "volume": 0.3,
+                            "auto_hide": false,
+                            "audio_language": "fr",
+                            "subtitle_language": "en",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let saved = get(app.clone(), "alice").await;
+        assert_eq!(saved["quality"], "720p");
+        assert_eq!(saved["speed"], "fast");
+        assert_eq!(saved["resume_behavior"], "start_over");
+        assert_eq!(saved["autoplay_next"], false);
+        assert_eq!(saved["volume"], 0.3);
+        assert_eq!(saved["auto_hide"], false);
+        assert_eq!(saved["audio_language"], "fr");
+        assert_eq!(saved["subtitle_language"], "en");
+
+        let other = get(app, "bob").await;
+        assert_eq!(other["quality"], "auto", "settings are per user");
+    }
+
+    #[tokio::test]
     async fn playback_sessions_are_isolated() {
         if !ffmpeg_available() {
             eprintln!("skipping: ffmpeg not installed");
