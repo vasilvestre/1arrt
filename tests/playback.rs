@@ -233,6 +233,110 @@ mod playback_api {
     }
 
     #[tokio::test]
+    async fn play_queue_orders_episodes_and_carries_resume() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let tv = dir.path().join("tv");
+        let show = tv.join("Show").join("Season 1");
+        fs::create_dir_all(&show).unwrap();
+        for (name, from, to) in [
+            ("Show S01E01.mp4", "fixture.mp4", "Show S01E01.mp4"),
+            ("Show S01E02.mp4", "fixture.mp4", "Show S01E02.mp4"),
+        ] {
+            let _ = name;
+            let source = make_fixture(&show);
+            fs::rename(source, show.join(to)).unwrap();
+            let _ = from;
+        }
+        let cfg = Config {
+            bind: "127.0.0.1:8096".into(),
+            roots: Roots {
+                tv: Some(tv.clone()),
+                ..Default::default()
+            },
+            database: Database {
+                path: dir.path().join("t.db"),
+            },
+            downloads: Default::default(),
+            tmdb_api_key: None,
+            completed_downloads: None,
+        };
+        onerarrt::db::migrate(&cfg).await.unwrap();
+        let pool = onerarrt::db::connect(&cfg).await.unwrap();
+        media::scan::run(&pool, &cfg, false).await.unwrap();
+        let state = api::AppState::from_pool_with_config(pool, &cfg)
+            .await
+            .unwrap();
+        let app = api::router_with_state(state);
+        let items = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/items")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let items = body_json(items).await;
+        let mut first = None;
+        let mut second = None;
+        for item in items.as_array().into_iter().flatten() {
+            let title = item["title"].as_str().unwrap_or_default();
+            let id = item["id"].as_str().unwrap_or_default().to_string();
+            if title.contains("S01E01") {
+                first = Some(id.clone());
+            }
+            if title.contains("S01E02") {
+                second = Some(id);
+            }
+        }
+        let (first, second) = (first.expect("E01"), second.expect("E02"));
+        let queue = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/items/{first}/play-queue"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let queue = body_json(queue).await;
+        assert_eq!(queue["queue"].as_array().map(Vec::len), Some(2));
+        assert_eq!(queue["next"]["id"], second);
+        assert!(queue["previous"].is_null());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/items/{second}/playback"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"position_seconds":30,"watched":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let queue = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/items/{first}/play-queue"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let queue = body_json(queue).await;
+        assert_eq!(queue["next"]["resume_seconds"], 30.0);
+    }
+
+    #[tokio::test]
     async fn player_settings_are_per_user() {
         let (app, _id, _dir) = setup().await;
         let get = |app: axum::Router, user: &'static str| async move {

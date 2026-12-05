@@ -53,7 +53,9 @@ pub fn load(state: &mut State) {
     let start = state.playback.start_hint;
     state.playback.loading = true;
     state.playback.error = None;
-    let resume = start <= 0.5 && state.player_settings.resume_behavior != "start_over";
+    let resume = !state.playback.replay
+        && start <= 0.5
+        && state.player_settings.resume_behavior != "start_over";
     let body = serde_json::json!({
         "quality": quality,
         "speed": speed,
@@ -109,6 +111,65 @@ fn apply_info(state: &mut State, body: &str) {
         .map(str::to_string);
     state.status = format!("{} / {}", state.playback.mode, state.playback.quality);
     build_player(state);
+    load_queue(state);
+}
+
+fn load_queue(state: &mut State) {
+    let Some(id) = state.playback.item_id.clone() else {
+        return;
+    };
+    crate::client::spawn_get(&format!("items/{id}/play-queue"), |state, body| {
+        apply_queue(state, &body)
+    });
+}
+
+fn episode_from(value: &serde_json::Value) -> Option<crate::QueueEpisode> {
+    Some(crate::QueueEpisode {
+        id: value["id"].as_str()?.to_string(),
+        title: value["title"].as_str().unwrap_or_default().to_string(),
+        season: value["season"].as_i64().unwrap_or(0),
+        episode: value["episode"].as_i64().unwrap_or(0),
+        resume_seconds: value["resume_seconds"].as_f64().unwrap_or(0.0),
+        watched: value["watched"].as_bool().unwrap_or(false),
+    })
+}
+
+fn apply_queue(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.playback.next_episode = episode_from(&value["next"]);
+    state.playback.previous_episode = episode_from(&value["previous"]);
+    state.playback.queue = value["queue"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(episode_from)
+        .collect();
+}
+
+/// Start a queue episode, using its own saved resume point.
+pub fn open_episode(state: &mut State, episode: &crate::QueueEpisode) {
+    save(state);
+    crate::hls::unmount_video();
+    let resume = episode.resume_seconds.max(0.0);
+    state.playback = PlaybackState {
+        item_id: Some(episode.id.clone()),
+        title: episode.title.clone(),
+        subtitle: format!("S{} E{}", episode.season, episode.episode),
+        mode: "auto".to_string(),
+        quality: state.player_settings.quality.clone(),
+        speed: state.player_settings.speed.clone(),
+        volume: state.player_settings.volume,
+        muted: true,
+        rate: 1.0,
+        start_hint: resume,
+        replay: resume <= 0.5,
+        loading: true,
+        ..Default::default()
+    };
+    state.screen = crate::Screen::Player;
+    load(state);
 }
 
 fn build_player(state: &mut State) {
@@ -213,6 +274,121 @@ fn seek_to(state: &mut State, target: f64) {
         state.playback.loading = true;
         load(state);
     }
+}
+
+pub fn replay(state: &mut State) {
+    save(state);
+    crate::hls::unmount_video();
+    state.playback.ended = false;
+    state.playback.surface = false;
+    state.playback.start_hint = 0.0;
+    state.playback.position = 0.0;
+    state.playback.replay = true;
+    state.playback.countdown_until = 0.0;
+    state.playback.countdown_seconds = 0.0;
+    state.playback.loading = true;
+    load(state);
+}
+
+fn end_card(state: &State, kit: &Kit) -> El {
+    let next = state.playback.next_episode.clone();
+    let mut buttons = row().gap(8.0).items_center();
+    if let Some(next) = next.clone() {
+        buttons = buttons.child(
+            Button::new("Play next")
+                .variant(ButtonVariant::Submit)
+                .on_press(move |state: &mut State| open_episode(state, &next))
+                .build(kit),
+        );
+    }
+    if state.playback.countdown_seconds > 0.0 {
+        buttons = buttons.child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|state: &mut State| {
+                    state.playback.countdown_until = 0.0;
+                    state.playback.countdown_seconds = 0.0;
+                })
+                .build(kit),
+        );
+    }
+    buttons = buttons
+        .child(
+            Button::new("Replay")
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut State| replay(state))
+                .build(kit),
+        )
+        .child(
+            Button::new("Back to library")
+                .variant(ButtonVariant::GhostMuted)
+                .on_press(|state: &mut State| state.screen = crate::Screen::Library)
+                .build(kit),
+        );
+    let countdown = if state.playback.countdown_seconds > 0.0 {
+        format!(
+            "Next episode in {:.0}s",
+            state.playback.countdown_seconds.ceil()
+        )
+    } else {
+        String::new()
+    };
+    col()
+        .items_center()
+        .gap(8.0)
+        .child(
+            text("Playback finished".to_string())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .child(
+            text(
+                next.map(|episode| episode.label())
+                    .unwrap_or_else(|| "No next episode".to_string()),
+            )
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
+        )
+        .child(text(countdown).font(kit.ty.small).color(kit.c.text_faint))
+        .child(buttons)
+}
+
+fn queue_panel(state: &State, kit: &Kit) -> El {
+    let mut list = col()
+        .w_full()
+        .gap(4.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(
+            text("Play queue".to_string())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        );
+    if state.playback.queue.is_empty() {
+        list = list.child(
+            text("No episodes in this queue".to_string())
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
+    for episode in &state.playback.queue {
+        let episode = episode.clone();
+        let active = state.playback.item_id.as_deref() == Some(episode.id.as_str());
+        list = list.child(
+            Button::new(episode.label())
+                .variant(if active {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |state: &mut State| open_episode(state, &episode))
+                .build(kit),
+        );
+    }
+    list
 }
 
 fn settings_panel(state: &State, kit: &Kit) -> El {
@@ -440,6 +616,14 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                         .build(kit),
                 )
                 .child(
+                    Button::new("Queue")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(|state: &mut State| {
+                            state.playback.queue_open = !state.playback.queue_open;
+                        })
+                        .build(kit),
+                )
+                .child(
                     Button::new("Settings")
                         .variant(ButtonVariant::GhostMuted)
                         .on_press(|state: &mut State| {
@@ -459,7 +643,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .on_layout(|_: &mut State, rect: [f32; 4]| {
             crate::hls::set_video_rect(rect[0], rect[1], rect[2], rect[3]);
         });
-    if !surface {
+    if state.playback.ended {
+        video = video.center().child(end_card(state, kit));
+    } else if !surface {
         video = video.center().child(
             col()
                 .gap(4.0)
@@ -721,6 +907,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .child(controls);
     if state.playback.settings_open {
         layout = layout.child(settings_panel(state, kit));
+    }
+    if state.playback.queue_open {
+        layout = layout.child(queue_panel(state, kit));
     }
     layout
         .child(rate_row)

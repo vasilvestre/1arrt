@@ -184,6 +184,22 @@ impl Default for PlayerSettings {
     }
 }
 
+#[derive(Default, Clone)]
+pub struct QueueEpisode {
+    pub id: String,
+    pub title: String,
+    pub season: i64,
+    pub episode: i64,
+    pub resume_seconds: f64,
+    pub watched: bool,
+}
+
+impl QueueEpisode {
+    pub fn label(&self) -> String {
+        format!("S{} E{} · {}", self.season, self.episode, self.title)
+    }
+}
+
 #[derive(Default)]
 pub struct PlaybackState {
     pub item_id: Option<String>,
@@ -227,6 +243,14 @@ pub struct PlaybackState {
     pub error: Option<String>,
     pub loading: bool,
     pub settings_open: bool,
+    pub queue_open: bool,
+    pub queue: Vec<QueueEpisode>,
+    pub next_episode: Option<QueueEpisode>,
+    pub previous_episode: Option<QueueEpisode>,
+    pub ended: bool,
+    pub countdown_until: f64,
+    pub countdown_seconds: f64,
+    pub replay: bool,
 }
 
 impl PlaybackState {
@@ -1122,7 +1146,7 @@ fn disable_async_pipeline_warm() {
 /// Sample the web player's clock while it plays. The `<video>` element advances on its own, so
 /// without this the controls keep the position they had when the screen was last built.
 fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
-    if state.screen != Screen::Player || !state.playback.surface {
+    if state.screen != Screen::Player || (!state.playback.surface && !state.playback.ended) {
         return false;
     }
     let video_state = crate::hls::video_state();
@@ -1148,6 +1172,31 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
             return true;
         }
         tx.wake_after(std::time::Duration::from_millis(100));
+        return false;
+    }
+    if video_state == "ended" && !state.playback.ended {
+        state.playback.ended = true;
+        state.playback.surface = false;
+        crate::hls::set_video_rect(0.0, 0.0, 0.0, 0.0);
+        if state.player_settings.autoplay_next && state.playback.next_episode.is_some() {
+            state.playback.countdown_until = clock + 10.0;
+            state.playback.countdown_seconds = 10.0;
+            tx.wake_after(std::time::Duration::from_millis(200));
+        }
+        return true;
+    }
+    if state.playback.ended {
+        if state.playback.countdown_until > 0.0 {
+            state.playback.countdown_seconds = (state.playback.countdown_until - clock).max(0.0);
+            if clock >= state.playback.countdown_until {
+                if let Some(next) = state.playback.next_episode.clone() {
+                    crate::screens::player::open_episode(state, &next);
+                    return true;
+                }
+            }
+            tx.wake_after(std::time::Duration::from_millis(200));
+            return true;
+        }
         return false;
     }
     let relative = crate::hls::video_time();

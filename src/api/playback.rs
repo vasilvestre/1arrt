@@ -143,6 +143,72 @@ pub(crate) struct TranscodeStatusQuery {
     position: Option<f64>,
 }
 
+pub(crate) async fn play_queue(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let current = sqlx::query(
+        "SELECT e.series_id
+         FROM episodes e
+         JOIN media_items m ON m.path = e.path
+         WHERE m.id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| ApiError::from(Error::Db(error.to_string())))?;
+    let Some(current) = current else {
+        return Ok(Json(
+            json!({"current": null, "next": null, "previous": null, "queue": []}),
+        ));
+    };
+    let series_id: String = current.get("series_id");
+    let rows = sqlx::query(
+        "SELECT e.id, e.season, e.episode, e.title, e.path,
+                m.id AS item_id,
+                COALESCE(p.position_seconds, 0.0) AS resume_seconds,
+                COALESCE(p.watched, 0) AS watched
+         FROM episodes e
+         JOIN media_items m ON m.path = e.path
+         LEFT JOIN playback_state p ON p.item_id = m.id
+         WHERE e.series_id = ?
+         ORDER BY e.season, e.episode",
+    )
+    .bind(&series_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| ApiError::from(Error::Db(error.to_string())))?;
+    let episodes: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String, _>("item_id"),
+                "episode_id": row.get::<String, _>("id"),
+                "title": row.get::<String, _>("title"),
+                "season": row.get::<i64, _>("season"),
+                "episode": row.get::<i64, _>("episode"),
+                "resume_seconds": row.get::<f64, _>("resume_seconds"),
+                "watched": row.get::<i64, _>("watched") != 0,
+            })
+        })
+        .collect();
+    let index = episodes
+        .iter()
+        .position(|episode| episode["id"].as_str() == Some(id.as_str()));
+    let current = index.map(|index| episodes[index].clone());
+    let next = index.and_then(|index| episodes.get(index + 1).cloned());
+    let previous = index
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| episodes.get(index).cloned());
+    Ok(Json(json!({
+        "current": current,
+        "next": next,
+        "previous": previous,
+        "queue": episodes,
+    })))
+}
+
 pub(crate) async fn playback_status(
     State(s): State<AppState>,
     Path(id): Path<String>,

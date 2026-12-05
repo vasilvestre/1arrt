@@ -293,7 +293,9 @@ export function unmountVideo() {
 }
 
 export function setVideoRect(x, y, w, h) {
-    lastRect = [x, y, w, h];
+    // Hiding the surface keeps the last real rectangle so the next mounted video
+    // appears in the same place without waiting for another layout pass.
+    if (w > 0 && h > 0) lastRect = [x, y, w, h];
     if (!videoEl) return;
     videoEl.style.left = `${x}px`;
     videoEl.style.top = `${y}px`;
