@@ -2,11 +2,15 @@
 
 Last updated: 2026-12-05.
 
+## Server version
+
+The adapter reports `12.4.0` as `Version` on `/System/Info` and `/System/Info/Public`. Jellyfin Web and the mobile apps refuse servers below their own minimum version, and an older value shows the "This server needs to be updated" alert. Set `ONERARRT_JELLYFIN_VERSION` to advertise another version without a rebuild.
+
 ## Protocol features
 
 | Feature | Status | Evidence |
 |---|---|---|
-| System info and ping | Done | `tests/jellyfin_compat.rs` |
+| System info and ping | Done | `tests/jellyfin_compat.rs`; reports a current `Version` |
 | Login by name and current user | Done | `tests/jellyfin_compat.rs` |
 | Item list, latest, counts and detail | Done | `tests/jellyfin_compat.rs` |
 | Similar items, persons and genres | Done | `tests/jellyfin_compat.rs` |

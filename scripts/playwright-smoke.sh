@@ -6,7 +6,7 @@ if ! command -v npx >/dev/null; then
     echo "npx is required: install Node.js first" >&2
     exit 2
 fi
-cd tests/playwright
+cd e2e/playwright
 if [ ! -d node_modules ]; then
     npm install
     npx playwright install chromium

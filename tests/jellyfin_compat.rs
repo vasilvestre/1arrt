@@ -32,6 +32,16 @@ async fn system_info_and_public() {
     let v = body_json(res).await;
     assert!(v["Id"].is_string());
     assert_eq!(v["ServerName"], "onerarrt");
+    let version = v["Version"].as_str().expect("version string");
+    let major: u32 = version
+        .split('.')
+        .next()
+        .and_then(|part| part.parse().ok())
+        .expect("major version");
+    assert!(
+        major >= 10,
+        "Jellyfin clients reject old versions: {version}"
+    );
 
     let app = jellyfin::router();
     let res = app
@@ -46,6 +56,7 @@ async fn system_info_and_public() {
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_json(res).await;
     assert_eq!(v["StartupWizardCompleted"], true);
+    assert!(v["Version"].as_str().is_some_and(|value| !value.is_empty()));
 }
 
 #[tokio::test]

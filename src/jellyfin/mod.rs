@@ -187,10 +187,19 @@ async fn session_capabilities() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+/// Version advertised to Jellyfin clients.
+///
+/// Jellyfin Web and the mobile apps refuse servers older than their own
+/// minimum, so the adapter reports a current protocol version. Set
+/// `ONERARRT_JELLYFIN_VERSION` to pin another value.
+pub fn server_version() -> String {
+    std::env::var("ONERARRT_JELLYFIN_VERSION").unwrap_or_else(|_| "12.4.0".to_string())
+}
+
 async fn system_info(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
     Json(json!({
         "ServerName": "onerarrt",
-        "Version": "0.1.0",
+        "Version": server_version(),
         "Id": server_id(),
     }))
 }
@@ -198,7 +207,7 @@ async fn system_info(State(_s): State<JellyfinState>) -> Json<serde_json::Value>
 async fn system_info_public(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
     Json(json!({
         "ServerName": "onerarrt",
-        "Version": "0.1.0",
+        "Version": server_version(),
         "Id": server_id(),
         "StartupWizardCompleted": true,
     }))

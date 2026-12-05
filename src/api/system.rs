@@ -253,12 +253,16 @@ pub(crate) async fn capabilities(State(s): State<AppState>) -> Json<serde_json::
     let tmdb_configured = s.tmdb.is_some();
     #[cfg(not(feature = "media"))]
     let tmdb_configured = false;
+    // The UI reads `capabilities` to hide screens the build does not serve.
+    // Keep it in step with the routes registered in `api::router_with_state`.
     Json(serde_json::json!({
-        "features": [
-            "scan", "rebuild_index", "indexers", "search", "requests",
-            "confirmations", "downloads", "metadata", "items", "stats"
-        ],
         "enabled_features": crate::features::enabled_features(),
+        "capabilities": {
+            "media": crate::features::enabled(crate::features::MEDIA),
+            "arr": crate::features::enabled(crate::features::ARR),
+            "platform": crate::features::enabled(crate::features::PLATFORM),
+            "rrffmpeg": crate::features::enabled(crate::features::RRFFMPEG),
+        },
         "tmdb_configured": tmdb_configured,
         "download_client_configured": download_client_configured,
         "completed_downloads": s.completed_downloads.lock().unwrap().clone(),

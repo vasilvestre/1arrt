@@ -141,7 +141,7 @@ Last updated: 2026-12-05.
 
 | Feature | Status | Notes |
 |---|---|---|
-| REST endpoints | Done | Jellyfin core items/sessions/playback + `/api/v3` + Seerr with tests; optional endpoints tracked in the client matrix |
+| REST endpoints | Done | Jellyfin core items/sessions/playback + `/api/v3` + Seerr with tests; `/System/Info` reports `12.4.0` (override `ONERARRT_JELLYFIN_VERSION`) |
 | WebSocket | Done | `/socket` upgrade + session/scan events + keepalive + test |
 | DLNA | Blocked | direct play per container + ConnectionManager/GetProtocolInfo + tests; transcoding needs a real DLNA client, none on this host |
 

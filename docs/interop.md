@@ -63,7 +63,7 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 
 ### 4.1 Jellyfin/Emby adapter (src/jellyfin)
 
-- REST endpoints: `/System/Info`, `/Users/AuthenticateByName`, `/Items`, `/Videos/{id}/master.m3u8`, images, sessions, playback reporting.
+- REST endpoints: `/System/Info`, `/Users/AuthenticateByName`, `/Items`, `/Videos/{id}/master.m3u8`, images, sessions, playback reporting. `/System/Info` reports `12.4.0` so clients do not show an update alert; override with `ONERARRT_JELLYFIN_VERSION`.
 - WebSocket: `/socket` for session and library events.
 - Emby-compatible subset for Emby clients.
 - Goal: Jellyfin/Emby clients (web, mobile, TV) work unchanged. Status: the adapter contract is tested. No real client has been run yet, so the client matrix is blocked.
@@ -113,7 +113,7 @@ Because one app owns everything, some features collapse:
 
 - Unit tests for naming, scoring, import safety, matching.
 - Wiremock tests for indexers and download clients.
-- Playwright smoke tests for UI. The specs live in `tests/playwright/`. Run them against a live server with `./scripts/playwright-smoke.sh`. They need Node and Chromium, so `./check.sh` does not run them.
+- Playwright smoke tests for UI. The specs live in `e2e/playwright/`. Run them against a live server with `./scripts/playwright-smoke.sh`. They need Node and Chromium, so `./check.sh` does not run them.
 - Jellyfin client compatibility matrix (docs/jellyfin-compat.md). The protocol matrix is current; the client rows are blocked until a real client runs.
 - Benchmark: 20k files scan under 60s, idle RSS under 120MB.
 - Hardware encode test: `cargo test --test playback_hls hardware_encoder_writes_playlist_when_available -- --ignored`. It runs a real HLS transcode and is excluded from the default suite to avoid GPU contention.
