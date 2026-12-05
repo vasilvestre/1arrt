@@ -237,14 +237,42 @@ impl Access {
             check_safe(&parsed)?;
         }
         let mut ls = self.listeners.lock().await;
+        // Release listeners that the new settings drop before binding new
+        // ones. Moving from 127.0.0.1:8096 to 0.0.0.0:8096 otherwise fails
+        // with "address already in use" because the wildcard covers the old
+        // socket.
+        let removed: Vec<SocketAddr> = ls
+            .keys()
+            .copied()
+            .filter(|a| !parsed.addrs.contains(a))
+            .collect();
+        for a in &removed {
+            if let Some(handle) = ls.remove(a) {
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
         let mut fresh = Vec::new();
         if self.app.get().is_some() {
             for a in &parsed.addrs {
-                if !ls.contains_key(a) {
-                    let l = tokio::net::TcpListener::bind(a)
-                        .await
-                        .map_err(|e| format!("cannot listen on {a}: {e}"))?;
-                    fresh.push((*a, l));
+                if ls.contains_key(a) {
+                    continue;
+                }
+                match tokio::net::TcpListener::bind(a).await {
+                    Ok(l) => fresh.push((*a, l)),
+                    Err(error) => {
+                        // Put the removed listeners back so a rejected update
+                        // leaves the server reachable.
+                        drop(fresh);
+                        if let Some(app) = self.app.get() {
+                            for old in &removed {
+                                if let Ok(l) = tokio::net::TcpListener::bind(old).await {
+                                    ls.insert(*old, spawn_serve(l, app.clone()));
+                                }
+                            }
+                        }
+                        return Err(format!("cannot listen on {a}: {error}"));
+                    }
                 }
             }
         }
