@@ -1,5 +1,5 @@
 /* @ts-self-types="./app.d.ts" */
-import { createHlsSource, disposeHlsSource, setHlsPlayhead } from './snippets/onerarrt-ui-eccfd61b97fd76db/src/hls.js';
+import { createHlsSource, disposeHlsSource, hlsBuffered, setHlsPlayhead } from './snippets/onerarrt-ui-eccfd61b97fd76db/src/hls.js';
 import { announceA11y, claimPickedFile, claimWebFile, focusA11y, mount, openFilePicker, pastedImage, releasePickedFile, releaseWebFile, scheduleA11yIdle, scheduleA11y, scheduleTouchHoldConfirm, showMenu, syncA11y, syncCopy, syncDropClaimed, syncDrop, syncFamilies, syncGesture, syncKeepAwake, syncKey, syncMediaKeys, syncPage, syncScrollX, syncSecondary, syncWebImages, syncWheel, sync } from './snippets/rune-bcdf3621eaa7cec8/src/platform/web/bridge.js';
 import { putCpuRect } from './snippets/rune-bcdf3621eaa7cec8/src/platform/web/cpu_canvas.js';
 import { dispatchGpuFallback, gpuSummary, watchGpu, watchWebglContext } from './snippets/rune-bcdf3621eaa7cec8/src/platform/web/health.js';
@@ -1122,6 +1122,10 @@ function __wbg_get_imports() {
         },
         __wbg_height_fc97e1a0c2e7331f: function(arg0) {
             const ret = arg0.height;
+            return ret;
+        },
+        __wbg_hlsBuffered_42e6b42acbb592ae: function(arg0, arg1) {
+            const ret = hlsBuffered(getStringFromWasm0(arg0, arg1));
             return ret;
         },
         __wbg_includes_9b0dfa946c313621: function(arg0, arg1, arg2) {

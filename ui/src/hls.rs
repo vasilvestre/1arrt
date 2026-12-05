@@ -10,6 +10,9 @@ extern "C" {
     #[wasm_bindgen(js_name = setHlsPlayhead)]
     pub fn set_hls_playhead(source_url: &str, seconds: f64);
 
+    #[wasm_bindgen(js_name = hlsBuffered)]
+    pub fn hls_buffered(source_url: &str) -> f64;
+
     #[wasm_bindgen(js_name = disposeHlsSource)]
     pub fn dispose_hls_source(source_url: &str);
 }
@@ -22,6 +25,11 @@ pub fn create_hls_source(playlist_url: &str, _duration: f64) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn set_hls_playhead(_source_url: &str, _seconds: f64) {}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn hls_buffered(_source_url: &str) -> f64 {
+    0.0
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn dispose_hls_source(_source_url: &str) {}

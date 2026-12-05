@@ -171,6 +171,8 @@ pub struct PlaybackState {
     pub duration: f64,
     /// Seconds of media the server has already encoded into complete HLS segments.
     pub buffered: f64,
+    /// Seconds of the current session the browser has appended to its SourceBuffer.
+    pub client_buffered: f64,
     /// Next clock time at which `poll` should refresh the encoded duration.
     pub status_tick: f64,
     pub resume_seconds: f64,
@@ -1097,6 +1099,11 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     }
     if let Some(source) = &state.playback.hls_source {
         crate::hls::set_hls_playhead(source, relative);
+        let client_buffered = crate::hls::hls_buffered(source);
+        if (client_buffered - state.playback.client_buffered).abs() > 0.5 {
+            state.playback.client_buffered = client_buffered;
+            changed = true;
+        }
     }
     if (position - state.playback.position).abs() > 0.05 {
         state.playback.position = position;

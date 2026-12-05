@@ -239,3 +239,8 @@ function pickMime() {
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+export function hlsBuffered(url) {
+    const state = sources.get(url);
+    return state ? state.fetchedEnd : 0;
+}

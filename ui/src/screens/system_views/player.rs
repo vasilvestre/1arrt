@@ -91,6 +91,7 @@ fn apply_info(state: &mut State, body: &str) {
         .unwrap_or(0.0);
     state.playback.buffered =
         state.playback.base + value["encoded_seconds"].as_f64().unwrap_or(0.0);
+    state.playback.client_buffered = 0.0;
     state.playback.status_tick = 0.0;
     state.playback.resume_seconds = value["resume_seconds"].as_f64().unwrap_or(0.0);
     state.playback.position = state.playback.base;
@@ -393,10 +394,12 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         })
         .build(kit);
 
+    let client_buffered = (state.playback.base + state.playback.client_buffered).min(buffered);
     let time_label = text(format!(
-        "{} / {} · {} ready",
+        "{} / {} · {} buf · {} enc",
         format_time(current),
         format_time(duration),
+        format_time(client_buffered),
         format_time(buffered)
     ))
     .font(kit.ty.small)
