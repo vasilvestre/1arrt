@@ -12,9 +12,8 @@ use std::net::SocketAddr;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-async fn app() -> (Router, TempDir) {
-    let dir = TempDir::new().unwrap();
-    let cfg = Config {
+fn test_config(dir: &TempDir) -> Config {
+    Config {
         bind: "127.0.0.1:0".into(),
         roots: Roots::default(),
         database: Database {
@@ -24,7 +23,12 @@ async fn app() -> (Router, TempDir) {
         tmdb_api_key: None,
         access: None,
         completed_downloads: None,
-    };
+    }
+}
+
+async fn app() -> (Router, TempDir) {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
     db::migrate(&cfg).await.unwrap();
     let pool = db::connect(&cfg).await.unwrap();
     let router = web::router(AppState::default(), pool, Metrics::new().unwrap());
@@ -177,4 +181,54 @@ async fn reset_returns_to_the_seed() {
         call(&app, "8.8.8.8", get("/healthz")).await.status(),
         StatusCode::OK
     );
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+async fn status(port: u16) -> Option<u16> {
+    let url = format!("http://127.0.0.1:{port}/healthz");
+    reqwest::get(url).await.ok().map(|r| r.status().as_u16())
+}
+
+#[tokio::test]
+async fn changing_listen_addresses_rebinds_live_and_keeps_old_ones_on_failure() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    let (first, second) = (free_port(), free_port());
+    let mut seed = cfg.clone();
+    seed.bind = format!("127.0.0.1:{first}");
+    let access = web::access::Access::load(pool.clone(), &seed).await;
+    let app = web::router_with_access(
+        AppState::default(),
+        pool,
+        Metrics::new().unwrap(),
+        access.clone(),
+    );
+    access.start(app.clone()).await.unwrap();
+    assert_eq!(status(first).await, Some(200));
+
+    let body = |port: u16| format!(r#"{{"listen":["127.0.0.1:{port}"]}}"#);
+    let r = call(&app, "127.0.0.1", save(&body(second))).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(status(second).await, Some(200));
+    assert_eq!(
+        status(first).await,
+        None,
+        "dropped address must stop answering"
+    );
+
+    // A bind that fails leaves the current listener untouched.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = taken.local_addr().unwrap().port();
+    let r = call(&app, "127.0.0.1", save(&body(busy))).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(status(second).await, Some(200));
 }

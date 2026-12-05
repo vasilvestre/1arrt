@@ -241,6 +241,8 @@ impl Access {
         // ones. Moving from 127.0.0.1:8096 to 0.0.0.0:8096 otherwise fails
         // with "address already in use" because the wildcard covers the old
         // socket.
+        // ponytail: aborting stops accepting; open keep-alive connections
+        // finish, but every request is still checked by the middleware.
         let removed: Vec<SocketAddr> = ls
             .keys()
             .copied()
@@ -253,7 +255,7 @@ impl Access {
             }
         }
         let mut fresh = Vec::new();
-        if self.app.get().is_some() {
+        if let Some(app) = self.app.get() {
             for a in &parsed.addrs {
                 if ls.contains_key(a) {
                     continue;
@@ -264,11 +266,9 @@ impl Access {
                         // Put the removed listeners back so a rejected update
                         // leaves the server reachable.
                         drop(fresh);
-                        if let Some(app) = self.app.get() {
-                            for old in &removed {
-                                if let Ok(l) = tokio::net::TcpListener::bind(old).await {
-                                    ls.insert(*old, spawn_serve(l, app.clone()));
-                                }
+                        for old in &removed {
+                            if let Ok(l) = tokio::net::TcpListener::bind(old).await {
+                                ls.insert(*old, spawn_serve(l, app.clone()));
                             }
                         }
                         return Err(format!("cannot listen on {a}: {error}"));
@@ -288,22 +288,13 @@ impl Access {
         query.execute(&self.pool).await.map_err(|e| e.to_string())?;
         *self.cur.write().unwrap() = Current {
             settings: new,
-            parsed: parsed.clone(),
+            parsed,
             source,
         };
         if let Some(app) = self.app.get() {
             for (a, l) in fresh {
                 ls.insert(a, spawn_serve(l, app.clone()));
             }
-            // ponytail: aborting stops accepting; open keep-alive connections
-            // finish, but every request is still checked by the middleware.
-            ls.retain(|a, h| {
-                let keep = parsed.addrs.contains(a);
-                if !keep {
-                    h.abort();
-                }
-                keep
-            });
         }
         Ok(())
     }
@@ -323,7 +314,7 @@ pub fn routes(access: Arc<Access>) -> Router {
         .with_state(access)
 }
 
-async fn view(a: &Access) -> serde_json::Value {
+fn view(a: &Access) -> serde_json::Value {
     let c = a.cur.read().unwrap();
     let s = &c.settings;
     let interfaces: Vec<_> = if_addrs::get_if_addrs()
@@ -345,7 +336,7 @@ async fn view(a: &Access) -> serde_json::Value {
 }
 
 async fn show(State(a): State<Arc<Access>>) -> Json<serde_json::Value> {
-    Json(view(&a).await)
+    Json(view(&a))
 }
 
 #[derive(Deserialize)]
@@ -399,7 +390,7 @@ async fn update(
     let outcome = result.as_ref().map(|_| "ok").unwrap_or("rejected");
     crate::api::system::insert_audit(&a.pool, "access.update", None, "ui", outcome).await;
     result.map_err(bad)?;
-    Ok(Json(view(&a).await))
+    Ok(Json(view(&a)))
 }
 
 async fn reset(State(a): State<Arc<Access>>) -> Result<Json<serde_json::Value>, ApiErr> {
@@ -407,7 +398,7 @@ async fn reset(State(a): State<Arc<Access>>) -> Result<Json<serde_json::Value>, 
     let result = a.apply(seed, a.seed_source, false).await;
     crate::api::system::insert_audit(&a.pool, "access.reset", None, "ui", "ok").await;
     result.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(view(&a).await))
+    Ok(Json(view(&a)))
 }
 
 /// Last entry of `X-Forwarded-For`: the one our trusted proxy appended.
