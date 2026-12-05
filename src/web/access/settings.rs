@@ -1,40 +1,11 @@
 //! The stored settings and their validation.
 
 use ipnet::IpNet;
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 
-const LOCAL: &str = "127.0.0.1:8096";
-
-/// Stored settings. Also the shape of `[access]` in config.toml.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    /// `ip:port` addresses to listen on. Empty means the `bind` setting.
-    pub listen: Vec<String>,
-    /// CIDRs (or single IPs) allowed to connect. Empty means no IP filter.
-    pub allow_ips: Vec<String>,
-    /// Proxies whose `X-Forwarded-For` and identity headers are believed.
-    /// Loopback is always trusted.
-    pub trusted_proxies: Vec<String>,
-    pub basic_user: Option<String>,
-    /// Argon2 hash of the basic auth password. Never sent to the UI.
-    #[serde(alias = "basic_password_hash")]
-    pub basic_hash: Option<String>,
-    /// Also require basic auth on Jellyfin-compatible routes (breaks clients).
-    pub basic_jellyfin: bool,
-}
-
-impl Settings {
-    pub(super) fn local() -> Self {
-        Self {
-            listen: vec![LOCAL.to_string()],
-            ..Self::default()
-        }
-    }
-}
+pub use crate::config::AccessSettings as Settings;
 
 pub(super) struct Parsed {
     pub(super) addrs: Vec<SocketAddr>,

@@ -92,6 +92,27 @@ impl Access {
         self.cur.read().unwrap().parsed.clone()
     }
 
+    pub(super) fn view(&self) -> serde_json::Value {
+        let c = self.cur.read().unwrap();
+        let s = &c.settings;
+        let interfaces: Vec<_> = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| !i.is_loopback() && i.ip().is_ipv4())
+            .map(|i| serde_json::json!({ "name": i.name, "ip": i.ip().to_string() }))
+            .collect();
+        serde_json::json!({
+            "source": c.source,
+            "listen": s.listen,
+            "allow_ips": s.allow_ips,
+            "trusted_proxies": s.trusted_proxies,
+            "basic_user": s.basic_user,
+            "basic_password_set": s.basic_hash.is_some(),
+            "basic_jellyfin": s.basic_jellyfin,
+            "interfaces": interfaces,
+        })
+    }
+
     /// Bind every configured address and start serving `app` on them.
     pub async fn start(&self, app: Router) -> anyhow::Result<()> {
         let _ = self.app.set(app.clone());

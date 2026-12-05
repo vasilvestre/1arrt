@@ -883,12 +883,22 @@ async fn legacy_sqlite_import_reads_sonarr_items_and_profiles() {
         .execute(&legacy)
         .await
         .unwrap();
+    sqlx::query("CREATE TABLE QualityDefinitions (Quality INTEGER, Title TEXT)")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO QualityDefinitions VALUES (1,'SDTV'),(8,'WEBDL-480p'),(4,'HDTV-720p'),(3,'WEBDL-1080p'),(18,'WEBDL-2160p')",
+    )
+    .execute(&legacy)
+    .await
+    .unwrap();
     sqlx::query("CREATE TABLE QualityProfiles (Name TEXT, Items TEXT)")
         .execute(&legacy)
         .await
         .unwrap();
     sqlx::query(
-        r#"INSERT INTO QualityProfiles VALUES ('Legacy HD', '[{"quality":{"name":"Bluray-1080p"}},{"quality":{"name":"WEBDL-720p"}}]')"#,
+        r#"INSERT INTO QualityProfiles VALUES ('Legacy HD', '[{"quality":1,"items":[],"allowed":true},{"quality":8,"items":[],"allowed":true},{"quality":4,"items":[],"allowed":false},{"id":1000,"name":"WEB 1080p","items":[{"quality":3,"items":[],"allowed":true}],"allowed":true},{"quality":18,"items":[],"allowed":false}]')"#,
     )
     .execute(&legacy)
     .await
@@ -920,11 +930,12 @@ async fn legacy_sqlite_import_reads_sonarr_items_and_profiles() {
         .await
         .unwrap();
     assert_eq!(kind, "Series");
-    let body: String = sqlx::query_scalar("SELECT body FROM profiles WHERE name='Legacy HD'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(body.contains("allowed = [\"720p\", \"1080p\"]"));
+    let body: String =
+        sqlx::query_scalar("SELECT body FROM profiles WHERE name='Sonarr: Legacy HD'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(body.contains("allowed = [\"480p\", \"1080p\"]"));
 }
 
 #[tokio::test]
@@ -943,6 +954,12 @@ async fn legacy_sqlite_import_reads_prowlarr_and_jellyfin() {
     .execute(&prowlarr)
     .await
     .unwrap();
+    sqlx::query(
+        r#"INSERT INTO Indexers VALUES ('no-base-url', 'Cardigann', '{"definitionFile":"example"}')"#,
+    )
+    .execute(&prowlarr)
+    .await
+    .unwrap();
     prowlarr.close().await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
@@ -954,6 +971,7 @@ async fn legacy_sqlite_import_reads_prowlarr_and_jellyfin() {
     .await
     .unwrap();
     assert_eq!(summary.indexers, 1);
+    assert_eq!(summary.skipped, 1);
 
     let path = "/media/jellyfin-movie.mkv";
     sqlx::query(
@@ -1013,6 +1031,73 @@ async fn legacy_sqlite_import_reads_prowlarr_and_jellyfin() {
             .unwrap();
     assert!((seconds - 30.0).abs() < 0.01);
     assert_eq!(watched, 1);
+}
+
+#[tokio::test]
+async fn legacy_sqlite_import_reads_radarr_metadata_join() {
+    let (dir, pool, _app) = app().await;
+    let file = dir.path().join("radarr.db");
+    let legacy = legacy_db(&file).await;
+    sqlx::query("CREATE TABLE Movies (Id INTEGER, Path TEXT, MovieMetadataId INTEGER)")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE MovieMetadata (Id INTEGER, TmdbId INTEGER, Title TEXT, Year INTEGER)",
+    )
+    .execute(&legacy)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO Movies VALUES (1, '/films/Joined Movie (2022)', 10); INSERT INTO MovieMetadata VALUES (10, 42, 'Joined Movie', 2022)",
+    )
+    .execute(&legacy)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE QualityDefinitions (Quality INTEGER, Title TEXT)")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO QualityDefinitions VALUES (4,'HDTV-720p'),(3,'WEBDL-1080p')")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE QualityProfiles (Name TEXT, Items TEXT)")
+        .execute(&legacy)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"INSERT INTO QualityProfiles VALUES ('HD 720p', '[{"quality":4,"items":[],"allowed":true},{"quality":3,"items":[],"allowed":false}]')"#,
+    )
+    .execute(&legacy)
+    .await
+    .unwrap();
+    legacy.close().await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let summary = onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Radarr,
+        &file,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.items, 1);
+    assert_eq!(summary.profiles, 1);
+
+    let (kind, title, year): (String, String, i64) =
+        sqlx::query_as("SELECT kind, title, year FROM media_items LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kind, "Movie");
+    assert_eq!(title, "Joined Movie");
+    assert_eq!(year, 2022);
+    let body: String = sqlx::query_scalar("SELECT body FROM profiles WHERE name='Radarr: HD 720p'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(body.contains("allowed = [\"720p\"]"));
 }
 
 #[tokio::test]

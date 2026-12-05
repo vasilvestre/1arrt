@@ -217,7 +217,7 @@ Last updated: 2026-12-05.
 | Sonarr/Radarr JSON import | Done | `onerarrt import-legacy --source sonarr|radarr --file export.json` writes catalog rows + test |
 | Prowlarr JSON import | Done | indexer rows from JSON export + test |
 | Direct SQLite migration | Done | Sonarr/Radarr/Prowlarr/Jellyfin SQLite read-only import + tests |
-| Quality profile/custom format import | Done | legacy quality names mapped to profiles + custom format names/scores + tests |
+| Quality profile/custom format import | Done | numeric quality ids resolved, `allowed` respected, source-prefixed names, custom format names; tested against real Sonarr/Radarr DBs |
 | User and watched-state import | Done | Jellyfin users + path-matched resume/watched state + tests |
 | Playwright UI smoke tests | Done | `scripts/playwright-smoke.sh` + specs; 6 tests pass against a live server; needs Node, so not in `check.sh` |
 | Jellyfin client compatibility matrix | Blocked | protocol matrix in `docs/jellyfin-compat.md`; needs a real client, none on this host |

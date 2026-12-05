@@ -20,29 +20,8 @@ pub fn routes(access: Arc<Access>) -> Router {
         .with_state(access)
 }
 
-fn view(a: &Access) -> serde_json::Value {
-    let c = a.cur.read().unwrap();
-    let s = &c.settings;
-    let interfaces: Vec<_> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|i| !i.is_loopback() && i.ip().is_ipv4())
-        .map(|i| serde_json::json!({ "name": i.name, "ip": i.ip().to_string() }))
-        .collect();
-    serde_json::json!({
-        "source": c.source,
-        "listen": s.listen,
-        "allow_ips": s.allow_ips,
-        "trusted_proxies": s.trusted_proxies,
-        "basic_user": s.basic_user,
-        "basic_password_set": s.basic_hash.is_some(),
-        "basic_jellyfin": s.basic_jellyfin,
-        "interfaces": interfaces,
-    })
-}
-
 async fn show(State(a): State<Arc<Access>>) -> Json<serde_json::Value> {
-    Json(view(&a))
+    Json(a.view())
 }
 
 #[derive(Deserialize)]
@@ -96,7 +75,7 @@ async fn update(
     let outcome = result.as_ref().map(|_| "ok").unwrap_or("rejected");
     crate::api::system::insert_audit(&a.pool, "access.update", None, "ui", outcome).await;
     result.map_err(bad)?;
-    Ok(Json(view(&a)))
+    Ok(Json(a.view()))
 }
 
 async fn reset(State(a): State<Arc<Access>>) -> Result<Json<serde_json::Value>, ApiErr> {
@@ -104,5 +83,5 @@ async fn reset(State(a): State<Arc<Access>>) -> Result<Json<serde_json::Value>, 
     let result = a.apply(seed, a.seed_source, false).await;
     crate::api::system::insert_audit(&a.pool, "access.reset", None, "ui", "ok").await;
     result.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(view(&a)))
+    Ok(Json(a.view()))
 }

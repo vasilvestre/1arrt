@@ -20,6 +20,15 @@ pub enum LegacyKind {
 }
 
 impl LegacyKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sonarr => "Sonarr",
+            Self::Radarr => "Radarr",
+            Self::Prowlarr => "Prowlarr",
+            Self::Jellyfin => "Jellyfin",
+        }
+    }
+
     fn media_kind(self) -> Option<&'static str> {
         match self {
             Self::Sonarr => Some("Series"),
@@ -37,6 +46,8 @@ pub struct ImportSummary {
     pub custom_formats: usize,
     pub users: usize,
     pub watched: usize,
+    /// Legacy rows that could not be imported (for example an indexer with no base URL).
+    pub skipped: usize,
 }
 
 /// Import a legacy JSON export or SQLite database into the catalog.
@@ -103,7 +114,7 @@ async fn import_json(
                 insert_item(tx, media_kind, title, entry["year"].as_i64(), &path).await?;
                 summary.items += 1;
             }
-            summary.profiles += import_json_profiles(tx, &value).await?;
+            summary.profiles += import_json_profiles(tx, kind, &value).await?;
             summary.custom_formats += import_json_custom_formats(tx, &value).await?;
         }
         LegacyKind::Prowlarr => {
@@ -182,12 +193,24 @@ async fn import_sqlite(
             let (query, kind_label) = if kind == LegacyKind::Sonarr {
                 ("SELECT Title, Year, Path FROM Series", "Series")
             } else {
-                ("SELECT Title, Year, Path FROM Movies", "Movie")
+                (
+                    "SELECT mm.Title AS Title, mm.Year AS Year, m.Path AS Path
+                     FROM Movies m JOIN MovieMetadata mm ON mm.Id = m.MovieMetadataId",
+                    "Movie",
+                )
             };
-            let rows = sqlx::query(query)
-                .fetch_all(&legacy)
-                .await
-                .map_err(|e| Error::Other(format!("{kind_label} table: {e}")))?;
+            // Older Radarr schemas keep Title on Movies. Fall back when the join
+            // is not available.
+            let rows = match sqlx::query(query).fetch_all(&legacy).await {
+                Ok(rows) => rows,
+                Err(_) if kind == LegacyKind::Radarr => {
+                    sqlx::query("SELECT Title, Year, Path FROM Movies")
+                        .fetch_all(&legacy)
+                        .await
+                        .map_err(|e| Error::Other(format!("{kind_label} table: {e}")))?
+                }
+                Err(e) => return Err(Error::Other(format!("{kind_label} table: {e}"))),
+            };
             for row in rows {
                 let title: String = row.try_get("Title").unwrap_or_default();
                 let title = title.trim();
@@ -209,7 +232,7 @@ async fn import_sqlite(
                 .await?;
                 summary.items += 1;
             }
-            summary.profiles += import_sqlite_profiles(tx, &legacy).await?;
+            summary.profiles += import_sqlite_profiles(tx, kind, &legacy).await?;
             summary.custom_formats += import_sqlite_custom_formats(tx, &legacy).await?;
         }
         LegacyKind::Prowlarr => {
@@ -227,6 +250,7 @@ async fn import_sqlite(
                 let settings: String = row.try_get("Settings").unwrap_or_default();
                 let base_url = find_json_string(&settings, "baseUrl").unwrap_or_default();
                 if base_url.is_empty() {
+                    summary.skipped += 1;
                     continue;
                 }
                 insert_indexer(
@@ -263,6 +287,7 @@ async fn import_sqlite(
 
 async fn import_json_profiles(
     tx: &mut Transaction<'_, Sqlite>,
+    kind: LegacyKind,
     value: &serde_json::Value,
 ) -> Result<usize, Error> {
     let mut written = 0;
@@ -272,9 +297,10 @@ async fn import_json_profiles(
             continue;
         }
         let mut names = Vec::new();
-        collect_names(&profile["items"], &mut names);
-        if let Some(body) = profile_toml(name, &names) {
-            insert_profile(tx, name, &body).await?;
+        collect_qualities(&profile["items"], true, &HashMap::new(), &mut names);
+        let profile_name = profile_name(kind, name);
+        if let Some(body) = profile_toml(&profile_name, &names) {
+            insert_profile(tx, &profile_name, &body).await?;
             written += 1;
         }
     }
@@ -299,6 +325,7 @@ async fn import_json_custom_formats(
 
 async fn import_sqlite_profiles(
     tx: &mut Transaction<'_, Sqlite>,
+    kind: LegacyKind,
     legacy: &SqlitePool,
 ) -> Result<usize, Error> {
     let Ok(rows) = sqlx::query("SELECT Name, Items FROM QualityProfiles")
@@ -307,20 +334,38 @@ async fn import_sqlite_profiles(
     else {
         return Ok(0);
     };
+    let quality_titles = quality_titles(legacy).await;
     let mut written = 0;
     for row in rows {
         let name: String = row.try_get("Name").unwrap_or_default();
         let items: String = row.try_get("Items").unwrap_or_default();
         let mut names = Vec::new();
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&items) {
-            collect_names(&value, &mut names);
+            collect_qualities(&value, true, &quality_titles, &mut names);
         }
-        if let Some(body) = profile_toml(name.trim(), &names) {
-            insert_profile(tx, name.trim(), &body).await?;
+        let profile_name = profile_name(kind, name.trim());
+        if let Some(body) = profile_toml(&profile_name, &names) {
+            insert_profile(tx, &profile_name, &body).await?;
             written += 1;
         }
     }
     Ok(written)
+}
+
+async fn quality_titles(legacy: &SqlitePool) -> HashMap<i64, String> {
+    let Ok(rows) = sqlx::query("SELECT Quality, Title FROM QualityDefinitions")
+        .fetch_all(legacy)
+        .await
+    else {
+        return HashMap::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let id = row.try_get::<i64, _>("Quality").ok()?;
+            let title = row.try_get::<String, _>("Title").ok()?;
+            Some((id, title))
+        })
+        .collect()
 }
 
 async fn import_sqlite_custom_formats(
@@ -583,21 +628,41 @@ fn find_string(value: &serde_json::Value, key: &str) -> Option<String> {
     }
 }
 
-fn collect_names(value: &serde_json::Value, out: &mut Vec<String>) {
+/// Collect the qualities a Servarr profile allows.
+///
+/// Items carry a numeric `quality` id (resolved through `QualityDefinitions`),
+/// a named group with nested `items`, and an `allowed` flag. A disallowed entry
+/// must not be added.
+fn collect_qualities(
+    value: &serde_json::Value,
+    parent_allowed: bool,
+    quality_titles: &HashMap<i64, String>,
+    out: &mut Vec<String>,
+) {
     match value {
-        serde_json::Value::Object(map) => {
-            for (key, child) in map {
-                if key == "name"
-                    && let Some(name) = child.as_str()
-                {
-                    out.push(name.to_string());
-                }
-                collect_names(child, out);
+        serde_json::Value::Object(object) => {
+            let allowed = parent_allowed
+                && object
+                    .get("allowed")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+            if !allowed {
+                return;
+            }
+            if let Some(name) = object.get("name").and_then(serde_json::Value::as_str) {
+                out.push(name.to_string());
+            } else if let Some(id) = object.get("quality").and_then(serde_json::Value::as_i64)
+                && let Some(title) = quality_titles.get(&id)
+            {
+                out.push(title.clone());
+            }
+            if let Some(children) = object.get("items") {
+                collect_qualities(children, allowed, quality_titles, out);
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                collect_names(item, out);
+                collect_qualities(item, parent_allowed, quality_titles, out);
             }
         }
         _ => {}
@@ -614,7 +679,7 @@ fn map_quality(name: &str) -> Option<&'static str> {
         Some("720p")
     } else if lower.contains("576") {
         Some("576p")
-    } else if lower.contains("480") {
+    } else if lower.contains("480") || lower.contains("sdtv") || lower.contains("dvd") {
         Some("480p")
     } else {
         None
@@ -630,6 +695,11 @@ fn quality_rank(quality: &str) -> u8 {
         "2160p" => 5,
         _ => 0,
     }
+}
+
+/// Keep Sonarr and Radarr profiles distinct when they share a name.
+fn profile_name(kind: LegacyKind, name: &str) -> String {
+    format!("{}: {name}", kind.label())
 }
 
 fn profile_toml(name: &str, qualities: &[String]) -> Option<String> {
