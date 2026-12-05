@@ -1,5 +1,5 @@
 use crate::{PlaybackState, State, format_time};
-use rune::{Cx, El, Player, PlayerState, SurfaceFit, col, el, row, text};
+use rune::{Cx, El, col, el, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Slider};
 
 const RATES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
@@ -25,9 +25,7 @@ pub fn open(state: &mut State, item_id: String) {
     } else {
         state.playback.speed.clone()
     };
-    if let Some(source) = state.playback.hls_source.take() {
-        crate::hls::dispose_hls_source(&source);
-    }
+    crate::hls::unmount_video();
     state.playback = PlaybackState {
         item_id: Some(item.id.clone()),
         title: item.title.clone(),
@@ -121,50 +119,46 @@ fn build_player(state: &mut State) {
     } else {
         format!("{url}?_={nonce}")
     };
-    let previous = state.playback.player.take();
-    let volume = previous.as_ref().map(Player::volume).unwrap_or(0.8);
-    let muted = previous.as_ref().map(Player::muted).unwrap_or(true);
-    let rate = previous.as_ref().map(Player::rate).unwrap_or(1.0);
-    if let Some(old) = previous {
-        old.pause();
-    }
-    if let Some(old) = state.playback.hls_source.take() {
-        crate::hls::dispose_hls_source(&old);
-    }
-    let direct = state.playback.mode == "direct";
-    let source = if direct {
-        url
+    let volume = if state.playback.volume > 0.0 {
+        state.playback.volume
     } else {
-        crate::hls::create_hls_source(&url, state.playback.duration)
+        0.8
     };
-    if !direct {
-        state.playback.hls_source = Some(source.clone());
+    let muted = if state.playback.volume > 0.0 {
+        state.playback.muted
+    } else {
+        true
+    };
+    let rate = if state.playback.rate > 0.0 {
+        state.playback.rate
+    } else {
+        1.0
+    };
+    crate::hls::unmount_video();
+    let direct = state.playback.mode == "direct";
+    if !crate::hls::mount_video(&url, state.playback.duration, direct, &state.playback.title) {
+        state.playback.loading = false;
+        state.playback.error = Some("the browser could not open a video surface".to_string());
+        return;
     }
-    let player = Player::url(source);
-    player.set_volume(volume);
-    player.set_rate(rate);
-    // Browsers only autoplay muted media without a gesture; the controls unmute.
-    player.set_muted(muted);
+    state.playback.surface = true;
+    state.playback.volume = volume;
+    state.playback.muted = muted;
+    state.playback.rate = rate;
+    crate::hls::video_set_volume(volume);
+    crate::hls::video_set_muted(muted);
+    crate::hls::video_set_rate(rate);
     state.playback.position = state.playback.position.max(state.playback.base);
-    let offset = state.playback.position - state.playback.base;
+    state.playback.pending_seek = state.playback.position - state.playback.base;
     state.playback.next_tick = 0.0;
     state.playback.loading = true;
-    if offset > 0.5 {
-        player.seek(offset);
-    }
-    player.play();
-    state.playback.player = Some(player);
 }
 
 /// Save the current position and stop the local player plus its transcode.
 pub fn stop(state: &mut State) {
     save(state);
-    if let Some(player) = state.playback.player.take() {
-        player.pause();
-    }
-    if let Some(source) = state.playback.hls_source.take() {
-        crate::hls::dispose_hls_source(&source);
-    }
+    crate::hls::unmount_video();
+    state.playback.surface = false;
     if let Some(session) = state.playback.session_id.take() {
         crate::client::spawn_post_json(&format!("playback/{session}/stop"), "{}".into(), |_, _| {});
     } else if let Some(id) = state.playback.item_id.clone() {
@@ -199,18 +193,14 @@ pub fn save(state: &mut State) {
 fn seek_to(state: &mut State, target: f64) {
     let target = target.clamp(0.0, state.playback.duration.max(0.0));
     if state.playback.mode == "direct" {
-        if let Some(player) = state.playback.player.as_ref() {
-            player.seek(target);
-        }
+        crate::hls::video_seek(target);
         state.playback.position = target;
         return;
     }
     let base = state.playback.base;
     let encoded_end = state.playback.buffered.max(base);
     if target >= base && target <= encoded_end {
-        if let Some(player) = state.playback.player.as_ref() {
-            player.seek(target - base);
-        }
+        crate::hls::video_seek(target - base);
         state.playback.position = target;
     } else {
         state.playback.start_hint = target;
@@ -230,10 +220,8 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         );
     }
 
-    let player = state.playback.player.as_ref();
-    // Do not hand the surface to the renderer until the browser has a decoded frame. Importing
-    // a video element before its first frame throws inside wgpu on WebGPU.
-    let showing = player.filter(|_| !state.playback.loading);
+    let surface = state.playback.surface;
+    let playing = surface && crate::hls::video_is_playing();
     let mode_badge = match state.playback.mode.as_str() {
         "direct" => Badge::new("Direct play")
             .variant(BadgeVariant::Accent)
@@ -282,20 +270,17 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 ),
         );
 
-    let ratio = player
-        .and_then(Player::natural_size)
-        .map(|(width, height)| width as f32 / height.max(1) as f32)
-        .unwrap_or(16.0 / 9.0);
     let mut video = el()
         .key("video")
         .w_full()
-        .aspect_ratio(ratio)
+        .aspect_ratio(16.0 / 9.0)
         .radius(kit.radius.md)
         .fill(kit.c.bg_deep)
-        .border(1.0, kit.c.border_muted);
-    if let Some(player) = showing {
-        video = video.video(player, SurfaceFit::Fit);
-    } else {
+        .border(1.0, kit.c.border_muted)
+        .on_layout(|_: &mut State, rect: [f32; 4]| {
+            crate::hls::set_video_rect(rect[0], rect[1], rect[2], rect[3]);
+        });
+    if !surface {
         video = video.center().child(
             col()
                 .gap(4.0)
@@ -323,39 +308,40 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         );
     }
 
-    let state_label = player
-        .map(|player| match player.state() {
-            PlayerState::Loading => "Loading".to_string(),
-            PlayerState::Playing => "Playing".to_string(),
-            PlayerState::Ready => "Paused".to_string(),
-            PlayerState::Ended => "Ended".to_string(),
-            PlayerState::Failed(error) => format!("Failed: {error}"),
-            _ => String::new(),
-        })
-        .unwrap_or_else(|| "Idle".to_string());
+    let state_label = if !surface {
+        "Idle".to_string()
+    } else {
+        match crate::hls::video_state().as_str() {
+            "playing" => "Playing".to_string(),
+            "ready" => "Paused".to_string(),
+            "loading" => "Loading".to_string(),
+            "ended" => "Ended".to_string(),
+            other if other.starts_with("failed:") => {
+                format!("Failed: {}", other.trim_start_matches("failed:"))
+            }
+            _ => "Idle".to_string(),
+        }
+    };
 
     let current = state.playback.position;
     let duration = state.playback.duration;
 
-    let play_pause = Button::new(if player.is_some_and(Player::is_playing) {
-        "Pause"
-    } else {
-        "Play"
-    })
-    .variant(ButtonVariant::Submit)
-    .on_press(|state: &mut State| {
-        if let Some(player) = state.playback.player.as_ref() {
-            if player.is_playing() {
-                player.pause();
-                save(state);
+    let play_pause = Button::new(if playing { "Pause" } else { "Play" })
+        .variant(ButtonVariant::Submit)
+        .on_press(|state: &mut State| {
+            if state.playback.surface {
+                if crate::hls::video_is_playing() {
+                    crate::hls::video_pause();
+                    save(state);
+                } else {
+                    crate::hls::video_play();
+                }
             } else {
-                player.play();
+                load(state);
             }
-        } else {
-            load(state);
-        }
-    })
-    .build(kit);
+        })
+        .build(kit);
+
     let stop_button = Button::new("Stop")
         .variant(ButtonVariant::Ghost)
         .on_press(|state: &mut State| stop(state))
@@ -411,7 +397,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     .font(kit.ty.small)
     .color(kit.c.text_muted);
 
-    let muted = player.map(Player::muted).unwrap_or(true);
+    let muted = state.playback.muted;
     let mute = Button::new(if muted { "Unmute" } else { "Mute" })
         .variant(if muted {
             ButtonVariant::Outline
@@ -419,31 +405,39 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             ButtonVariant::Ghost
         })
         .on_press(|state: &mut State| {
-            if let Some(player) = state.playback.player.as_ref() {
-                player.set_muted(!player.muted());
-            }
+            let muted = !state.playback.muted;
+            state.playback.muted = muted;
+            crate::hls::video_set_muted(muted);
         })
         .build(kit);
 
-    let volume_value = player.map(Player::volume).unwrap_or(0.8);
+    let volume_value = if state.playback.volume > 0.0 {
+        state.playback.volume as f32
+    } else {
+        0.8
+    };
     let volume = Slider::new("volume", volume_value)
         .range(0.0..=1.0)
         .width(120.0)
         .label("Volume")
         .hide_label()
         .on_change(|state: &mut State, value, _done| {
-            if let Some(player) = state.playback.player.as_ref() {
-                player.set_volume(value);
-                if value > 0.0 && player.muted() {
-                    player.set_muted(false);
-                }
+            state.playback.volume = f64::from(value);
+            crate::hls::video_set_volume(f64::from(value));
+            if value > 0.0 && state.playback.muted {
+                state.playback.muted = false;
+                crate::hls::video_set_muted(false);
             }
         })
         .build(kit);
 
     let fullscreen = Button::new("Fullscreen")
         .variant(ButtonVariant::GhostMuted)
-        .on_press_tx(|_: &mut State, tx| tx.toggle_full_screen())
+        .on_press(|_: &mut State| crate::hls::video_request_fullscreen())
+        .build(kit);
+    let pip = Button::new("PiP")
+        .variant(ButtonVariant::GhostMuted)
+        .on_press(|_: &mut State| crate::hls::video_request_picture_in_picture())
         .build(kit);
 
     let controls = row()
@@ -463,9 +457,14 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .child(time_label)
         .child(mute)
         .child(volume)
-        .child(fullscreen);
+        .child(fullscreen)
+        .child(pip);
 
-    let current_rate = player.map(Player::rate).unwrap_or(1.0);
+    let current_rate = if state.playback.rate > 0.0 {
+        state.playback.rate as f32
+    } else {
+        1.0
+    };
     let rate_row = chips(
         kit,
         "Speed",
@@ -473,9 +472,8 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             (format!("{rate}x"), (current_rate - rate).abs() < 0.01, {
                 let rate = *rate;
                 Box::new(move |state: &mut State| {
-                    if let Some(player) = state.playback.player.as_ref() {
-                        player.set_rate(rate);
-                    }
+                    state.playback.rate = f64::from(rate);
+                    crate::hls::video_set_rate(f64::from(rate));
                 }) as Box<dyn Fn(&mut State)>
             })
         }),

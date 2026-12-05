@@ -186,13 +186,17 @@ pub struct PlaybackState {
     pub base: f64,
     /// Position to ask the server to restart the transcode at on the next load.
     pub start_hint: f64,
+    /// Relative seek to apply once the video element has metadata.
+    pub pending_seek: f64,
     /// Next clock time at which `poll` should ask for another redraw.
     pub next_tick: f64,
-    pub player: Option<rune::Player>,
+    /// True while the app-owned video element is mounted.
+    pub surface: bool,
+    pub volume: f64,
+    pub muted: bool,
+    pub rate: f64,
     /// Server playback session id. Several sessions of one item can coexist.
     pub session_id: Option<String>,
-    /// MediaSource object URL feeding the player, so it can be disposed with the session.
-    pub hls_source: Option<String>,
     pub error: Option<String>,
     pub loading: bool,
 }
@@ -850,6 +854,10 @@ impl State {
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let _ = cx.system_dark();
     let kit: Kit = theme::kit(true);
+    if state.screen != Screen::Player {
+        crate::hls::video_pause();
+        crate::hls::set_video_rect(0.0, 0.0, 0.0, 0.0);
+    }
 
     let brand = col()
         .gap(2.0)
@@ -1056,31 +1064,35 @@ fn disable_async_pipeline_warm() {
 /// Sample the web player's clock while it plays. The `<video>` element advances on its own, so
 /// without this the controls keep the position they had when the screen was last built.
 fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
-    if state.screen != Screen::Player {
+    if state.screen != Screen::Player || !state.playback.surface {
         return false;
     }
-    let Some(player) = state.playback.player.clone() else {
-        return false;
-    };
+    let video_state = crate::hls::video_state();
     if state.playback.loading {
-        return match player.state() {
-            rune::PlayerState::Playing => {
-                state.playback.loading = false;
-                state.playback.next_tick = clock + 0.2;
-                true
-            }
-            rune::PlayerState::Failed(error) => {
-                state.playback.loading = false;
-                state.playback.error = Some(error);
-                true
-            }
-            _ => {
-                tx.wake_after(std::time::Duration::from_millis(100));
-                false
-            }
-        };
+        if state.playback.pending_seek > 0.5 && matches!(video_state.as_str(), "playing" | "ready")
+        {
+            crate::hls::video_seek(state.playback.pending_seek);
+            state.playback.position = state.playback.base + state.playback.pending_seek;
+            state.playback.pending_seek = 0.0;
+            return true;
+        }
+        if video_state == "playing" {
+            state.playback.loading = false;
+            state.playback.next_tick = clock + 0.2;
+            return true;
+        }
+        if let Some(error) = video_state.strip_prefix("failed:") {
+            state.playback.loading = false;
+            state.playback.error = Some(error.to_string());
+            state.playback.surface = false;
+            crate::hls::set_video_rect(0.0, 0.0, 0.0, 0.0);
+            crate::hls::unmount_video();
+            return true;
+        }
+        tx.wake_after(std::time::Duration::from_millis(100));
+        return false;
     }
-    let relative = player.time();
+    let relative = crate::hls::video_time();
     let position = state.playback.base + relative;
     let mut changed = false;
     if clock >= state.playback.status_tick {
@@ -1097,19 +1109,17 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
             );
         }
     }
-    if let Some(source) = &state.playback.hls_source {
-        crate::hls::set_hls_playhead(source, relative);
-        let client_buffered = crate::hls::hls_buffered(source);
-        if (client_buffered - state.playback.client_buffered).abs() > 0.5 {
-            state.playback.client_buffered = client_buffered;
-            changed = true;
-        }
+    crate::hls::video_set_playhead(relative);
+    let client_buffered = crate::hls::video_buffered();
+    if (client_buffered - state.playback.client_buffered).abs() > 0.5 {
+        state.playback.client_buffered = client_buffered;
+        changed = true;
     }
     if (position - state.playback.position).abs() > 0.05 {
         state.playback.position = position;
         changed = true;
     }
-    if player.is_playing() && clock >= state.playback.next_tick {
+    if crate::hls::video_is_playing() && clock >= state.playback.next_tick {
         state.playback.next_tick = clock + 0.2;
         tx.wake_after(std::time::Duration::from_millis(200));
     }

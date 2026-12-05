@@ -244,3 +244,101 @@ export function hlsBuffered(url) {
     const state = sources.get(url);
     return state ? state.fetchedEnd : 0;
 }
+
+// ---- app-owned video surface -------------------------------------------------
+
+let videoEl = null;
+let surfaceSource = null;
+let lastRect = [0, 0, 0, 0];
+
+export function mountVideo(playlistUrl, duration, direct, title) {
+    unmountVideo();
+    videoEl = document.createElement("video");
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    videoEl.preload = "auto";
+    videoEl.style.cssText =
+        "position:fixed;left:0;top:0;width:1px;height:1px;display:none;background:#000;z-index:20;pointer-events:none;opacity:0";
+    videoEl.addEventListener("playing", () => {
+        if (videoEl) videoEl.style.opacity = "1";
+    });
+    document.body.appendChild(videoEl);
+    setVideoRect(...lastRect);
+    if (direct) {
+        videoEl.src = playlistUrl;
+    } else {
+        surfaceSource = createHlsSource(playlistUrl, duration);
+        videoEl.src = surfaceSource;
+    }
+    videoEl.addEventListener("fullscreenchange", () => {
+        if (videoEl) videoEl.controls = document.fullscreenElement === videoEl;
+    });
+    videoEl.play().catch(() => {});
+    setMediaSession(title);
+    return true;
+}
+
+export function unmountVideo() {
+    if (videoEl) {
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        videoEl.load();
+        videoEl.remove();
+        videoEl = null;
+    }
+    if (surfaceSource) {
+        disposeHlsSource(surfaceSource);
+        surfaceSource = null;
+    }
+}
+
+export function setVideoRect(x, y, w, h) {
+    lastRect = [x, y, w, h];
+    if (!videoEl) return;
+    videoEl.style.left = `${x}px`;
+    videoEl.style.top = `${y}px`;
+    videoEl.style.width = `${Math.max(0, w)}px`;
+    videoEl.style.height = `${Math.max(0, h)}px`;
+    videoEl.style.display = w > 0 && h > 0 ? "block" : "none";
+}
+
+export function videoPlay() { videoEl?.play().catch(() => {}); }
+export function videoPause() { videoEl?.pause(); }
+export function videoSeek(seconds) { if (videoEl) videoEl.currentTime = Math.max(0, seconds); }
+export function videoTime() { return videoEl ? videoEl.currentTime : 0; }
+export function videoIsPlaying() { return !!videoEl && !videoEl.paused && !videoEl.ended; }
+export function videoSetVolume(value) { if (videoEl) videoEl.volume = Math.min(1, Math.max(0, value)); }
+export function videoSetMuted(muted) { if (videoEl) videoEl.muted = !!muted; }
+export function videoSetRate(rate) { if (videoEl) videoEl.playbackRate = rate; }
+export function videoBuffered() {
+    if (!videoEl || !videoEl.buffered.length) return 0;
+    return videoEl.buffered.end(videoEl.buffered.length - 1);
+}
+export function videoState() {
+    if (!videoEl) return "idle";
+    if (videoEl.error) return `failed:${videoEl.error.message}`;
+    if (videoEl.ended) return "ended";
+    if (!videoEl.paused) return "playing";
+    return videoEl.readyState >= 2 ? "ready" : "loading";
+}
+export function videoSetPlayhead(seconds) {
+    if (surfaceSource) setHlsPlayhead(surfaceSource, seconds);
+}
+export function videoRequestFullscreen() {
+    videoEl?.requestFullscreen?.().catch(() => {});
+}
+export function videoRequestPictureInPicture() {
+    videoEl?.requestPictureInPicture?.().catch(() => {});
+}
+
+function setMediaSession(title) {
+    if (!("mediaSession" in navigator)) return;
+    try {
+        navigator.mediaSession.metadata = new MediaMetadata({ title: title || "onerarrt" });
+        navigator.mediaSession.setActionHandler("play", () => videoPlay());
+        navigator.mediaSession.setActionHandler("pause", () => videoPause());
+        navigator.mediaSession.setActionHandler("seekbackward", (details) => videoSeek(videoTime() - (details.seekOffset || 10)));
+        navigator.mediaSession.setActionHandler("seekforward", (details) => videoSeek(videoTime() + (details.seekOffset || 30)));
+        navigator.mediaSession.setActionHandler("seekto", (details) => { if (details.seekTime != null) videoSeek(details.seekTime); });
+    } catch {}
+}
