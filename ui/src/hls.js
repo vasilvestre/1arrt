@@ -115,7 +115,10 @@ async function pump(state) {
 
 async function loadPlaylist(state) {
     const response = await fetch(state.playlistUrl, { cache: "no-store", signal: abortSignal(state) });
-    if (!response.ok) throw new Error(`playlist ${response.status}`);
+    if (!response.ok) {
+        state.lastError = `playlist ${response.status}`;
+        return false;
+    }
     const text = await response.text();
     const parsed = parsePlaylist(text, state.playlistUrl);
     if (parsed.init) state.init = parsed.init;
