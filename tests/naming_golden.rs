@@ -1,4 +1,5 @@
 //! Golden tests for the naming template engine and destination builder.
+#![cfg(feature = "media")]
 
 use onerarrt::domain::MediaKind;
 use onerarrt::importer::{ImportMetadata, build_destination};

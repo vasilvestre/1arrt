@@ -1,3 +1,9 @@
+// Handlers and request types of a disabled feature stay compiled but unused.
+#![cfg_attr(
+    not(all(feature = "media", feature = "arr", feature = "platform")),
+    allow(dead_code)
+)]
+
 pub mod api;
 pub mod auth;
 pub mod config;

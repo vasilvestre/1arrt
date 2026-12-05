@@ -1,5 +1,6 @@
 //! Import pipeline integration tests: hardlink, copy fallback, collisions,
 //! duplicate handling, dry-run, move, failure reports and history.
+#![cfg(feature = "media")]
 
 use onerarrt::domain::MediaKind;
 use onerarrt::import::Mode;

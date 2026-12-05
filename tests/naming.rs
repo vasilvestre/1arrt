@@ -1,3 +1,4 @@
+#![cfg(feature = "media")]
 use onerarrt::naming::{render, sanitize};
 use std::collections::BTreeMap;
 

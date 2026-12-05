@@ -9,6 +9,9 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/hot}"
 
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
+# Optional modules must stay buildable on their own (see AGENTS.md).
+cargo clippy --all-targets --no-default-features -- -D warnings
+cargo clippy --all-targets --no-default-features --features media -- -D warnings
 
 # nextest runs each test in its own process, which catches leaked state and
 # gives one line per test. It does not run doctests, so those stay on cargo

@@ -1,3 +1,4 @@
+#![cfg(feature = "media")]
 use std::sync::Arc;
 
 use axum::Router;

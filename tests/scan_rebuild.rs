@@ -1,3 +1,4 @@
+#![cfg(feature = "media")]
 use onerarrt::config::{Config, Roots};
 use onerarrt::db;
 use onerarrt::media;

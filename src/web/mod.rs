@@ -1,12 +1,15 @@
 use crate::config::Config;
+#[cfg(feature = "platform")]
 use crate::features;
+#[cfg(feature = "media")]
+use axum::routing::{any, post};
 use axum::{
     Router,
     extract::{ConnectInfo, MatchedPath, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, get, post},
+    routing::get,
 };
 use prometheus::{
     Encoder, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, Registry,
@@ -285,8 +288,9 @@ pub fn router_with_access(
 ) -> Router {
     let readiness_pool = pool.clone();
     let metrics_state = metrics.clone();
-    #[cfg(feature = "media")]
+    #[cfg(all(feature = "media", feature = "platform"))]
     let scan_progress = state.scan_progress.clone();
+    #[cfg_attr(not(any(feature = "media", feature = "platform")), allow(unused_mut))]
     let mut app = Router::new()
         .route("/healthz", get(healthz))
         .route(

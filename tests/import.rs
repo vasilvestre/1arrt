@@ -1,3 +1,4 @@
+#![cfg(feature = "media")]
 use onerarrt::import::{self, Mode};
 use std::fs;
 use tempfile::TempDir;

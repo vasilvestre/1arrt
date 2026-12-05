@@ -1,3 +1,4 @@
+#![cfg(feature = "arr")]
 use onerarrt::indexers::Release;
 use onerarrt::quality::{
     self, MB, QualityProfile, builtin_profile, builtin_profiles, parse_size, rank, save_profile,

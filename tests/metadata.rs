@@ -1,3 +1,4 @@
+#![cfg(feature = "media")]
 use std::path::PathBuf;
 
 use onerarrt::config::{Config, Database, Downloads, Roots};
