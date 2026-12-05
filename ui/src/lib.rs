@@ -289,6 +289,58 @@ pub fn apply_search_results(state: &mut State, body: &str) {
     }
 }
 
+/// Fill the Remote access card from `GET /settings/access`.
+pub fn apply_access(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let list = |key: &str| {
+        v[key]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    };
+    state.access_listen.text = list("listen");
+    state.access_allow.text = list("allow_ips");
+    state.access_proxies.text = list("trusted_proxies");
+    state.access_user.text = v["basic_user"].as_str().unwrap_or_default().to_string();
+    state.access_pass.text.clear();
+    let ifaces = v["interfaces"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|i| {
+                    format!(
+                        "{} {}",
+                        i["name"].as_str().unwrap_or(""),
+                        i["ip"].as_str().unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .unwrap_or_default();
+    state.access_info = format!(
+        "Source: {}. Password {}. Detected: {}",
+        v["source"].as_str().unwrap_or("?"),
+        if v["basic_password_set"].as_bool() == Some(true) {
+            "set"
+        } else {
+            "not set"
+        },
+        if ifaces.is_empty() {
+            "none".to_string()
+        } else {
+            ifaces
+        },
+    );
+}
+
 pub fn apply_download_clients(state: &mut State, body: &str) {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
         if let Some(arr) = v.as_array() {
@@ -772,6 +824,13 @@ pub struct State {
     pub qbit_savepath: TextEdit,
     pub qbit_category: TextEdit,
     pub completed_dir: TextEdit,
+    pub access_listen: TextEdit,
+    pub access_allow: TextEdit,
+    pub access_proxies: TextEdit,
+    pub access_user: TextEdit,
+    pub access_pass: TextEdit,
+    /// Read-only summary: where the settings come from and detected interfaces.
+    pub access_info: String,
     pub root_movies: TextEdit,
     pub root_tv: TextEdit,
     pub root_anime: TextEdit,
@@ -881,6 +940,12 @@ impl Default for State {
             qbit_savepath: TextEdit::new(""),
             qbit_category: TextEdit::new(""),
             completed_dir: TextEdit::new(""),
+            access_listen: TextEdit::new("127.0.0.1:8096"),
+            access_allow: TextEdit::new(""),
+            access_proxies: TextEdit::new(""),
+            access_user: TextEdit::new(""),
+            access_pass: TextEdit::new(""),
+            access_info: String::new(),
             root_movies: TextEdit::new(""),
             root_tv: TextEdit::new(""),
             root_anime: TextEdit::new(""),
@@ -1262,6 +1327,10 @@ pub fn start() {
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("indexers", |s, body| {
         crate::apply_indexers(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("settings/access", |s, body| {
+        crate::apply_access(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("download-clients", |s, body| {

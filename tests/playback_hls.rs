@@ -389,6 +389,7 @@ async fn jellyfin_playback_info_and_hls_endpoints() {
         database: Database { path: db_path },
         downloads: Default::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     onerarrt::db::migrate(&cfg).await.unwrap();

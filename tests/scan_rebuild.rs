@@ -23,6 +23,7 @@ async fn rebuild_index_identical() {
         },
         downloads: Default::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     db::migrate(&cfg).await.unwrap();
@@ -74,6 +75,7 @@ async fn scan_skips_excluded_paths() {
         },
         downloads: Default::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     db::migrate(&cfg).await.unwrap();
@@ -116,6 +118,7 @@ async fn scan_records_subtitle_sidecars() {
         },
         downloads: Default::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     db::migrate(&cfg).await.unwrap();
@@ -156,6 +159,7 @@ async fn scan_imports_nfo_genres_and_people() {
         },
         downloads: Default::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     db::migrate(&cfg).await.unwrap();
@@ -189,6 +193,7 @@ async fn watch_polling_triggers_scan() {
         },
         downloads: Default::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     db::migrate(&cfg).await.unwrap();

@@ -18,6 +18,7 @@ fn test_config(dir: &TempDir) -> Config {
         },
         downloads: Downloads::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     }
 }

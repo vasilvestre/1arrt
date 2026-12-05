@@ -120,6 +120,7 @@ async fn test_pool() -> (TempDir, SqlitePool) {
         },
         downloads: Downloads::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     db::migrate(&config).await.unwrap();

@@ -316,6 +316,14 @@ async fn main() -> anyhow::Result<()> {
             let cfg = config::load(config.as_deref())?;
             let report = serde_json::json!({
                 "bind": cfg.bind,
+                "access": cfg.access.as_ref().map(|a| serde_json::json!({
+                    "listen": a.listen,
+                    "allow_ips": a.allow_ips,
+                    "trusted_proxies": a.trusted_proxies,
+                    "basic_user": a.basic_user,
+                    "basic_hash": a.basic_hash.as_ref().map(|_| "***redacted***"),
+                    "basic_jellyfin": a.basic_jellyfin,
+                })),
                 "database": { "path": cfg.database.path },
                 "roots": cfg.roots,
                 "completed_downloads": cfg.completed_downloads,
@@ -339,6 +347,9 @@ async fn main() -> anyhow::Result<()> {
                 "GET /api/v1/version",
                 "GET /api/v1/capabilities",
                 "GET /api/v1/debug/config",
+                "GET /api/v1/settings/access",
+                "POST /api/v1/settings/access",
+                "POST /api/v1/settings/access/reset",
                 "GET /api/v1/debug/routes",
                 "GET /api/v1/debug/schema",
             ];

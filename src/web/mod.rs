@@ -217,7 +217,17 @@ async fn api_key_identity(
 }
 
 async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next) -> Response {
-    let mut identity = request_identity(request.headers());
+    // Forwarded identity headers are only believed from a trusted proxy;
+    // otherwise any remote client could claim to be an admin.
+    let trusted = request
+        .extensions()
+        .get::<access::Client>()
+        .is_none_or(|c| c.trusted_proxy);
+    let mut identity = if trusted {
+        request_identity(request.headers())
+    } else {
+        None
+    };
     if identity.is_none() {
         identity = api_key_identity(&auth.pool, request.headers()).await;
     }
@@ -263,6 +273,16 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next)
 /// Build the HTTP router. `pool` backs the readiness probe; `metrics` backs
 /// `GET /metrics` and the request middleware.
 pub fn router(state: crate::api::AppState, pool: SqlitePool, metrics: Metrics) -> Router {
+    let access = Arc::new(access::Access::new(pool.clone()));
+    router_with_access(state, pool, metrics, access)
+}
+
+pub fn router_with_access(
+    state: crate::api::AppState,
+    pool: SqlitePool,
+    metrics: Metrics,
+    access: Arc<access::Access>,
+) -> Router {
     let readiness_pool = pool.clone();
     let metrics_state = metrics.clone();
     #[cfg(feature = "media")]
@@ -283,7 +303,8 @@ pub fn router(state: crate::api::AppState, pool: SqlitePool, metrics: Metrics) -
                 async move { metrics_endpoint(metrics).await }
             }),
         )
-        .merge(crate::api::router_with_state(state));
+        .merge(crate::api::router_with_state(state))
+        .merge(access::routes(access.clone()));
     #[cfg(feature = "media")]
     {
         let dlna_pool = pool.clone();
@@ -335,6 +356,7 @@ pub fn router(state: crate::api::AppState, pool: SqlitePool, metrics: Metrics) -
             ProxyAuth::new(pool.clone()),
             proxy_auth,
         ))
+        .layer(middleware::from_fn_with_state(access, access::middleware))
 }
 
 pub async fn serve(cfg: Config) -> anyhow::Result<()> {
@@ -433,15 +455,11 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
             }
         });
     }
-    let app = router(state, pool, metrics);
-    let addr: SocketAddr = cfg.bind.parse()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("listening on {}", addr);
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await?;
+    let access = access::Access::load(pool.clone(), &cfg).await;
+    let app = router_with_access(state, pool, metrics, access.clone());
+    access.start(app).await?;
+    // Listeners run as tasks (the UI can change them); keep the process alive.
+    std::future::pending::<()>().await;
     Ok(())
 }
 
@@ -716,6 +734,7 @@ mod tests {
     }
 }
 
+pub mod access;
 pub mod notifications;
 
 #[cfg(test)]
