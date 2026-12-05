@@ -17,6 +17,8 @@ pub(crate) struct PlaybackOptions {
     start: Option<f64>,
     /// Select an audio stream index (as listed in MediaStreams).
     audio: Option<u32>,
+    /// `burn` (or `1`) burns an external subtitle sidecar into the video.
+    subtitle: Option<String>,
 }
 
 impl PlaybackOptions {
@@ -33,6 +35,13 @@ impl PlaybackOptions {
 
     fn audio_index(&self) -> Option<u32> {
         self.audio
+    }
+
+    fn wants_burn(&self) -> bool {
+        self.subtitle
+            .as_deref()
+            .map(|value| matches!(value.trim(), "burn" | "1" | "true"))
+            .unwrap_or(false)
     }
 
     fn start(&self) -> f64 {
@@ -180,6 +189,7 @@ pub(crate) async fn playback_master(
             options.speed(),
             options.start(),
             options.audio_index(),
+            burn_sidecar(&path, options.wants_burn()),
         )
         .await
         .map_err(|e| {
@@ -442,4 +452,23 @@ pub(crate) async fn media_info(
             "title": s.title,
         })).collect::<Vec<_>>(),
     })))
+}
+
+/// Find an external `.srt` sidecar next to the media file when burn-in is requested.
+fn burn_sidecar(path: &str, wanted: bool) -> Option<String> {
+    if !wanted {
+        return None;
+    }
+    let media = std::path::Path::new(path);
+    let parent = media.parent()?;
+    let stem = media.file_stem()?.to_string_lossy().to_string();
+    for entry in std::fs::read_dir(parent).ok()? {
+        let entry = entry.ok()?;
+        let candidate = entry.path();
+        let name = candidate.file_name()?.to_string_lossy().to_string();
+        if name.starts_with(&stem) && name.to_ascii_lowercase().ends_with(".srt") {
+            return Some(candidate.to_string_lossy().to_string());
+        }
+    }
+    None
 }

@@ -712,3 +712,78 @@ async fn push_to_external_arr_target() {
     assert_eq!(body["ok"], true);
     assert_eq!(body["status"], 200);
 }
+
+#[tokio::test]
+async fn scheduled_tasks_support_multiple_kinds() {
+    let (_dir, _pool, app) = app().await;
+    let add = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/scheduled-tasks")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"name":"rss sync","kind":"rss","interval_seconds":60}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(add).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    let res = app.oneshot(get("/api/v1/scheduled-tasks")).await.unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body[0]["kind"], "rss");
+    assert_eq!(body[0]["interval_seconds"], 60);
+}
+
+#[tokio::test]
+async fn subtitle_burn_in_builds_playlist() {
+    let ok = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    if !ok {
+        return;
+    }
+    let (dir, pool, app) = app().await;
+    let media = dir.path().join("burn.mkv");
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:d=2",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&media)
+            .status()
+            .unwrap()
+            .success()
+    );
+    tokio::fs::write(
+        dir.path().join("burn.en.srt"),
+        b"1\n00:00:00,000 --> 00:00:01,000\nburned\n",
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('bi1','Movie','Burn Movie',2024,?,10,'2026-01-01T00:00:00Z')",
+    )
+    .bind(media.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/items/bi1/master.m3u8?subtitle=burn&_=1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}

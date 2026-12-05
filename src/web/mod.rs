@@ -393,6 +393,14 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
                     if kind == "scan" {
                         let _ = crate::media::scan::run(&pool_sched, &cfg_sched, false).await;
                     }
+                    #[cfg(feature = "arr")]
+                    if kind == "rss" {
+                        crate::api::release_settings::run_rss_sync(&pool_sched).await;
+                    }
+                    if kind == "backup" {
+                        let out = std::path::PathBuf::from("backups");
+                        let _ = crate::db::backup(&cfg_sched, &out).await;
+                    }
                     let _ = sqlx::query(
                         "UPDATE scheduled_tasks SET last_run = datetime('now') WHERE id = ?",
                     )

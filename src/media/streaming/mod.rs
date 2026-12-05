@@ -520,6 +520,7 @@ pub struct TranscodeSession {
     #[allow(dead_code)]
     paused: bool,
     audio_track: Option<u32>,
+    burn_subtitle: Option<String>,
     start_seconds: f64,
     last_seen: std::time::Instant,
 }
@@ -545,6 +546,7 @@ impl TranscodeSession {
             speed: Speed::Balanced,
             paused: false,
             audio_track: None,
+            burn_subtitle: None,
             start_seconds: 0.0,
             last_seen: std::time::Instant::now(),
         }
@@ -594,6 +596,10 @@ impl TranscodeSession {
 
     pub fn audio_track(&self) -> Option<u32> {
         self.audio_track
+    }
+
+    pub fn burn_subtitle(&self) -> Option<&str> {
+        self.burn_subtitle.as_deref()
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -676,10 +682,11 @@ impl TranscodeSession {
         speed: Speed,
         start_seconds: f64,
     ) -> Result<(), Error> {
-        self.start_hls_with_audio(input, quality, speed, start_seconds, None)
+        self.start_hls_with_audio(input, quality, speed, start_seconds, None, None)
     }
 
-    /// Spawn ffmpeg with an explicit audio track index.
+    /// Spawn ffmpeg with an explicit audio track index and optional subtitle burn-in.
+    #[allow(clippy::too_many_arguments)]
     pub fn start_hls_with_audio(
         &mut self,
         input: &str,
@@ -687,10 +694,12 @@ impl TranscodeSession {
         speed: Speed,
         start_seconds: f64,
         audio: Option<u32>,
+        burn_subtitle: Option<String>,
     ) -> Result<(), Error> {
         self.quality = quality;
         self.speed = speed;
         self.audio_track = audio;
+        self.burn_subtitle = burn_subtitle.clone();
         self.start_seconds = start_seconds.max(0.0);
         self.touch();
         let mut command = Command::new(ffmpeg::program());
@@ -699,6 +708,20 @@ impl TranscodeSession {
             .args(["-hide_banner", "-loglevel", "error", "-y"]);
         if self.start_seconds > 0.0 {
             command.args(["-ss", &format!("{:.3}", self.start_seconds)]);
+        }
+        let mut video_args = self.encoder.video_args(quality, speed);
+        if let Some(subtitle) = burn_subtitle.as_deref()
+            && self.encoder.name == "libx264"
+        {
+            let filter = format!("subtitles='{}'", subtitle.replace('\'', "\\'"));
+            if let Some(pos) = video_args.iter().position(|arg| arg == "-vf") {
+                if let Some(existing) = video_args.get_mut(pos + 1) {
+                    *existing = format!("{existing},{filter}");
+                }
+            } else {
+                video_args.push("-vf".to_string());
+                video_args.push(filter);
+            }
         }
         command
             .args(self.encoder.decode_args())
@@ -712,7 +735,7 @@ impl TranscodeSession {
             )
             .args(["-c:v"])
             .arg(&self.encoder.name)
-            .args(self.encoder.video_args(quality, speed))
+            .args(video_args)
             .args([
                 "-c:a",
                 "aac",
@@ -1143,6 +1166,7 @@ impl PlaybackService {
         speed: Speed,
         start: f64,
         audio: Option<u32>,
+        burn_subtitle: Option<&str>,
     ) -> Option<String> {
         let mut registry = self.registry.lock().ok()?;
         let mut best: Option<(String, std::time::Instant)> = None;
@@ -1151,6 +1175,7 @@ impl PlaybackService {
                 && session.quality() == quality
                 && session.speed() == speed
                 && session.audio_track() == audio
+                && session.burn_subtitle() == burn_subtitle
                 && (session.start_seconds() - start).abs() < 0.5
                 && (session.playlist_exists() || session.is_running());
             if !matches {
@@ -1185,6 +1210,7 @@ impl PlaybackService {
 
     /// Start or reuse the HLS session for `id`, then wait for ffmpeg to write
     /// the playlist. Returns the playlist path.
+    #[allow(clippy::too_many_arguments)]
     pub async fn hls_playlist(
         &self,
         id: &str,
@@ -1193,8 +1219,9 @@ impl PlaybackService {
         speed: Speed,
         start: f64,
         audio: Option<u32>,
+        burn_subtitle: Option<String>,
     ) -> Result<PathBuf, Error> {
-        let session_id = self.ensure_hls(id, input, quality, speed, start, audio)?;
+        let session_id = self.ensure_hls(id, input, quality, speed, start, audio, burn_subtitle)?;
         self.wait_playlist(&session_id).await
     }
 
@@ -1216,6 +1243,7 @@ impl PlaybackService {
         )))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ensure_hls(
         &self,
         item_id: &str,
@@ -1224,10 +1252,16 @@ impl PlaybackService {
         speed: Speed,
         start: f64,
         audio: Option<u32>,
+        burn_subtitle: Option<String>,
     ) -> Result<String, Error> {
-        if let Some(session_id) =
-            self.matching_item_session_id(item_id, quality, speed, start, audio)
-        {
+        if let Some(session_id) = self.matching_item_session_id(
+            item_id,
+            quality,
+            speed,
+            start,
+            audio,
+            burn_subtitle.as_deref(),
+        ) {
             if let Ok(mut registry) = self.registry.lock()
                 && let Some(session) = registry.get_mut(&session_id)
             {
@@ -1239,7 +1273,7 @@ impl PlaybackService {
         let base = transcode_base();
         let mut session = TranscodeSession::with_base(&session_id, &base)?;
         session.set_item_id(item_id);
-        session.start_hls_with_audio(input, quality, speed, start, audio)?;
+        session.start_hls_with_audio(input, quality, speed, start, audio, burn_subtitle)?;
         let mut registry = self
             .registry
             .lock()
@@ -1273,7 +1307,7 @@ impl PlaybackService {
         speed: Speed,
         start: f64,
     ) -> Result<String, Error> {
-        self.ensure_hls(item_id, input, quality, speed, start, None)
+        self.ensure_hls(item_id, input, quality, speed, start, None, None)
     }
 
     fn playlist_path(&self, item_id: &str) -> Option<PathBuf> {

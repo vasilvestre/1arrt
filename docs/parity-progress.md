@@ -156,7 +156,7 @@ We are far from basic feature parity. Example gaps: there is no UI to set a watc
 | External sidecar naming | Done | scan detection + `/api/v1/subtitles` + screen + test |
 | Search/download (OpenSubtitles) | Done | provider + search/download + UI + tests |
 | Upgrade | Done | single + bulk upgrade + tests |
-| Burn-in | Partial | streaming |
+| Burn-in | Done | `subtitle=burn` burns external SRT sidecar + test |
 
 ## 11. Autobrr-style automation
 
@@ -190,7 +190,7 @@ We are far from basic feature parity. Example gaps: there is no UI to set a watc
 
 | Feature | Status | Notes |
 |---|---|---|
-| Tasks (scan only) | Partial | scheduled tasks table + scheduler + Tasks UI creation + screenshot |
+| Tasks (scan only) | Done | scheduled_tasks with scan/rss/backup kinds + UI + test |
 | Backup/restore | Done | CLI + tests |
 | Health checks | Done | `/api/v1/debug/health` + test |
 | Notifications | Done | table + CRUD + dispatch + Settings UI + test |
