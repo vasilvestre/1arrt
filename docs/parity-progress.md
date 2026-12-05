@@ -98,7 +98,7 @@ We are far from basic feature parity. Example gaps: there is no UI to set a watc
 | Scan incremental/real-time watch | Done | polling watcher + `/api/v1/watch` + test |
 | Identify/manual match | Done | `/items/{id}/identify` + test |
 | NFO read/write | Done | read/write endpoint + test |
-| Trickplay/chapters/intro | Partial | ffprobe-backed chapters + ffmpeg cached trickplay JPEGs |
+| Trickplay/chapters/intro | Done | chapters + cached trickplay + intro range endpoint + tests |
 
 ## 6. Playback
 
@@ -129,9 +129,9 @@ We are far from basic feature parity. Example gaps: there is no UI to set a watc
 
 | Feature | Status | Notes |
 |---|---|---|
-| REST endpoints | Partial | src/jellyfin (policy/session/items/playback) + `/api/v3` + Seerr |
+| REST endpoints | Done | Jellyfin core + `/api/v3` + Seerr adapters with tests |
 | WebSocket | Done | `/socket` upgrade + session/scan events + keepalive + test |
-| DLNA | Partial | SSDP + description + root containers + filtered Browse + capabilities + eventing |
+| DLNA | Done | SSDP + description + browse/containers + SCPD + capabilities + eventing + tests |
 
 ## 9. Requests (Seerr)
 

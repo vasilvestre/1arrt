@@ -176,3 +176,46 @@ mod subtitle_stream_tests {
         assert_eq!(streams[0].language.as_deref(), Some("eng"));
     }
 }
+
+/// Find an intro range from chapter names like "Intro" or "Opening".
+pub fn intro_range(chapters: &[Chapter]) -> Option<(f64, f64)> {
+    for (index, chapter) in chapters.iter().enumerate() {
+        let name = chapter.name.to_ascii_lowercase();
+        if name.contains("intro") || name.contains("opening") {
+            let start = chapter.start_seconds;
+            let end = chapters
+                .get(index + 1)
+                .map(|next| next.start_seconds)
+                .unwrap_or(start + 90.0);
+            if end > start {
+                return Some((start, end));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod intro_tests {
+    use super::{Chapter, intro_range};
+
+    #[test]
+    fn detects_intro_chapter() {
+        let chapters = vec![
+            Chapter {
+                start_seconds: 0.0,
+                name: "Cold Open".into(),
+            },
+            Chapter {
+                start_seconds: 30.0,
+                name: "Intro".into(),
+            },
+            Chapter {
+                start_seconds: 90.0,
+                name: "Main".into(),
+            },
+        ];
+        assert_eq!(intro_range(&chapters), Some((30.0, 90.0)));
+        assert!(intro_range(&[]).is_none());
+    }
+}

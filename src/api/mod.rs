@@ -692,6 +692,7 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/items/{id}/download", get(download_item))
             .route("/api/v1/items/{id}/playback-info", get(playback_info))
             .route("/api/v1/items/{id}/media-info", get(media_info))
+            .route("/api/v1/items/{id}/intro", get(item_intro))
             .route("/api/v1/items/{id}/stream", get(playback_stream))
             .route("/api/v1/items/{id}/master.m3u8", get(playback_master))
             .route(

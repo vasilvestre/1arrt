@@ -1786,3 +1786,28 @@ pub(crate) async fn set_watch_state(
         json!({"ok": true, "interval_seconds": req.interval_seconds}),
     ))
 }
+
+#[cfg(feature = "media")]
+pub(crate) async fn item_intro(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let path: Option<String> = sqlx::query_scalar("SELECT path FROM media_items WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    let path = path.ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
+    let chapters = crate::media::ffprobe::chapters(&path);
+    match crate::media::ffprobe::intro_range(&chapters) {
+        Some((start, end)) => Ok(Json(json!({
+            "id": id,
+            "start_seconds": start,
+            "end_seconds": end,
+        }))),
+        None => Ok(Json(
+            json!({"id": id, "start_seconds": null, "end_seconds": null}),
+        )),
+    }
+}

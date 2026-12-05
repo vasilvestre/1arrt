@@ -787,3 +787,17 @@ async fn subtitle_burn_in_builds_playlist() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn intro_endpoint_returns_null_without_chapters() {
+    let (_dir, pool, app) = app().await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('in1','Movie','Intro Movie',2024,'/tmp/missing-intro.mp4',10,'2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let res = app.oneshot(get("/api/v1/items/in1/intro")).await.unwrap();
+    let body = body_json(res).await;
+    assert!(body["start_seconds"].is_null());
+}
