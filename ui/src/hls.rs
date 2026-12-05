@@ -70,6 +70,9 @@ extern "C" {
     #[wasm_bindgen(js_name = videoSetRate)]
     pub fn video_set_rate(rate: f64);
 
+    #[wasm_bindgen(js_name = videoSetSubtitle)]
+    pub fn video_set_subtitle(url: &str);
+
     #[wasm_bindgen(js_name = videoBuffered)]
     pub fn video_buffered() -> f64;
 
@@ -114,6 +117,8 @@ pub fn video_set_volume(_: f64) {}
 pub fn video_set_muted(_: bool) {}
 #[cfg(not(target_arch = "wasm32"))]
 pub fn video_set_rate(_: f64) {}
+#[cfg(not(target_arch = "wasm32"))]
+pub fn video_set_subtitle(_: &str) {}
 #[cfg(not(target_arch = "wasm32"))]
 pub fn video_buffered() -> f64 {
     0.0

@@ -249,7 +249,16 @@ export function hlsBuffered(url) {
 
 let videoEl = null;
 let surfaceSource = null;
+let subtitleTrack = null;
 let lastRect = [0, 0, 0, 0];
+
+// Cues render over the app-owned video, so keep them readable on any picture.
+if (typeof document !== "undefined") {
+    const style = document.createElement("style");
+    style.textContent =
+        "video::cue{background:rgba(0,0,0,.75);color:#fff;font-size:24px;font-family:sans-serif;line-height:1.35}";
+    document.head.appendChild(style);
+}
 
 export function mountVideo(playlistUrl, duration, direct, title) {
     unmountVideo();
@@ -279,6 +288,7 @@ export function mountVideo(playlistUrl, duration, direct, title) {
 }
 
 export function unmountVideo() {
+    subtitleTrack = null;
     if (videoEl) {
         videoEl.pause();
         videoEl.removeAttribute("src");
@@ -312,6 +322,25 @@ export function videoIsPlaying() { return !!videoEl && !videoEl.paused && !video
 export function videoSetVolume(value) { if (videoEl) videoEl.volume = Math.min(1, Math.max(0, value)); }
 export function videoSetMuted(muted) { if (videoEl) videoEl.muted = !!muted; }
 export function videoSetRate(rate) { if (videoEl) videoEl.playbackRate = rate; }
+export function videoSetSubtitle(url) {
+    if (!videoEl) return;
+    if (subtitleTrack) {
+        subtitleTrack.remove();
+        subtitleTrack = null;
+    }
+    if (!url) return;
+    const track = document.createElement("track");
+    track.kind = "subtitles";
+    track.label = "Subtitles";
+    track.srclang = "und";
+    track.src = url;
+    track.default = true;
+    track.addEventListener("load", () => {
+        if (track.track) track.track.mode = "showing";
+    });
+    videoEl.appendChild(track);
+    subtitleTrack = track;
+}
 export function videoBuffered() {
     if (!videoEl || !videoEl.buffered.length) return 0;
     return videoEl.buffered.end(videoEl.buffered.length - 1);

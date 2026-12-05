@@ -498,6 +498,46 @@ fn sanitize_id(id: &str) -> String {
     }
 }
 
+/// Audio and subtitle streams chosen for one session. Stream indexes are absolute
+/// ffmpeg indexes, so they survive a remux without renumbering.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrackSelection {
+    pub audio: Option<u32>,
+    /// Image subtitle stream to burn into the picture. Text subtitles are served as
+    /// WebVTT instead and never reach the transcoder.
+    pub subtitle: Option<u32>,
+}
+
+/// ffmpeg stream mapping for a session: optional burn-in, then video and audio.
+fn stream_args(tracks: TrackSelection) -> Vec<String> {
+    let mut args = Vec::new();
+    match tracks.subtitle {
+        // PGS and VobSub carry pictures, so overlay them onto the decoded frames.
+        Some(index) => {
+            args.push("-filter_complex".into());
+            args.push(format!("[0:v:0][0:{index}]overlay"));
+            args.push("-map".into());
+            args.push("[v]".into());
+        }
+        None => {
+            args.push("-map".into());
+            args.push("0:v:0".into());
+        }
+    }
+    match tracks.audio {
+        Some(index) => {
+            args.push("-map".into());
+            args.push(format!("0:{index}"));
+        }
+        // Keep the first audio stream when the container has one.
+        None => {
+            args.push("-map".into());
+            args.push("0:a:0?".into());
+        }
+    }
+    args
+}
+
 /// One live transcode. Dropping it kills ffmpeg and removes the work dir.
 #[derive(Debug)]
 pub struct TranscodeSession {
@@ -514,6 +554,7 @@ pub struct TranscodeSession {
     #[allow(dead_code)]
     paused: bool,
     start_seconds: f64,
+    tracks: TrackSelection,
     last_seen: std::time::Instant,
 }
 
@@ -538,6 +579,7 @@ impl TranscodeSession {
             speed: Speed::Balanced,
             paused: false,
             start_seconds: 0.0,
+            tracks: TrackSelection::default(),
             last_seen: std::time::Instant::now(),
         }
     }
@@ -578,6 +620,10 @@ impl TranscodeSession {
 
     pub fn speed(&self) -> Speed {
         self.speed
+    }
+
+    pub fn tracks(&self) -> TrackSelection {
+        self.tracks
     }
 
     pub fn start_seconds(&self) -> f64 {
@@ -664,6 +710,25 @@ impl TranscodeSession {
         speed: Speed,
         start_seconds: f64,
     ) -> Result<(), Error> {
+        self.start_hls_at_tracks(
+            input,
+            quality,
+            speed,
+            start_seconds,
+            TrackSelection::default(),
+        )
+    }
+
+    /// Spawn ffmpeg for one audio track, optionally burning an image subtitle stream in.
+    pub fn start_hls_at_tracks(
+        &mut self,
+        input: &str,
+        quality: Quality,
+        speed: Speed,
+        start_seconds: f64,
+        tracks: TrackSelection,
+    ) -> Result<(), Error> {
+        self.tracks = tracks;
         self.quality = quality;
         self.speed = speed;
         self.start_seconds = start_seconds.max(0.0);
@@ -678,8 +743,7 @@ impl TranscodeSession {
         command
             .args(self.encoder.decode_args())
             .args(["-i", input])
-            // Keep one video stream and the first audio stream when present.
-            .args(["-map", "0:v:0", "-map", "0:a:0?"])
+            .args(stream_args(tracks))
             .args(["-c:v"])
             .arg(&self.encoder.name)
             .args(self.encoder.video_args(quality, speed))
@@ -1120,6 +1184,7 @@ impl PlaybackService {
         quality: Quality,
         speed: Speed,
         start: f64,
+        tracks: TrackSelection,
     ) -> Option<String> {
         let mut registry = self.registry.lock().ok()?;
         let mut best: Option<(String, std::time::Instant)> = None;
@@ -1128,6 +1193,7 @@ impl PlaybackService {
                 && session.quality() == quality
                 && session.speed() == speed
                 && (session.start_seconds() - start).abs() < 0.5
+                && session.tracks() == tracks
                 && (session.playlist_exists() || session.is_running());
             if !matches {
                 continue;
@@ -1169,7 +1235,8 @@ impl PlaybackService {
         speed: Speed,
         start: f64,
     ) -> Result<PathBuf, Error> {
-        let session_id = self.ensure_hls(id, input, quality, speed, start)?;
+        let session_id =
+            self.ensure_hls(id, input, quality, speed, start, TrackSelection::default())?;
         self.wait_playlist(&session_id).await
     }
 
@@ -1198,8 +1265,11 @@ impl PlaybackService {
         quality: Quality,
         speed: Speed,
         start: f64,
+        tracks: TrackSelection,
     ) -> Result<String, Error> {
-        if let Some(session_id) = self.matching_item_session_id(item_id, quality, speed, start) {
+        if let Some(session_id) =
+            self.matching_item_session_id(item_id, quality, speed, start, tracks)
+        {
             if let Ok(mut registry) = self.registry.lock()
                 && let Some(session) = registry.get_mut(&session_id)
             {
@@ -1211,7 +1281,7 @@ impl PlaybackService {
         let base = transcode_base();
         let mut session = TranscodeSession::with_base(&session_id, &base)?;
         session.set_item_id(item_id);
-        session.start_hls_at(input, quality, speed, start)?;
+        session.start_hls_at_tracks(input, quality, speed, start, tracks)?;
         let mut registry = self
             .registry
             .lock()
@@ -1245,7 +1315,28 @@ impl PlaybackService {
         speed: Speed,
         start: f64,
     ) -> Result<String, Error> {
-        self.ensure_hls(item_id, input, quality, speed, start)
+        self.ensure_hls(
+            item_id,
+            input,
+            quality,
+            speed,
+            start,
+            TrackSelection::default(),
+        )
+    }
+
+    /// Like [`Self::create_session`], but pins the audio track and may burn in an image
+    /// subtitle stream.
+    pub fn create_session_with_tracks(
+        &self,
+        item_id: &str,
+        input: &str,
+        quality: Quality,
+        speed: Speed,
+        start: f64,
+        tracks: TrackSelection,
+    ) -> Result<String, Error> {
+        self.ensure_hls(item_id, input, quality, speed, start, tracks)
     }
 
     fn playlist_path(&self, item_id: &str) -> Option<PathBuf> {
@@ -1512,4 +1603,43 @@ fn probe_file(path: &str) -> ProbeSummary {
         }
     }
     summary
+}
+
+#[cfg(test)]
+mod track_args {
+    use super::{TrackSelection, stream_args};
+
+    #[test]
+    fn maps_the_first_audio_stream_by_default() {
+        let args = stream_args(TrackSelection::default());
+        assert_eq!(args, ["-map", "0:v:0", "-map", "0:a:0?"]);
+    }
+
+    #[test]
+    fn maps_a_chosen_audio_stream() {
+        let args = stream_args(TrackSelection {
+            audio: Some(3),
+            subtitle: None,
+        });
+        assert_eq!(args, ["-map", "0:v:0", "-map", "0:3"]);
+    }
+
+    #[test]
+    fn burns_an_image_subtitle_into_the_video() {
+        let args = stream_args(TrackSelection {
+            audio: Some(2),
+            subtitle: Some(4),
+        });
+        assert_eq!(
+            args,
+            [
+                "-filter_complex",
+                "[0:v:0][0:4]overlay",
+                "-map",
+                "[v]",
+                "-map",
+                "0:2"
+            ]
+        );
+    }
 }

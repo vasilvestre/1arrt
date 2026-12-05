@@ -148,6 +148,259 @@ mod playback_api {
         (app, id, dir)
     }
 
+    async fn setup_tracks() -> (axum::Router, String, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("movies");
+        let media_dir = root.join("Foo (2020)");
+        fs::create_dir_all(&media_dir).unwrap();
+        let srt = media_dir.join("embedded.srt");
+        fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,500\nHello\n").unwrap();
+        let path = media_dir.join("Foo (2020).mkv");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=20:size=320x240:rate=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=20",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:duration=20",
+            ])
+            .arg("-i")
+            .arg(&srt)
+            .args([
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "2:a",
+                "-map",
+                "3:s",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-c:s",
+                "srt",
+                "-metadata:s:a:0",
+                "language=eng",
+                "-metadata:s:a:1",
+                "language=fre",
+                "-metadata:s:s:0",
+                "language=eng",
+            ])
+            .arg(&path)
+            .status()
+            .expect("run ffmpeg");
+        assert!(status.success(), "ffmpeg failed to build track fixture");
+        fs::write(
+            media_dir.join("Foo (2020).fr.srt"),
+            "1\n00:00:00,000 --> 00:00:01,500\nBonjour\n",
+        )
+        .unwrap();
+
+        let db_path = dir.path().join("t.db");
+        let cfg = Config {
+            bind: "127.0.0.1:8096".into(),
+            roots: Roots {
+                movies: Some(root.clone()),
+                ..Default::default()
+            },
+            database: Database { path: db_path },
+            downloads: Default::default(),
+            tmdb_api_key: None,
+            completed_downloads: None,
+        };
+        onerarrt::db::migrate(&cfg).await.unwrap();
+        let pool = onerarrt::db::connect(&cfg).await.unwrap();
+        media::scan::run(&pool, &cfg, false).await.unwrap();
+        let state = api::AppState::from_pool_with_config(pool, &cfg)
+            .await
+            .unwrap();
+        let app = api::router_with_state(state);
+        let items = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/items")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let items = body_json(items).await;
+        let id = items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| {
+                item["title"]
+                    .as_str()
+                    .is_some_and(|title| title.contains("Foo"))
+            })
+            .and_then(|item| item["id"].as_str())
+            .expect("item id")
+            .to_string();
+        (app, id, dir)
+    }
+
+    #[tokio::test]
+    async fn tracks_list_audio_and_subtitles_with_webvtt() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup_tracks().await;
+        let tracks = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/items/{id}/tracks"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tracks.status(), StatusCode::OK);
+        let tracks = body_json(tracks).await;
+        let audio = tracks["audio"].as_array().expect("audio tracks");
+        assert_eq!(audio.len(), 2);
+        let languages: Vec<&str> = audio
+            .iter()
+            .filter_map(|track| track["language"].as_str())
+            .collect();
+        assert_eq!(languages, ["eng", "fre"]);
+
+        let subtitles = tracks["subtitles"].as_array().expect("subtitles");
+        let embedded = subtitles
+            .iter()
+            .find(|track| track["source"] == "embedded")
+            .expect("embedded subtitle");
+        assert_eq!(embedded["image"], false);
+        assert_eq!(embedded["language"], "eng");
+        let index = embedded["index"].as_u64().expect("stream index");
+        let sidecar = subtitles
+            .iter()
+            .find(|track| track["source"] == "sidecar" && track["language"] == "fr")
+            .or_else(|| subtitles.iter().find(|track| track["source"] == "sidecar"))
+            .expect("sidecar subtitle");
+
+        let vtt = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/items/{id}/subtitles.vtt?embedded={index}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(vtt.status(), StatusCode::OK);
+        assert_eq!(
+            vtt.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/vtt; charset=utf-8"
+        );
+        let body = axum::body::to_bytes(vtt.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.starts_with("WEBVTT"), "unexpected body: {body}");
+        assert!(body.contains("Hello"));
+
+        let sidecar_id = sidecar["id"].as_i64().expect("sidecar id");
+        let vtt = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/v1/items/{id}/subtitles.vtt?sidecar={sidecar_id}"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(vtt.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(vtt.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).starts_with("WEBVTT"));
+    }
+
+    #[tokio::test]
+    async fn audio_track_switch_keeps_the_position() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup_tracks().await;
+        let tracks = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/items/{id}/tracks"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let tracks = body_json(tracks).await;
+        let audio = tracks["audio"].as_array().expect("audio tracks");
+        let second = audio[1]["index"].as_u64().expect("second audio index");
+
+        let start_session = |audio_track: Option<u64>| {
+            let app = app.clone();
+            let id = id.clone();
+            async move {
+                let mut body = serde_json::json!({
+                    "quality": "auto",
+                    "speed": "balanced",
+                    "start_seconds": 12,
+                    "mode": "auto",
+                });
+                if let Some(track) = audio_track {
+                    body["audio_track"] = serde_json::json!(track);
+                }
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(format!("/api/v1/items/{id}/playback-session"))
+                            .header("Content-Type", "application/json")
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                body_json(response).await
+            }
+        };
+
+        let first = start_session(None).await;
+        let second_session = start_session(Some(second)).await;
+        assert_eq!(first["mode"], "transcode");
+        assert_eq!(second_session["mode"], "transcode");
+        assert_eq!(first["audio_track"], serde_json::Value::Null);
+        assert_eq!(second_session["audio_track"], second);
+        assert_ne!(first["session_id"], second_session["session_id"]);
+        // Both sessions begin eight seconds before the requested position, so the
+        // client can seek to 12 and stay on the same second.
+        assert_eq!(first["start_seconds"], 4.0);
+        assert_eq!(second_session["start_seconds"], 4.0);
+    }
+
     #[tokio::test]
     async fn playback_info_reports_direct_play_and_range_streams() {
         if !ffmpeg_available() {

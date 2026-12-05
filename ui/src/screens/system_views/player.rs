@@ -56,12 +56,19 @@ pub fn load(state: &mut State) {
     let resume = !state.playback.replay
         && start <= 0.5
         && state.player_settings.resume_behavior != "start_over";
+    let burn = if state.playback.burn_subtitle {
+        state.playback.subtitle_track
+    } else {
+        None
+    };
     let body = serde_json::json!({
         "quality": quality,
         "speed": speed,
         "start_seconds": start,
         "mode": "auto",
         "resume": resume,
+        "audio_track": state.playback.audio_track,
+        "subtitle_track": burn,
     })
     .to_string();
     crate::client::spawn_post_json(
@@ -112,6 +119,104 @@ fn apply_info(state: &mut State, body: &str) {
     state.status = format!("{} / {}", state.playback.mode, state.playback.quality);
     build_player(state);
     load_queue(state);
+    load_tracks(state);
+}
+
+fn load_tracks(state: &mut State) {
+    let Some(id) = state.playback.item_id.clone() else {
+        return;
+    };
+    crate::client::spawn_get(&format!("items/{id}/tracks"), |state, body| {
+        apply_tracks(state, &body)
+    });
+}
+
+fn track_choice(value: &serde_json::Value, kind: &str) -> Option<crate::TrackChoice> {
+    let index = value["index"].as_u64().map(|index| index as u32);
+    let sidecar = value["id"].as_i64();
+    let language = value["language"].as_str().unwrap_or("und");
+    let title = value["title"].as_str().unwrap_or_default();
+    let label = if title.is_empty() {
+        format!("{language} ({})", value["codec"].as_str().unwrap_or(kind))
+    } else {
+        format!("{language} · {title}")
+    };
+    Some(crate::TrackChoice {
+        index,
+        sidecar,
+        label,
+        image: value["image"].as_bool().unwrap_or(false),
+        url: value["url"].as_str().map(str::to_string),
+    })
+}
+
+fn apply_tracks(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.playback.audio_tracks = value["audio"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|track| track_choice(track, "audio"))
+        .collect();
+    state.playback.subtitle_tracks = value["subtitles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|track| track_choice(track, "subtitle"))
+        .collect();
+    // Keep a text subtitle attached when the track list arrives after the first mount.
+    if let Some(url) = state.playback.subtitle_url.clone() {
+        crate::hls::video_set_subtitle(&url);
+    }
+}
+
+/// Switch the audio stream without losing the playhead. The server restarts its
+/// transcode a few seconds before the current position, so the client seeks back to it.
+fn select_audio(state: &mut State, index: u32) {
+    if state.playback.audio_track == Some(index) {
+        return;
+    }
+    state.playback.audio_track = Some(index);
+    state.playback.start_hint = state.playback.position;
+    state.playback.loading = true;
+    load(state);
+}
+
+/// Attach a text subtitle as a WebVTT track, or restart the transcode to burn an
+/// image subtitle in.
+fn select_subtitle(state: &mut State, choice: &crate::TrackChoice) {
+    // A session that burned subtitles in cannot show different text without a restart.
+    let was_burning = state.playback.burn_subtitle;
+    state.playback.subtitle_sidecar = choice.sidecar;
+    state.playback.subtitle_track = choice.index;
+    state.playback.burn_subtitle = choice.image;
+    state.playback.subtitle_url = if choice.image {
+        None
+    } else {
+        choice.url.clone()
+    };
+    crate::hls::video_set_subtitle(choice.url.as_deref().unwrap_or(""));
+    if choice.image || was_burning {
+        state.playback.start_hint = state.playback.position;
+        state.playback.loading = true;
+        load(state);
+    }
+}
+
+fn clear_subtitle(state: &mut State) {
+    let was_burning = state.playback.burn_subtitle;
+    state.playback.subtitle_sidecar = None;
+    state.playback.subtitle_track = None;
+    state.playback.burn_subtitle = false;
+    state.playback.subtitle_url = None;
+    crate::hls::video_set_subtitle("");
+    if was_burning {
+        state.playback.start_hint = state.playback.position;
+        state.playback.loading = true;
+        load(state);
+    }
 }
 
 fn load_queue(state: &mut State) {
@@ -218,6 +323,9 @@ fn build_player(state: &mut State) {
     state.playback.pending_seek = state.playback.position - state.playback.base;
     state.playback.next_tick = 0.0;
     state.playback.loading = true;
+    if let Some(url) = state.playback.subtitle_url.clone() {
+        crate::hls::video_set_subtitle(&url);
+    }
 }
 
 /// Save the current position and stop the local player plus its transcode.
@@ -389,6 +497,83 @@ fn queue_panel(state: &State, kit: &Kit) -> El {
         );
     }
     list
+}
+
+fn tracks_panel(state: &State, kit: &Kit) -> El {
+    let mut panel = col()
+        .w_full()
+        .gap(4.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(
+            text("Audio".to_string())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        );
+    if state.playback.audio_tracks.is_empty() {
+        panel = panel.child(
+            text("No audio tracks".to_string())
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
+    for track in &state.playback.audio_tracks {
+        let track = track.clone();
+        let index = track.index.unwrap_or(0);
+        let active = state.playback.audio_track == track.index;
+        panel = panel.child(
+            Button::new(track.label)
+                .variant(if active {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |state: &mut State| select_audio(state, index))
+                .build(kit),
+        );
+    }
+    panel = panel.child(
+        text("Subtitles".to_string())
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base),
+    );
+    let off = state.playback.subtitle_track.is_none() && state.playback.subtitle_sidecar.is_none();
+    panel = panel.child(
+        Button::new("Off")
+            .variant(if off {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Ghost
+            })
+            .on_press(|state: &mut State| clear_subtitle(state))
+            .build(kit),
+    );
+    for track in &state.playback.subtitle_tracks {
+        let track = track.clone();
+        let active = match track.sidecar {
+            Some(sidecar) => state.playback.subtitle_sidecar == Some(sidecar),
+            None => state.playback.subtitle_track == track.index,
+        };
+        let label = if track.image {
+            format!("{} · burn in", track.label)
+        } else {
+            track.label.clone()
+        };
+        panel = panel.child(
+            Button::new(label)
+                .variant(if active {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |state: &mut State| select_subtitle(state, &track))
+                .build(kit),
+        );
+    }
+    panel
 }
 
 fn settings_panel(state: &State, kit: &Kit) -> El {
@@ -620,6 +805,14 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                         .variant(ButtonVariant::GhostMuted)
                         .on_press(|state: &mut State| {
                             state.playback.queue_open = !state.playback.queue_open;
+                        })
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Tracks")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(|state: &mut State| {
+                            state.playback.tracks_open = !state.playback.tracks_open;
                         })
                         .build(kit),
                 )
@@ -910,6 +1103,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     }
     if state.playback.queue_open {
         layout = layout.child(queue_panel(state, kit));
+    }
+    if state.playback.tracks_open {
+        layout = layout.child(tracks_panel(state, kit));
     }
     layout
         .child(rate_row)

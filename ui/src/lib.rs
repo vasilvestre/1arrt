@@ -200,6 +200,17 @@ impl QueueEpisode {
     }
 }
 
+/// One selectable audio or subtitle stream. Sidecar subtitles carry an id and a
+/// ready-made WebVTT URL; embedded tracks carry an ffmpeg stream index.
+#[derive(Default, Clone)]
+pub struct TrackChoice {
+    pub index: Option<u32>,
+    pub sidecar: Option<i64>,
+    pub label: String,
+    pub image: bool,
+    pub url: Option<String>,
+}
+
 #[derive(Default)]
 pub struct PlaybackState {
     pub item_id: Option<String>,
@@ -251,6 +262,16 @@ pub struct PlaybackState {
     pub countdown_until: f64,
     pub countdown_seconds: f64,
     pub replay: bool,
+    pub tracks_open: bool,
+    pub audio_tracks: Vec<TrackChoice>,
+    pub subtitle_tracks: Vec<TrackChoice>,
+    pub audio_track: Option<u32>,
+    /// Selected embedded subtitle index. Image tracks are burned in by the server.
+    pub subtitle_track: Option<u32>,
+    /// Selected sidecar subtitle id.
+    pub subtitle_sidecar: Option<i64>,
+    pub burn_subtitle: bool,
+    pub subtitle_url: Option<String>,
 }
 
 impl PlaybackState {

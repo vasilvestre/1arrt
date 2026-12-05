@@ -1,7 +1,7 @@
 //! Playback endpoints backed by `PlaybackService`.
 
 use super::*;
-use crate::media::streaming::{HLS_SEGMENT_SECONDS, PlaybackMode, Quality, Speed};
+use crate::media::streaming::{HLS_SEGMENT_SECONDS, PlaybackMode, Quality, Speed, TrackSelection};
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct PlaybackOptions {
@@ -143,6 +143,181 @@ pub(crate) struct TranscodeStatusQuery {
     position: Option<f64>,
 }
 
+/// Guess a sidecar language from a name like `Movie.fr.srt`. Scan leaves the
+/// language empty, so the extension tag is the only signal.
+fn sidecar_language(path: &str) -> Option<String> {
+    let stem = std::path::Path::new(path).file_stem()?.to_string_lossy();
+    let tag = stem.rsplit('.').next()?;
+    (tag.len() >= 2 && tag.len() <= 3 && tag.chars().all(|c| c.is_ascii_alphabetic()))
+        .then(|| tag.to_ascii_lowercase())
+}
+
+/// Audio and subtitle streams the player can choose for one item.
+pub(crate) async fn item_tracks(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let (path, _) = item_path(pool, &id).await?;
+    let probe_path = path.clone();
+    let (audio, embedded) =
+        tokio::task::spawn_blocking(move || crate::media::ffprobe::tracks(&probe_path))
+            .await
+            .map_err(|e| ApiError::service_unavailable(e.to_string()))?
+            .map_err(|e| ApiError::bad_request(format!("cannot probe streams: {e}")))?;
+    let rows =
+        sqlx::query("SELECT id, path, language FROM subtitles WHERE path LIKE ? ORDER BY id")
+            .bind(format!(
+                "{}%",
+                std::path::Path::new(&path)
+                    .parent()
+                    .map(|parent| parent.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            ))
+            .fetch_all(pool)
+            .await
+            .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    let sidecars: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            let subtitle_id: i64 = row.get("id");
+            let path: String = row.get("path");
+            json!({
+                "index": serde_json::Value::Null,
+                "id": subtitle_id,
+                "codec": "webvtt",
+                "language": row
+                    .try_get::<String, _>("language")
+                    .ok()
+                    .filter(|language| !language.is_empty())
+                    .or_else(|| sidecar_language(&path)),
+                "title": std::path::Path::new(&path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string()),
+                "default": false,
+                "image": false,
+                "source": "sidecar",
+                "url": format!("/api/v1/items/{id}/subtitles.vtt?sidecar={subtitle_id}"),
+            })
+        })
+        .collect();
+    let embedded: Vec<serde_json::Value> = embedded
+        .iter()
+        .map(|track| {
+            json!({
+                "index": track.index,
+                "id": serde_json::Value::Null,
+                "codec": track.codec,
+                "language": track.language,
+                "title": track.title,
+                "default": track.default,
+                "image": track.image,
+                "source": "embedded",
+                "url": if track.image {
+                    serde_json::Value::Null
+                } else {
+                    json!(format!(
+                        "/api/v1/items/{id}/subtitles.vtt?embedded={}",
+                        track.index
+                    ))
+                },
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "audio": audio,
+        "subtitles": sidecars.into_iter().chain(embedded).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SubtitleQuery {
+    embedded: Option<u32>,
+    sidecar: Option<i64>,
+}
+
+/// Convert one embedded text stream or sidecar file to WebVTT. Conversions are cached
+/// next to the transcoder work dirs so a subtitle switch does not wait on ffmpeg twice.
+pub(crate) async fn item_subtitles(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<SubtitleQuery>,
+) -> Result<Response, ApiError> {
+    let pool = db_pool(&s)?;
+    let (media_path, _) = item_path(pool, &id).await?;
+    let (input, map, key) = if let Some(index) = query.embedded {
+        (media_path, Some(index), format!("{id}-e{index}"))
+    } else if let Some(sidecar) = query.sidecar {
+        let row = sqlx::query("SELECT path FROM subtitles WHERE id = ?")
+            .bind(sidecar)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+            .ok_or_else(|| ApiError::not_found(format!("subtitle not found: {sidecar}")))?;
+        (
+            row.get::<String, _>("path"),
+            None,
+            format!("{id}-s{sidecar}"),
+        )
+    } else {
+        return Err(ApiError::bad_request(
+            "pass embedded=<stream index> or sidecar=<subtitle id>",
+        ));
+    };
+    if !std::path::Path::new(&input).is_file() {
+        return Err(ApiError::not_found(format!(
+            "subtitle source is missing: {input}"
+        )));
+    }
+    let cache = std::path::Path::new(crate::media::streaming::DEFAULT_TRANSCODE_BASE)
+        .join("subtitles")
+        .join(format!("{key}.vtt"));
+    let body = tokio::task::spawn_blocking(move || -> Result<String, Error> {
+        let stale = std::fs::metadata(&cache)
+            .ok()
+            .zip(std::fs::metadata(&input).ok())
+            .is_none_or(|(cache_meta, input_meta)| {
+                match (cache_meta.modified(), input_meta.modified()) {
+                    (Ok(cache_time), Ok(input_time)) => cache_time < input_time,
+                    _ => true,
+                }
+            });
+        if stale {
+            if let Some(parent) = cache.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| Error::Other(e.to_string()))?;
+            }
+            let mut command = std::process::Command::new(crate::ffmpeg::program());
+            command.args(["-hide_banner", "-loglevel", "error", "-y", "-i", &input]);
+            if let Some(index) = map {
+                command.args(["-map", &format!("0:{index}")]);
+            }
+            let output = command
+                .args(["-f", "webvtt"])
+                .arg(&cache)
+                .output()
+                .map_err(|e| Error::Other(format!("subtitle conversion failed: {e}")))?;
+            if !output.status.success() {
+                return Err(Error::Other(format!(
+                    "subtitle conversion failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+        }
+        std::fs::read_to_string(&cache).map_err(|e| Error::Other(e.to_string()))
+    })
+    .await
+    .map_err(|e| ApiError::service_unavailable(e.to_string()))?
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
+            (axum::http::header::CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+        .into_response())
+}
+
 pub(crate) async fn play_queue(
     State(s): State<AppState>,
     Path(id): Path<String>,
@@ -272,6 +447,10 @@ pub(crate) struct SessionRequest {
     mode: Option<String>,
     /// When no explicit start is given, start at the item's saved resume position.
     resume: Option<bool>,
+    /// Absolute ffmpeg audio stream index. Selecting one forces a transcode.
+    audio_track: Option<u32>,
+    /// Image subtitle stream to burn in. Text subtitles go through WebVTT instead.
+    subtitle_track: Option<u32>,
 }
 
 pub(crate) async fn create_playback_session(
@@ -296,7 +475,17 @@ pub(crate) async fn create_playback_session(
         .as_deref()
         .map(Speed::parse)
         .unwrap_or_default();
-    let mode = request.mode.clone();
+    let tracks = TrackSelection {
+        audio: request.audio_track,
+        subtitle: request.subtitle_track,
+    };
+    // The browser cannot pick a non-default audio stream from a direct file, and image
+    // subtitles need the encoder. Both force a transcode.
+    let mode = if tracks.audio.is_some() || tracks.subtitle.is_some() {
+        Some("transcode".to_string())
+    } else {
+        request.mode.clone()
+    };
     let service = s.playback.clone();
     let probe_path = path.clone();
     let plan = tokio::task::spawn_blocking(move || {
@@ -327,7 +516,7 @@ pub(crate) async fn create_playback_session(
     } else {
         Some(
             s.playback
-                .create_session(&id, &path, quality, speed, start)
+                .create_session_with_tracks(&id, &path, quality, speed, start, tracks)
                 .map_err(|e| ApiError::service_unavailable(e.to_string()))?,
         )
     };
@@ -363,6 +552,8 @@ pub(crate) async fn create_playback_session(
         "audio_codec": plan.summary.audio_codec,
         "resume_seconds": resume_seconds,
         "watched": watched,
+        "audio_track": tracks.audio,
+        "subtitle_track": tracks.subtitle,
     })))
 }
 
