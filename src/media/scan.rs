@@ -159,7 +159,7 @@ pub async fn run_with_progress(
                 let _ = sqlx::query(
                     "INSERT INTO episodes (id, series_id, season, episode, title, path)
                      VALUES (?, ?, ?, ?, ?, ?)
-                     ON CONFLICT(path) DO UPDATE SET
+                     ON CONFLICT(id) DO UPDATE SET
                        series_id=excluded.series_id, season=excluded.season,
                        episode=excluded.episode, title=excluded.title",
                 )

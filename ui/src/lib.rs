@@ -166,7 +166,61 @@ pub struct Stats {
     pub total: i64,
 }
 
-/// Live player state for the active item.
+/// Per-user player preferences.
+#[derive(Clone)]
+pub struct PlayerSettings {
+    pub quality: String,
+    pub speed: String,
+    pub resume_behavior: String,
+    pub autoplay_next: bool,
+    pub volume: f64,
+    pub auto_hide: bool,
+    pub audio_language: String,
+    pub subtitle_language: String,
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self {
+            quality: "auto".to_string(),
+            speed: "balanced".to_string(),
+            resume_behavior: "ask".to_string(),
+            autoplay_next: true,
+            volume: 0.8,
+            auto_hide: true,
+            audio_language: String::new(),
+            subtitle_language: String::new(),
+        }
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct QueueEpisode {
+    pub id: String,
+    pub title: String,
+    pub season: i64,
+    pub episode: i64,
+    pub resume_seconds: f64,
+    pub watched: bool,
+}
+
+impl QueueEpisode {
+    pub fn label(&self) -> String {
+        format!("S{} E{} · {}", self.season, self.episode, self.title)
+    }
+}
+
+/// One selectable audio or subtitle stream. Sidecar subtitles carry an id and a
+/// ready-made WebVTT URL; embedded tracks carry an ffmpeg stream index.
+#[derive(Default, Clone)]
+pub struct TrackChoice {
+    pub index: Option<u32>,
+    pub sidecar: Option<i64>,
+    pub label: String,
+    pub image: bool,
+    pub url: Option<String>,
+}
+
 #[derive(Default)]
 pub struct PlaybackState {
     pub item_id: Option<String>,
@@ -196,13 +250,40 @@ pub struct PlaybackState {
     pub start_hint: f64,
     /// Next clock time at which `poll` should ask for another redraw.
     pub next_tick: f64,
-    pub player: Option<rune::Player>,
+    /// Seconds of the current session the browser has appended to its SourceBuffer.
+    pub client_buffered: f64,
+    /// Relative seek to apply once the video element has metadata.
+    pub pending_seek: f64,
+    /// True while the app-owned video element is mounted.
+    pub surface: bool,
+    pub volume: f64,
+    pub muted: bool,
+    pub rate: f64,
     /// Server playback session id. Several sessions of one item can coexist.
     pub session_id: Option<String>,
-    /// MediaSource object URL feeding the player, so it can be disposed with the session.
-    pub hls_source: Option<String>,
     pub error: Option<String>,
     pub loading: bool,
+    pub settings_open: bool,
+    pub queue_open: bool,
+    pub queue: Vec<QueueEpisode>,
+    pub next_episode: Option<QueueEpisode>,
+    pub previous_episode: Option<QueueEpisode>,
+    pub ended: bool,
+    pub countdown_until: f64,
+    pub countdown_seconds: f64,
+    pub replay: bool,
+    pub tracks_open: bool,
+    pub audio_tracks: Vec<TrackChoice>,
+    pub subtitle_tracks: Vec<TrackChoice>,
+    pub audio_track: Option<u32>,
+    /// Selected embedded subtitle index. Image tracks are burned in by the server.
+    pub subtitle_track: Option<u32>,
+    /// Selected sidecar subtitle id.
+    pub subtitle_sidecar: Option<i64>,
+    pub burn_subtitle: bool,
+    pub subtitle_url: Option<String>,
+    /// Earliest clock time at which a lost stream may start a new session.
+    pub recover_at: f64,
 }
 
 impl PlaybackState {
@@ -696,6 +777,30 @@ pub fn apply_free_space(state: &mut State, body: &str) {
         .collect();
 }
 
+/// Fill per-user player preferences from `/api/v1/player-settings`.
+pub fn apply_player_settings(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let settings = &mut state.player_settings;
+    settings.quality = value["quality"].as_str().unwrap_or("auto").to_string();
+    settings.speed = value["speed"].as_str().unwrap_or("balanced").to_string();
+    settings.resume_behavior = value["resume_behavior"]
+        .as_str()
+        .unwrap_or("ask")
+        .to_string();
+    settings.autoplay_next = value["autoplay_next"].as_bool().unwrap_or(true);
+    settings.volume = value["volume"].as_f64().unwrap_or(0.8);
+    settings.auto_hide = value["auto_hide"].as_bool().unwrap_or(true);
+    settings.audio_language = value["audio_language"].as_str().unwrap_or("").to_string();
+    settings.subtitle_language = value["subtitle_language"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    state.player_audio_language = TextEdit::new(settings.audio_language.clone());
+    state.player_subtitle_language = TextEdit::new(settings.subtitle_language.clone());
+}
+
 /// Fill the library root inputs from `/api/v1/roots`.
 pub fn apply_roots(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -809,6 +914,9 @@ pub struct State {
     pub selected_items: Vec<String>,
     pub selected_item: Option<String>,
     pub playback: PlaybackState,
+    pub player_settings: PlayerSettings,
+    pub player_audio_language: TextEdit,
+    pub player_subtitle_language: TextEdit,
     pub status: String,
     // editable inputs (TextEdit keeps editor state across frames)
     pub login_user: TextEdit,
@@ -912,6 +1020,9 @@ impl Default for State {
             selected_items: Vec::new(),
             selected_item: None,
             playback: PlaybackState::default(),
+            player_settings: PlayerSettings::default(),
+            player_audio_language: TextEdit::new(""),
+            player_subtitle_language: TextEdit::new(""),
             status: String::new(),
             login_user: TextEdit::new(""),
             login_pass: TextEdit::new("").secure(),
@@ -1185,31 +1296,75 @@ fn disable_async_pipeline_warm() {
 /// Sample the web player's clock while it plays. The `<video>` element advances on its own, so
 /// without this the controls keep the position they had when the screen was last built.
 fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
-    if state.screen != Screen::Player {
+    if state.screen != Screen::Player || (!state.playback.surface && !state.playback.ended) {
         return false;
     }
-    let Some(player) = state.playback.player.clone() else {
-        return false;
-    };
+    let video_state = crate::hls::video_state();
     if state.playback.loading {
-        return match player.state() {
-            rune::PlayerState::Playing => {
-                state.playback.loading = false;
-                state.playback.next_tick = clock + 0.2;
-                true
-            }
-            rune::PlayerState::Failed(error) => {
-                state.playback.loading = false;
-                state.playback.error = Some(error);
-                true
-            }
-            _ => {
-                tx.wake_after(std::time::Duration::from_millis(100));
-                false
-            }
-        };
+        if state.playback.pending_seek > 0.5 && matches!(video_state.as_str(), "playing" | "ready")
+        {
+            crate::hls::video_seek(state.playback.pending_seek);
+            state.playback.position = state.playback.base + state.playback.pending_seek;
+            state.playback.pending_seek = 0.0;
+            return true;
+        }
+        if video_state == "playing" {
+            state.playback.loading = false;
+            state.playback.next_tick = clock + 0.2;
+            return true;
+        }
+        if let Some(error) = video_state.strip_prefix("failed:") {
+            state.playback.loading = false;
+            state.playback.error = Some(error.to_string());
+            state.playback.surface = false;
+            crate::hls::set_video_rect(0.0, 0.0, 0.0, 0.0);
+            crate::hls::unmount_video();
+            return true;
+        }
+        tx.wake_after(std::time::Duration::from_millis(100));
+        return false;
     }
-    let relative = player.time();
+    if video_state == "ended" && !state.playback.ended {
+        state.playback.ended = true;
+        state.playback.surface = false;
+        crate::hls::set_video_rect(0.0, 0.0, 0.0, 0.0);
+        if state.player_settings.autoplay_next && state.playback.next_episode.is_some() {
+            state.playback.countdown_until = clock + 10.0;
+            state.playback.countdown_seconds = 10.0;
+            tx.wake_after(std::time::Duration::from_millis(200));
+        }
+        return true;
+    }
+    if state.playback.ended {
+        if state.playback.countdown_until > 0.0 {
+            state.playback.countdown_seconds = (state.playback.countdown_until - clock).max(0.0);
+            if clock >= state.playback.countdown_until {
+                if let Some(next) = state.playback.next_episode.clone() {
+                    crate::screens::player::open_episode(state, &next);
+                    return true;
+                }
+            }
+            tx.wake_after(std::time::Duration::from_millis(200));
+            return true;
+        }
+        return false;
+    }
+    let source_error = crate::hls::video_source_error();
+    if !source_error.is_empty() && clock >= state.playback.recover_at {
+        // The server restarted or the session expired. Start a new session where the
+        // viewer is, instead of leaving a dead picture on screen.
+        state.playback.recover_at = clock + 3.0;
+        state.playback.start_hint = state.playback.position;
+        state.playback.error = Some(format!(
+            "Stream lost ({}); restarting at {}",
+            source_error,
+            crate::format_time(state.playback.position)
+        ));
+        state.playback.loading = true;
+        crate::screens::player::load(state);
+        return true;
+    }
+    let relative = crate::hls::video_time();
     let position = state.playback.base + relative;
     let mut changed = false;
     if clock >= state.playback.status_tick {
@@ -1226,14 +1381,17 @@ fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
             );
         }
     }
-    if let Some(source) = &state.playback.hls_source {
-        crate::hls::set_hls_playhead(source, relative);
+    crate::hls::video_set_playhead(relative);
+    let client_buffered = crate::hls::video_buffered();
+    if (client_buffered - state.playback.client_buffered).abs() > 0.5 {
+        state.playback.client_buffered = client_buffered;
+        changed = true;
     }
     if (position - state.playback.position).abs() > 0.05 {
         state.playback.position = position;
         changed = true;
     }
-    if player.is_playing() && clock >= state.playback.next_tick {
+    if crate::hls::video_is_playing() && clock >= state.playback.next_tick {
         state.playback.next_tick = clock + 0.2;
         tx.wake_after(std::time::Duration::from_millis(200));
     }
@@ -1325,6 +1483,9 @@ pub fn start() {
     });
     set_handle(app.handle());
     #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("player-settings?user=default", |s, body| {
+        crate::apply_player_settings(s, &body);
+    });
     crate::client::spawn_get("indexers", |s, body| {
         crate::apply_indexers(s, &body);
     });

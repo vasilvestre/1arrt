@@ -1,6 +1,6 @@
 use crate::{PlaybackState, State, format_time};
-use rune::{Cx, El, Player, PlayerState, SurfaceFit, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Slider};
+use rune::{Cx, El, col, el, row, text};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Slider, TextInput};
 
 const RATES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
 const QUALITIES: [&str; 6] = ["auto", "source", "1080p", "720p", "480p", "360p"];
@@ -16,18 +16,16 @@ pub fn open(state: &mut State, item_id: String) {
         return;
     };
     let quality = if state.playback.quality.is_empty() {
-        "auto".to_string()
+        state.player_settings.quality.clone()
     } else {
         state.playback.quality.clone()
     };
     let speed = if state.playback.speed.is_empty() {
-        "balanced".to_string()
+        state.player_settings.speed.clone()
     } else {
         state.playback.speed.clone()
     };
-    if let Some(source) = state.playback.hls_source.take() {
-        crate::hls::dispose_hls_source(&source);
-    }
+    crate::hls::unmount_video();
     state.playback = PlaybackState {
         item_id: Some(item.id.clone()),
         title: item.title.clone(),
@@ -35,6 +33,9 @@ pub fn open(state: &mut State, item_id: String) {
         mode: "auto".to_string(),
         quality,
         speed,
+        volume: state.player_settings.volume,
+        muted: true,
+        rate: 1.0,
         loading: true,
         ..Default::default()
     };
@@ -52,11 +53,27 @@ pub fn load(state: &mut State) {
     let start = state.playback.start_hint;
     state.playback.loading = true;
     state.playback.error = None;
+    let resume = !state.playback.replay
+        && start <= 0.5
+        && state.player_settings.resume_behavior != "start_over";
+    let burn = if state.playback.burn_subtitle {
+        state.playback.subtitle_track
+    } else {
+        None
+    };
+    let client: serde_json::Value = serde_json::from_str(&crate::hls::client_capabilities())
+        .unwrap_or_else(
+            |_| serde_json::json!({"mp4": true, "h264": true, "aac": true, "hdr": false}),
+        );
     let body = serde_json::json!({
         "quality": quality,
         "speed": speed,
         "start_seconds": start,
         "mode": "auto",
+        "resume": resume,
+        "audio_track": state.playback.audio_track,
+        "subtitle_track": burn,
+        "client": client,
     })
     .to_string();
     crate::client::spawn_post_json(
@@ -91,10 +108,13 @@ fn apply_info(state: &mut State, body: &str) {
         .unwrap_or(0.0);
     state.playback.buffered =
         state.playback.base + value["encoded_seconds"].as_f64().unwrap_or(0.0);
+    state.playback.client_buffered = 0.0;
     state.playback.status_tick = 0.0;
     state.playback.resume_seconds = value["resume_seconds"].as_f64().unwrap_or(0.0);
-    state.playback.position = state.playback.base;
-    state.playback.start_hint = state.playback.base;
+    // The server starts a little before the requested target so the first frame has a
+    // running start. Keep the requested position and seek into the session by the difference.
+    let requested = state.playback.start_hint.max(state.playback.base);
+    state.playback.position = requested;
     state.playback.next_tick = 0.0;
     state.playback.stream_url = value["stream_url"].as_str().map(str::to_string);
     state.playback.hls_url = value["playlist_url"]
@@ -103,6 +123,163 @@ fn apply_info(state: &mut State, body: &str) {
         .map(str::to_string);
     state.status = format!("{} / {}", state.playback.mode, state.playback.quality);
     build_player(state);
+    load_queue(state);
+    load_tracks(state);
+}
+
+fn load_tracks(state: &mut State) {
+    let Some(id) = state.playback.item_id.clone() else {
+        return;
+    };
+    crate::client::spawn_get(&format!("items/{id}/tracks"), |state, body| {
+        apply_tracks(state, &body)
+    });
+}
+
+fn track_choice(value: &serde_json::Value, kind: &str) -> Option<crate::TrackChoice> {
+    let index = value["index"].as_u64().map(|index| index as u32);
+    let sidecar = value["id"].as_i64();
+    let language = value["language"].as_str().unwrap_or("und");
+    let title = value["title"].as_str().unwrap_or_default();
+    let label = if title.is_empty() {
+        format!("{language} ({})", value["codec"].as_str().unwrap_or(kind))
+    } else {
+        format!("{language} · {title}")
+    };
+    Some(crate::TrackChoice {
+        index,
+        sidecar,
+        label,
+        image: value["image"].as_bool().unwrap_or(false),
+        url: value["url"].as_str().map(str::to_string),
+    })
+}
+
+fn apply_tracks(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.playback.audio_tracks = value["audio"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|track| track_choice(track, "audio"))
+        .collect();
+    state.playback.subtitle_tracks = value["subtitles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|track| track_choice(track, "subtitle"))
+        .collect();
+    // Keep a text subtitle attached when the track list arrives after the first mount.
+    if let Some(url) = state.playback.subtitle_url.clone() {
+        crate::hls::video_set_subtitle(&url);
+    }
+}
+
+/// Switch the audio stream without losing the playhead. The server restarts its
+/// transcode a few seconds before the current position, so the client seeks back to it.
+fn select_audio(state: &mut State, index: u32) {
+    if state.playback.audio_track == Some(index) {
+        return;
+    }
+    state.playback.audio_track = Some(index);
+    state.playback.start_hint = state.playback.position;
+    state.playback.loading = true;
+    load(state);
+}
+
+/// Attach a text subtitle as a WebVTT track, or restart the transcode to burn an
+/// image subtitle in.
+fn select_subtitle(state: &mut State, choice: &crate::TrackChoice) {
+    // A session that burned subtitles in cannot show different text without a restart.
+    let was_burning = state.playback.burn_subtitle;
+    state.playback.subtitle_sidecar = choice.sidecar;
+    state.playback.subtitle_track = choice.index;
+    state.playback.burn_subtitle = choice.image;
+    state.playback.subtitle_url = if choice.image {
+        None
+    } else {
+        choice.url.clone()
+    };
+    crate::hls::video_set_subtitle(choice.url.as_deref().unwrap_or(""));
+    if choice.image || was_burning {
+        state.playback.start_hint = state.playback.position;
+        state.playback.loading = true;
+        load(state);
+    }
+}
+
+fn clear_subtitle(state: &mut State) {
+    let was_burning = state.playback.burn_subtitle;
+    state.playback.subtitle_sidecar = None;
+    state.playback.subtitle_track = None;
+    state.playback.burn_subtitle = false;
+    state.playback.subtitle_url = None;
+    crate::hls::video_set_subtitle("");
+    if was_burning {
+        state.playback.start_hint = state.playback.position;
+        state.playback.loading = true;
+        load(state);
+    }
+}
+
+fn load_queue(state: &mut State) {
+    let Some(id) = state.playback.item_id.clone() else {
+        return;
+    };
+    crate::client::spawn_get(&format!("items/{id}/play-queue"), |state, body| {
+        apply_queue(state, &body)
+    });
+}
+
+fn episode_from(value: &serde_json::Value) -> Option<crate::QueueEpisode> {
+    Some(crate::QueueEpisode {
+        id: value["id"].as_str()?.to_string(),
+        title: value["title"].as_str().unwrap_or_default().to_string(),
+        season: value["season"].as_i64().unwrap_or(0),
+        episode: value["episode"].as_i64().unwrap_or(0),
+        resume_seconds: value["resume_seconds"].as_f64().unwrap_or(0.0),
+        watched: value["watched"].as_bool().unwrap_or(false),
+    })
+}
+
+fn apply_queue(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.playback.next_episode = episode_from(&value["next"]);
+    state.playback.previous_episode = episode_from(&value["previous"]);
+    state.playback.queue = value["queue"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(episode_from)
+        .collect();
+}
+
+/// Start a queue episode, using its own saved resume point.
+pub fn open_episode(state: &mut State, episode: &crate::QueueEpisode) {
+    save(state);
+    crate::hls::unmount_video();
+    let resume = episode.resume_seconds.max(0.0);
+    state.playback = PlaybackState {
+        item_id: Some(episode.id.clone()),
+        title: episode.title.clone(),
+        subtitle: format!("S{} E{}", episode.season, episode.episode),
+        mode: "auto".to_string(),
+        quality: state.player_settings.quality.clone(),
+        speed: state.player_settings.speed.clone(),
+        volume: state.player_settings.volume,
+        muted: true,
+        rate: 1.0,
+        start_hint: resume,
+        replay: resume <= 0.5,
+        loading: true,
+        ..Default::default()
+    };
+    state.screen = crate::Screen::Player;
+    load(state);
 }
 
 fn build_player(state: &mut State) {
@@ -118,46 +295,49 @@ fn build_player(state: &mut State) {
     } else {
         format!("{url}?_={nonce}")
     };
-    let previous = state.playback.player.take();
-    let volume = previous.as_ref().map(Player::volume).unwrap_or(0.8);
-    let muted = previous.as_ref().map(Player::muted).unwrap_or(true);
-    let rate = previous.as_ref().map(Player::rate).unwrap_or(1.0);
-    if let Some(old) = previous {
-        old.pause();
-    }
-    if let Some(old) = state.playback.hls_source.take() {
-        crate::hls::dispose_hls_source(&old);
-    }
-    let direct = state.playback.mode == "direct";
-    let source = if direct {
-        url
+    let volume = if state.playback.volume > 0.0 {
+        state.playback.volume
     } else {
-        crate::hls::create_hls_source(&url, state.playback.duration)
+        0.8
     };
-    if !direct {
-        state.playback.hls_source = Some(source.clone());
+    let muted = if state.playback.volume > 0.0 {
+        state.playback.muted
+    } else {
+        true
+    };
+    let rate = if state.playback.rate > 0.0 {
+        state.playback.rate
+    } else {
+        1.0
+    };
+    crate::hls::unmount_video();
+    let direct = state.playback.mode == "direct";
+    if !crate::hls::mount_video(&url, state.playback.duration, direct, &state.playback.title) {
+        state.playback.loading = false;
+        state.playback.error = Some("the browser could not open a video surface".to_string());
+        return;
     }
-    let player = Player::url(source);
-    player.set_volume(volume);
-    player.set_rate(rate);
-    // Browsers only autoplay muted media without a gesture; the controls unmute.
-    player.set_muted(muted);
-    state.playback.position = state.playback.base;
+    state.playback.surface = true;
+    state.playback.volume = volume;
+    state.playback.muted = muted;
+    state.playback.rate = rate;
+    crate::hls::video_set_volume(volume);
+    crate::hls::video_set_muted(muted);
+    crate::hls::video_set_rate(rate);
+    state.playback.position = state.playback.position.max(state.playback.base);
+    state.playback.pending_seek = state.playback.position - state.playback.base;
     state.playback.next_tick = 0.0;
     state.playback.loading = true;
-    player.play();
-    state.playback.player = Some(player);
+    if let Some(url) = state.playback.subtitle_url.clone() {
+        crate::hls::video_set_subtitle(&url);
+    }
 }
 
 /// Save the current position and stop the local player plus its transcode.
 pub fn stop(state: &mut State) {
     save(state);
-    if let Some(player) = state.playback.player.take() {
-        player.pause();
-    }
-    if let Some(source) = state.playback.hls_source.take() {
-        crate::hls::dispose_hls_source(&source);
-    }
+    crate::hls::unmount_video();
+    state.playback.surface = false;
     if let Some(session) = state.playback.session_id.take() {
         crate::client::spawn_post_json(&format!("playback/{session}/stop"), "{}".into(), |_, _| {});
     } else if let Some(id) = state.playback.item_id.clone() {
@@ -192,18 +372,14 @@ pub fn save(state: &mut State) {
 fn seek_to(state: &mut State, target: f64) {
     let target = target.clamp(0.0, state.playback.duration.max(0.0));
     if state.playback.mode == "direct" {
-        if let Some(player) = state.playback.player.as_ref() {
-            player.seek(target);
-        }
+        crate::hls::video_seek(target);
         state.playback.position = target;
         return;
     }
     let base = state.playback.base;
     let encoded_end = state.playback.buffered.max(base);
     if target >= base && target <= encoded_end {
-        if let Some(player) = state.playback.player.as_ref() {
-            player.seek(target - base);
-        }
+        crate::hls::video_seek(target - base);
         state.playback.position = target;
     } else {
         state.playback.start_hint = target;
@@ -211,6 +387,364 @@ fn seek_to(state: &mut State, target: f64) {
         state.playback.loading = true;
         load(state);
     }
+}
+
+pub fn replay(state: &mut State) {
+    save(state);
+    crate::hls::unmount_video();
+    state.playback.ended = false;
+    state.playback.surface = false;
+    state.playback.start_hint = 0.0;
+    state.playback.position = 0.0;
+    state.playback.replay = true;
+    state.playback.countdown_until = 0.0;
+    state.playback.countdown_seconds = 0.0;
+    state.playback.loading = true;
+    load(state);
+}
+
+fn end_card(state: &State, kit: &Kit) -> El {
+    let next = state.playback.next_episode.clone();
+    let mut buttons = row().gap(8.0).items_center();
+    if let Some(next) = next.clone() {
+        buttons = buttons.child(
+            Button::new("Play next")
+                .variant(ButtonVariant::Submit)
+                .on_press(move |state: &mut State| open_episode(state, &next))
+                .build(kit),
+        );
+    }
+    if state.playback.countdown_seconds > 0.0 {
+        buttons = buttons.child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|state: &mut State| {
+                    state.playback.countdown_until = 0.0;
+                    state.playback.countdown_seconds = 0.0;
+                })
+                .build(kit),
+        );
+    }
+    buttons = buttons
+        .child(
+            Button::new("Replay")
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut State| replay(state))
+                .build(kit),
+        )
+        .child(
+            Button::new("Back to library")
+                .variant(ButtonVariant::GhostMuted)
+                .on_press(|state: &mut State| state.screen = crate::Screen::Library)
+                .build(kit),
+        );
+    let countdown = if state.playback.countdown_seconds > 0.0 {
+        format!(
+            "Next episode in {:.0}s",
+            state.playback.countdown_seconds.ceil()
+        )
+    } else {
+        String::new()
+    };
+    col()
+        .items_center()
+        .gap(8.0)
+        .child(
+            text("Playback finished".to_string())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .child(
+            text(
+                next.map(|episode| episode.label())
+                    .unwrap_or_else(|| "No next episode".to_string()),
+            )
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
+        )
+        .child(text(countdown).font(kit.ty.small).color(kit.c.text_faint))
+        .child(buttons)
+}
+
+fn queue_panel(state: &State, kit: &Kit) -> El {
+    let mut list = col()
+        .w_full()
+        .gap(4.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(
+            text("Play queue".to_string())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        );
+    if state.playback.queue.is_empty() {
+        list = list.child(
+            text("No episodes in this queue".to_string())
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
+    for episode in &state.playback.queue {
+        let episode = episode.clone();
+        let active = state.playback.item_id.as_deref() == Some(episode.id.as_str());
+        list = list.child(
+            Button::new(episode.label())
+                .variant(if active {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |state: &mut State| open_episode(state, &episode))
+                .build(kit),
+        );
+    }
+    list
+}
+
+fn tracks_panel(state: &State, kit: &Kit) -> El {
+    let mut panel = col()
+        .w_full()
+        .gap(4.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(
+            text("Audio".to_string())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        );
+    if state.playback.audio_tracks.is_empty() {
+        panel = panel.child(
+            text("No audio tracks".to_string())
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
+    for track in &state.playback.audio_tracks {
+        let track = track.clone();
+        let index = track.index.unwrap_or(0);
+        let active = state.playback.audio_track == track.index;
+        panel = panel.child(
+            Button::new(track.label)
+                .variant(if active {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |state: &mut State| select_audio(state, index))
+                .build(kit),
+        );
+    }
+    panel = panel.child(
+        text("Subtitles".to_string())
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base),
+    );
+    let off = state.playback.subtitle_track.is_none() && state.playback.subtitle_sidecar.is_none();
+    panel = panel.child(
+        Button::new("Off")
+            .variant(if off {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Ghost
+            })
+            .on_press(|state: &mut State| clear_subtitle(state))
+            .build(kit),
+    );
+    for track in &state.playback.subtitle_tracks {
+        let track = track.clone();
+        let active = match track.sidecar {
+            Some(sidecar) => state.playback.subtitle_sidecar == Some(sidecar),
+            None => state.playback.subtitle_track == track.index,
+        };
+        let label = if track.image {
+            format!("{} · burn in", track.label)
+        } else {
+            track.label.clone()
+        };
+        panel = panel.child(
+            Button::new(label)
+                .variant(if active {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |state: &mut State| select_subtitle(state, &track))
+                .build(kit),
+        );
+    }
+    panel
+}
+
+fn settings_panel(state: &State, kit: &Kit) -> El {
+    let quality = chips(
+        kit,
+        "Default quality",
+        QUALITIES.iter().map(|quality| {
+            let quality = quality.to_string();
+            (
+                quality.clone(),
+                state.player_settings.quality == quality,
+                Box::new(move |state: &mut State| {
+                    state.player_settings.quality = quality.clone();
+                    save_player_settings(state);
+                }) as Box<dyn Fn(&mut State)>,
+            )
+        }),
+    );
+    let speed = chips(
+        kit,
+        "Default speed",
+        SPEEDS.iter().map(|speed| {
+            let speed = speed.to_string();
+            (
+                speed.clone(),
+                state.player_settings.speed == speed,
+                Box::new(move |state: &mut State| {
+                    state.player_settings.speed = speed.clone();
+                    save_player_settings(state);
+                }) as Box<dyn Fn(&mut State)>,
+            )
+        }),
+    );
+    let resume = chips(
+        kit,
+        "Resume",
+        [
+            ("ask", "Ask"),
+            ("resume", "Resume"),
+            ("start_over", "Start over"),
+        ]
+        .into_iter()
+        .map(|(value, label)| {
+            let value = value.to_string();
+            (
+                label.to_string(),
+                state.player_settings.resume_behavior == value,
+                Box::new(move |state: &mut State| {
+                    state.player_settings.resume_behavior = value.clone();
+                    save_player_settings(state);
+                }) as Box<dyn Fn(&mut State)>,
+            )
+        }),
+    );
+    let autoplay = chips(
+        kit,
+        "Autoplay next",
+        [(true, "On"), (false, "Off")]
+            .into_iter()
+            .map(|(value, label)| {
+                (
+                    label.to_string(),
+                    state.player_settings.autoplay_next == value,
+                    Box::new(move |state: &mut State| {
+                        state.player_settings.autoplay_next = value;
+                        save_player_settings(state);
+                    }) as Box<dyn Fn(&mut State)>,
+                )
+            }),
+    );
+    let controls = chips(
+        kit,
+        "Controls",
+        [(true, "Auto-hide"), (false, "Always show")]
+            .into_iter()
+            .map(|(value, label)| {
+                (
+                    label.to_string(),
+                    state.player_settings.auto_hide == value,
+                    Box::new(move |state: &mut State| {
+                        state.player_settings.auto_hide = value;
+                        save_player_settings(state);
+                    }) as Box<dyn Fn(&mut State)>,
+                )
+            }),
+    );
+    let volume = Slider::new("settings-volume", state.player_settings.volume as f32)
+        .range(0.0..=1.0)
+        .width(180.0)
+        .label("Default volume")
+        .on_change(|state: &mut State, value, _done| {
+            state.player_settings.volume = f64::from(value);
+            save_player_settings(state);
+        })
+        .build(kit);
+    let audio = TextInput::new(&state.player_audio_language)
+        .on_edit(|state: &mut State| &mut state.player_audio_language)
+        .label("Audio language")
+        .placeholder("for example en")
+        .width(None)
+        .build(kit);
+    let subtitle = TextInput::new(&state.player_subtitle_language)
+        .on_edit(|state: &mut State| &mut state.player_subtitle_language)
+        .label("Subtitle language")
+        .placeholder("for example fr")
+        .width(None)
+        .build(kit);
+    let actions = row()
+        .gap(8.0)
+        .items_center()
+        .child(
+            Button::new("Save")
+                .variant(ButtonVariant::Submit)
+                .on_press(|state: &mut State| save_player_settings(state))
+                .build(kit),
+        )
+        .child(
+            Button::new("Close")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|state: &mut State| state.playback.settings_open = false)
+                .build(kit),
+        );
+    col()
+        .w_full()
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(
+            text("Player settings".to_string())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .child(quality)
+        .child(speed)
+        .child(resume)
+        .child(autoplay)
+        .child(controls)
+        .child(volume)
+        .child(audio)
+        .child(subtitle)
+        .child(actions)
+}
+
+fn save_player_settings(state: &mut State) {
+    state.player_settings.audio_language = state.player_audio_language.text.clone();
+    state.player_settings.subtitle_language = state.player_subtitle_language.text.clone();
+    let body = serde_json::json!({
+        "user": "default",
+        "quality": state.player_settings.quality,
+        "speed": state.player_settings.speed,
+        "resume_behavior": state.player_settings.resume_behavior,
+        "autoplay_next": state.player_settings.autoplay_next,
+        "volume": state.player_settings.volume,
+        "auto_hide": state.player_settings.auto_hide,
+        "audio_language": state.player_settings.audio_language,
+        "subtitle_language": state.player_settings.subtitle_language,
+    })
+    .to_string();
+    crate::client::spawn_post_json("player-settings", body, |state, response| {
+        if !response.contains("error") {
+            state.status = "Player settings saved".to_string();
+        }
+    });
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
@@ -223,10 +757,8 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         );
     }
 
-    let player = state.playback.player.as_ref();
-    // Do not hand the surface to the renderer until the browser has a decoded frame. Importing
-    // a video element before its first frame throws inside wgpu on WebGPU.
-    let showing = player.filter(|_| !state.playback.loading);
+    let surface = state.playback.surface;
+    let playing = surface && crate::hls::video_is_playing();
     let mode_badge = match state.playback.mode.as_str() {
         "direct" => Badge::new("Direct play")
             .variant(BadgeVariant::Accent)
@@ -272,23 +804,48 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                     Badge::new(state.playback.speed.clone())
                         .variant(BadgeVariant::Subtle)
                         .build(kit),
+                )
+                .child(
+                    Button::new("Queue")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(|state: &mut State| {
+                            state.playback.queue_open = !state.playback.queue_open;
+                        })
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Tracks")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(|state: &mut State| {
+                            state.playback.tracks_open = !state.playback.tracks_open;
+                        })
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Settings")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(|state: &mut State| {
+                            state.playback.settings_open = !state.playback.settings_open;
+                        })
+                        .build(kit),
                 ),
         );
 
-    let ratio = player
-        .and_then(Player::natural_size)
-        .map(|(width, height)| width as f32 / height.max(1) as f32)
-        .unwrap_or(16.0 / 9.0);
     let mut video = el()
         .key("video")
+        .role("img")
+        .label("Video surface")
         .w_full()
-        .aspect_ratio(ratio)
+        .aspect_ratio(16.0 / 9.0)
         .radius(kit.radius.md)
         .fill(kit.c.bg_deep)
-        .border(1.0, kit.c.border_muted);
-    if let Some(player) = showing {
-        video = video.video(player, SurfaceFit::Fit);
-    } else {
+        .border(1.0, kit.c.border_muted)
+        .on_layout(|_: &mut State, rect: [f32; 4]| {
+            crate::hls::set_video_rect(rect[0], rect[1], rect[2], rect[3]);
+        });
+    if state.playback.ended {
+        video = video.center().child(end_card(state, kit));
+    } else if !surface {
         video = video.center().child(
             col()
                 .gap(4.0)
@@ -316,39 +873,40 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         );
     }
 
-    let state_label = player
-        .map(|player| match player.state() {
-            PlayerState::Loading => "Loading".to_string(),
-            PlayerState::Playing => "Playing".to_string(),
-            PlayerState::Ready => "Paused".to_string(),
-            PlayerState::Ended => "Ended".to_string(),
-            PlayerState::Failed(error) => format!("Failed: {error}"),
-            _ => String::new(),
-        })
-        .unwrap_or_else(|| "Idle".to_string());
+    let state_label = if !surface {
+        "Idle".to_string()
+    } else {
+        match crate::hls::video_state().as_str() {
+            "playing" => "Playing".to_string(),
+            "ready" => "Paused".to_string(),
+            "loading" => "Loading".to_string(),
+            "ended" => "Ended".to_string(),
+            other if other.starts_with("failed:") => {
+                format!("Failed: {}", other.trim_start_matches("failed:"))
+            }
+            _ => "Idle".to_string(),
+        }
+    };
 
     let current = state.playback.position;
     let duration = state.playback.duration;
 
-    let play_pause = Button::new(if player.is_some_and(Player::is_playing) {
-        "Pause"
-    } else {
-        "Play"
-    })
-    .variant(ButtonVariant::Submit)
-    .on_press(|state: &mut State| {
-        if let Some(player) = state.playback.player.as_ref() {
-            if player.is_playing() {
-                player.pause();
-                save(state);
+    let play_pause = Button::new(if playing { "Pause" } else { "Play" })
+        .variant(ButtonVariant::Submit)
+        .on_press(|state: &mut State| {
+            if state.playback.surface {
+                if crate::hls::video_is_playing() {
+                    crate::hls::video_pause();
+                    save(state);
+                } else {
+                    crate::hls::video_play();
+                }
             } else {
-                player.play();
+                load(state);
             }
-        } else {
-            load(state);
-        }
-    })
-    .build(kit);
+        })
+        .build(kit);
+
     let stop_button = Button::new("Stop")
         .variant(ButtonVariant::Ghost)
         .on_press(|state: &mut State| stop(state))
@@ -393,16 +951,18 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         })
         .build(kit);
 
+    let client_buffered = (state.playback.base + state.playback.client_buffered).min(buffered);
     let time_label = text(format!(
-        "{} / {} · {} ready",
+        "{} / {} · {} buf · {} enc",
         format_time(current),
         format_time(duration),
+        format_time(client_buffered),
         format_time(buffered)
     ))
     .font(kit.ty.small)
     .color(kit.c.text_muted);
 
-    let muted = player.map(Player::muted).unwrap_or(true);
+    let muted = state.playback.muted;
     let mute = Button::new(if muted { "Unmute" } else { "Mute" })
         .variant(if muted {
             ButtonVariant::Outline
@@ -410,34 +970,44 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             ButtonVariant::Ghost
         })
         .on_press(|state: &mut State| {
-            if let Some(player) = state.playback.player.as_ref() {
-                player.set_muted(!player.muted());
-            }
+            let muted = !state.playback.muted;
+            state.playback.muted = muted;
+            crate::hls::video_set_muted(muted);
         })
         .build(kit);
 
-    let volume_value = player.map(Player::volume).unwrap_or(0.8);
+    let volume_value = if state.playback.volume > 0.0 {
+        state.playback.volume as f32
+    } else {
+        0.8
+    };
     let volume = Slider::new("volume", volume_value)
         .range(0.0..=1.0)
         .width(120.0)
         .label("Volume")
         .hide_label()
         .on_change(|state: &mut State, value, _done| {
-            if let Some(player) = state.playback.player.as_ref() {
-                player.set_volume(value);
-                if value > 0.0 && player.muted() {
-                    player.set_muted(false);
-                }
+            state.playback.volume = f64::from(value);
+            crate::hls::video_set_volume(f64::from(value));
+            if value > 0.0 && state.playback.muted {
+                state.playback.muted = false;
+                crate::hls::video_set_muted(false);
             }
         })
         .build(kit);
 
     let fullscreen = Button::new("Fullscreen")
         .variant(ButtonVariant::GhostMuted)
-        .on_press_tx(|_: &mut State, tx| tx.toggle_full_screen())
+        .on_press(|_: &mut State| crate::hls::video_request_fullscreen())
+        .build(kit);
+    let pip = Button::new("PiP")
+        .variant(ButtonVariant::GhostMuted)
+        .on_press(|_: &mut State| crate::hls::video_request_picture_in_picture())
         .build(kit);
 
     let controls = row()
+        .role("group")
+        .label("Player controls")
         .w_full()
         .gap(12.0)
         .items_center()
@@ -454,9 +1024,14 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .child(time_label)
         .child(mute)
         .child(volume)
-        .child(fullscreen);
+        .child(fullscreen)
+        .child(pip);
 
-    let current_rate = player.map(Player::rate).unwrap_or(1.0);
+    let current_rate = if state.playback.rate > 0.0 {
+        state.playback.rate as f32
+    } else {
+        1.0
+    };
     let rate_row = chips(
         kit,
         "Speed",
@@ -464,9 +1039,8 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             (format!("{rate}x"), (current_rate - rate).abs() < 0.01, {
                 let rate = *rate;
                 Box::new(move |state: &mut State| {
-                    if let Some(player) = state.playback.player.as_ref() {
-                        player.set_rate(rate);
-                    }
+                    state.playback.rate = f64::from(rate);
+                    crate::hls::video_set_rate(f64::from(rate));
                 }) as Box<dyn Fn(&mut State)>
             })
         }),
@@ -527,12 +1101,22 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .color(kit.c.text_faint),
         );
 
-    col()
+    let mut layout = col()
         .w_full()
         .gap(16.0)
         .child(title_bar)
         .child(video)
-        .child(controls)
+        .child(controls);
+    if state.playback.settings_open {
+        layout = layout.child(settings_panel(state, kit));
+    }
+    if state.playback.queue_open {
+        layout = layout.child(queue_panel(state, kit));
+    }
+    if state.playback.tracks_open {
+        layout = layout.child(tracks_panel(state, kit));
+    }
+    layout
         .child(rate_row)
         .child(quality_row)
         .child(speed_row)

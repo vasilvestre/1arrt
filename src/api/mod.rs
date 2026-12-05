@@ -696,6 +696,13 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/items/{id}/intro", get(item_intro))
             .route("/api/v1/items/{id}/stream", get(playback_stream))
             .route("/api/v1/items/{id}/master.m3u8", get(playback_master))
+            .route("/api/v1/items/{id}/play-queue", get(play_queue))
+            .route("/api/v1/items/{id}/tracks", get(item_tracks))
+            .route("/api/v1/items/{id}/subtitles.vtt", get(item_subtitles))
+            .route(
+                "/api/v1/player-settings",
+                get(get_player_settings).post(save_player_settings),
+            )
             .route(
                 "/api/v1/items/{id}/playback-session",
                 post(create_playback_session),

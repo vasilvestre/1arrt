@@ -5,7 +5,8 @@ use onerarrt::config::{Config, Database, Roots};
 use onerarrt::jellyfin;
 use onerarrt::media;
 use onerarrt::streaming::{
-    self, DeviceProfile, DirectPlayProfile, EncoderChoice, Mode, TranscodeSession,
+    self, DeviceProfile, DirectPlayProfile, EncoderChoice, Mode, PlaybackService, Quality, Speed,
+    TranscodeSession,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -142,56 +143,6 @@ fn detects_an_h264_encoder() {
 }
 
 #[test]
-#[ignore = "manual GPU validation: run with --ignored on a host with a hardware encoder"]
-fn hardware_encoder_writes_playlist_when_available() {
-    if !ffmpeg_available() {
-        eprintln!("skipping: ffmpeg not installed");
-        return;
-    }
-    let choice = streaming::detect_encoder();
-    if !choice.is_hardware() {
-        eprintln!("skipping: no hardware encoder on this host");
-        return;
-    }
-    let fixture_dir = TempDir::new().unwrap();
-    let input = make_fixture(fixture_dir.path());
-    // A busy GPU or a per-process NVENC session limit can reject the first
-    // attempt. Retry a few times, then skip instead of failing the suite.
-    for attempt in 0..3 {
-        let base = TempDir::new().unwrap();
-        let Ok(mut session) =
-            TranscodeSession::with_base_encoder("hw-test", base.path(), choice.clone())
-        else {
-            eprintln!("skipping: could not create hardware session");
-            return;
-        };
-        let work_dir = session.work_dir.clone();
-        if session.start_hls(input.to_str().unwrap()).is_err() {
-            session.cleanup();
-            continue;
-        }
-        if wait_until(
-            || session.playlist_exists() && !segment_files(&work_dir).is_empty(),
-            Duration::from_secs(15),
-        ) {
-            eprintln!(
-                "hardware transcode used {} (attempt {})",
-                choice.name,
-                attempt + 1
-            );
-            session.cleanup();
-            return;
-        }
-        session.cleanup();
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    eprintln!(
-        "skipping: {} did not produce output, the GPU may be busy",
-        choice.name
-    );
-}
-
-#[test]
 fn direct_play_uses_container_and_codecs() {
     assert_eq!(streaming::decide("mp4", true), Mode::Direct);
     assert_eq!(streaming::decide("mkv", false), Mode::Transcode);
@@ -287,9 +238,7 @@ fn hls_playlist_exists_while_transcode_is_running() {
         .start_hls(input.to_str().unwrap())
         .expect("start hls");
 
-    // The fixture is 600 seconds long. Ten seconds still proves the playlist
-    // appears during the transcode, and avoids a flaky bound on a busy host.
-    let ready = wait_until(|| session.playlist_exists(), Duration::from_secs(10));
+    let ready = wait_until(|| session.playlist_exists(), Duration::from_secs(2));
     assert!(
         ready,
         "playlist must be served as soon as segments appear, not after the whole movie"
@@ -390,8 +339,8 @@ async fn jellyfin_playback_info_and_hls_endpoints() {
         database: Database { path: db_path },
         downloads: Default::default(),
         tmdb_api_key: None,
-        access: None,
         completed_downloads: None,
+        access: Default::default(),
     };
     onerarrt::db::migrate(&cfg).await.unwrap();
     let pool = onerarrt::db::connect(&cfg).await.unwrap();
@@ -608,4 +557,62 @@ async fn jellyfin_playback_info_and_hls_endpoints() {
         .unwrap();
     let sessions = body_json(sessions).await;
     assert!(sessions.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn two_sessions_for_one_item_coexist() {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg not installed");
+        return;
+    }
+    let fixture_dir = TempDir::new().unwrap();
+    let input = make_long_fixture(fixture_dir.path(), 6);
+    let service = PlaybackService::new();
+
+    let first = service
+        .create_session(
+            "item",
+            input.to_str().unwrap(),
+            Quality::Auto,
+            Speed::Balanced,
+            0.0,
+        )
+        .expect("first session");
+    let second = service
+        .create_session(
+            "item",
+            input.to_str().unwrap(),
+            Quality::Auto,
+            Speed::Balanced,
+            2.0,
+        )
+        .expect("second session");
+    assert_ne!(first, second, "each seek target gets its own session");
+
+    let first_playlist = service.wait_playlist(&first).await.expect("first playlist");
+    let second_playlist = service
+        .wait_playlist(&second)
+        .await
+        .expect("second playlist");
+    assert_ne!(first_playlist, second_playlist);
+    assert!(service.session_encoded_seconds(&first) > 0.0);
+    assert!(service.session_encoded_seconds(&second) > 0.0);
+    assert!(
+        service
+            .session_segment_path(&first, "seg_00000.m4s")
+            .is_some()
+    );
+    assert!(
+        service
+            .session_segment_path(&second, "seg_00000.m4s")
+            .is_some()
+    );
+    assert_ne!(
+        service.session_start(&first),
+        service.session_start(&second)
+    );
+
+    service.session_stop(&first);
+    service.session_stop(&second);
+    assert_eq!(service.active_sessions(), 0);
 }

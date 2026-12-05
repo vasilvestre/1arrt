@@ -4,9 +4,22 @@
 // complete fMP4 segments. The Rust side gives us the player clock so we can keep a bounded
 // lead and drop old buffered ranges.
 
-const LEAD_SECONDS = 90;
+const LEAD_SECONDS = 30;
 const KEEP_BEHIND_SECONDS = 120;
 const sources = new Map();
+
+// Capability report for the server's direct-play and remux decision.
+export function clientCapabilities() {
+    const supported = (type) => {
+        try { return MediaSource.isTypeSupported(type); } catch { return false; }
+    };
+    return JSON.stringify({
+        mp4: true,
+        h264: supported('video/mp4; codecs="avc1.42E01E"'),
+        aac: supported('video/mp4; codecs="mp4a.40.2"'),
+        hdr: !!(window.matchMedia && window.matchMedia("(dynamic-range: high)").matches),
+    });
+}
 
 export function createHlsSource(playlistUrl, duration) {
     const media = new MediaSource();
@@ -114,9 +127,11 @@ async function pump(state) {
 }
 
 async function loadPlaylist(state) {
-    const response = await fetch(state.playlistUrl, { cache: "no-store", signal: abortSignal(state) });
-    if (!response.ok) {
-        state.lastError = `playlist ${response.status}`;
+    let response;
+    try {
+        response = await fetchWithRetry(state.playlistUrl, state);
+    } catch (error) {
+        state.lastError = `playlist ${error}`;
         return false;
     }
     const text = await response.text();
@@ -210,9 +225,27 @@ function append(state, bytes) {
     });
 }
 
+// Retry a failed request with exponential backoff so a short network drop does
+// not end the media pipeline.
+async function fetchWithRetry(url, state, attempts = 4) {
+    let last = new Error("request failed");
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+        if (state.aborted) throw last;
+        try {
+            const response = await fetch(url, { cache: "no-store", signal: abortSignal(state) });
+            if (response.ok) return response;
+            last = new Error(`HTTP ${response.status}`);
+        } catch (error) {
+            if (state.aborted) throw error;
+            last = error;
+        }
+        await sleep(250 * 2 ** attempt);
+    }
+    throw last;
+}
+
 async function fetchBytes(url, state) {
-    const response = await fetch(url, { cache: "no-store", signal: abortSignal(state) });
-    if (!response.ok) throw new Error(`segment ${response.status}`);
+    const response = await fetchWithRetry(url, state);
     return response.arrayBuffer();
 }
 
@@ -238,4 +271,143 @@ function pickMime() {
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function hlsBuffered(url) {
+    const state = sources.get(url);
+    return state ? state.fetchedEnd : 0;
+}
+
+// ---- app-owned video surface -------------------------------------------------
+
+let videoEl = null;
+let surfaceSource = null;
+let subtitleTrack = null;
+let lastRect = [0, 0, 0, 0];
+
+// Cues render over the app-owned video, so keep them readable on any picture.
+if (typeof document !== "undefined") {
+    const style = document.createElement("style");
+    style.textContent =
+        "video::cue{background:rgba(0,0,0,.75);color:#fff;font-size:24px;font-family:sans-serif;line-height:1.35}";
+    document.head.appendChild(style);
+}
+
+export function mountVideo(playlistUrl, duration, direct, title) {
+    unmountVideo();
+    videoEl = document.createElement("video");
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    videoEl.preload = "auto";
+    videoEl.style.cssText =
+        "position:fixed;left:0;top:0;width:1px;height:1px;display:none;background:#000;z-index:20;pointer-events:none;opacity:0";
+    videoEl.addEventListener("playing", () => {
+        if (videoEl) videoEl.style.opacity = "1";
+    });
+    document.body.appendChild(videoEl);
+    setVideoRect(...lastRect);
+    if (direct) {
+        videoEl.src = playlistUrl;
+    } else {
+        surfaceSource = createHlsSource(playlistUrl, duration);
+        videoEl.src = surfaceSource;
+    }
+    videoEl.addEventListener("fullscreenchange", () => {
+        if (videoEl) videoEl.controls = document.fullscreenElement === videoEl;
+    });
+    videoEl.play().catch(() => {});
+    setMediaSession(title);
+    return true;
+}
+
+export function unmountVideo() {
+    subtitleTrack = null;
+    if (videoEl) {
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        videoEl.load();
+        videoEl.remove();
+        videoEl = null;
+    }
+    if (surfaceSource) {
+        disposeHlsSource(surfaceSource);
+        surfaceSource = null;
+    }
+}
+
+export function setVideoRect(x, y, w, h) {
+    // Hiding the surface keeps the last real rectangle so the next mounted video
+    // appears in the same place without waiting for another layout pass.
+    if (w > 0 && h > 0) lastRect = [x, y, w, h];
+    if (!videoEl) return;
+    videoEl.style.left = `${x}px`;
+    videoEl.style.top = `${y}px`;
+    videoEl.style.width = `${Math.max(0, w)}px`;
+    videoEl.style.height = `${Math.max(0, h)}px`;
+    videoEl.style.display = w > 0 && h > 0 ? "block" : "none";
+}
+
+export function videoPlay() { videoEl?.play().catch(() => {}); }
+export function videoPause() { videoEl?.pause(); }
+export function videoSeek(seconds) { if (videoEl) videoEl.currentTime = Math.max(0, seconds); }
+export function videoTime() { return videoEl ? videoEl.currentTime : 0; }
+export function videoIsPlaying() { return !!videoEl && !videoEl.paused && !videoEl.ended; }
+export function videoSetVolume(value) { if (videoEl) videoEl.volume = Math.min(1, Math.max(0, value)); }
+export function videoSetMuted(muted) { if (videoEl) videoEl.muted = !!muted; }
+export function videoSetRate(rate) { if (videoEl) videoEl.playbackRate = rate; }
+export function videoSetSubtitle(url) {
+    if (!videoEl) return;
+    if (subtitleTrack) {
+        subtitleTrack.remove();
+        subtitleTrack = null;
+    }
+    if (!url) return;
+    const track = document.createElement("track");
+    track.kind = "subtitles";
+    track.label = "Subtitles";
+    track.srclang = "und";
+    track.src = url;
+    track.default = true;
+    track.addEventListener("load", () => {
+        if (track.track) track.track.mode = "showing";
+    });
+    videoEl.appendChild(track);
+    subtitleTrack = track;
+}
+export function videoBuffered() {
+    if (!videoEl || !videoEl.buffered.length) return 0;
+    return videoEl.buffered.end(videoEl.buffered.length - 1);
+}
+export function videoSourceError() {
+    const state = surfaceSource ? sources.get(surfaceSource) : null;
+    return state ? state.lastError : "";
+}
+
+export function videoState() {
+    if (!videoEl) return "idle";
+    if (videoEl.error) return `failed:${videoEl.error.message}`;
+    if (videoEl.ended) return "ended";
+    if (!videoEl.paused) return "playing";
+    return videoEl.readyState >= 2 ? "ready" : "loading";
+}
+export function videoSetPlayhead(seconds) {
+    if (surfaceSource) setHlsPlayhead(surfaceSource, seconds);
+}
+export function videoRequestFullscreen() {
+    videoEl?.requestFullscreen?.().catch(() => {});
+}
+export function videoRequestPictureInPicture() {
+    videoEl?.requestPictureInPicture?.().catch(() => {});
+}
+
+function setMediaSession(title) {
+    if (!("mediaSession" in navigator)) return;
+    try {
+        navigator.mediaSession.metadata = new MediaMetadata({ title: title || "onerarrt" });
+        navigator.mediaSession.setActionHandler("play", () => videoPlay());
+        navigator.mediaSession.setActionHandler("pause", () => videoPause());
+        navigator.mediaSession.setActionHandler("seekbackward", (details) => videoSeek(videoTime() - (details.seekOffset || 10)));
+        navigator.mediaSession.setActionHandler("seekforward", (details) => videoSeek(videoTime() + (details.seekOffset || 30)));
+        navigator.mediaSession.setActionHandler("seekto", (details) => { if (details.seekTime != null) videoSeek(details.seekTime); });
+    } catch {}
 }
