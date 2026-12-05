@@ -4,7 +4,7 @@
 // complete fMP4 segments. The Rust side gives us the player clock so we can keep a bounded
 // lead and drop old buffered ranges.
 
-const LEAD_SECONDS = 90;
+const LEAD_SECONDS = 30;
 const KEEP_BEHIND_SECONDS = 120;
 const sources = new Map();
 
