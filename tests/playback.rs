@@ -233,6 +233,111 @@ mod playback_api {
     }
 
     #[tokio::test]
+    async fn playback_sessions_are_isolated() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let (app, id, _dir) = setup().await;
+        let mut sessions = Vec::new();
+        for quality in ["auto", "360p"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/items/{id}/playback-session"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({
+                                "quality": quality,
+                                "speed": "balanced",
+                                "start_seconds": 0,
+                                "mode": "transcode",
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = body_json(response).await;
+            let session = body["session_id"].as_str().expect("session id").to_string();
+            let playlist = body["playlist_url"].as_str().expect("playlist").to_string();
+            sessions.push((session, playlist));
+        }
+        assert_ne!(sessions[0].0, sessions[1].0);
+
+        for (session, playlist) in &sessions {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(playlist)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let text = String::from_utf8(
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(text.starts_with("#EXTM3U"));
+            let segment = text
+                .lines()
+                .map(str::trim)
+                .find(|line| line.ends_with(".m4s"))
+                .expect("segment");
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/playback/{session}/{segment}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/playback/{session}/position"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(r#"{"position_seconds":0.5}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        for (session, _) in sessions {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/playback/{session}/stop"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
     async fn transcode_playlist_and_segments_are_served() {
         if !ffmpeg_available() {
             eprintln!("skipping: ffmpeg not installed");
