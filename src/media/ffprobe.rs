@@ -134,3 +134,172 @@ pub fn probe(path: &str) -> anyhow::Result<ProbeResult> {
     let r: ProbeResult = serde_json::from_slice(&out.stdout)?;
     Ok(r)
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chapter {
+    pub start_seconds: f64,
+    pub name: String,
+}
+
+/// Parse `ffprobe -show_chapters -of json` output.
+pub fn parse_chapters(json: &str) -> Vec<Chapter> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for chapter in value["chapters"].as_array().into_iter().flatten() {
+        let start = chapter["start_time"]
+            .as_str()
+            .and_then(|v| v.parse::<f64>().ok())
+            .or_else(|| chapter["start_time"].as_f64())
+            .unwrap_or(0.0);
+        let name = chapter["tags"]["title"].as_str().unwrap_or("").to_string();
+        out.push(Chapter {
+            start_seconds: start,
+            name,
+        });
+    }
+    out
+}
+
+/// Read chapters from a media file, returning an empty list on any failure.
+pub fn chapters(path: &str) -> Vec<Chapter> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_chapters",
+            path,
+        ])
+        .output();
+    match out {
+        Ok(out) if out.status.success() => parse_chapters(&String::from_utf8_lossy(&out.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod chapter_tests {
+    use super::parse_chapters;
+
+    #[test]
+    fn parses_chapters() {
+        let json = r#"{"chapters":[{"start_time":"0.000000","tags":{"title":"Intro"}},{"start_time":"12.5","tags":{"title":"Main"}}]}"#;
+        let chapters = parse_chapters(json);
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[1].name, "Main");
+        assert!((chapters[1].start_seconds - 12.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ignores_invalid_json() {
+        assert!(parse_chapters("not json").is_empty());
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubtitleStream {
+    pub index: u32,
+    pub codec: String,
+    pub language: Option<String>,
+    pub title: Option<String>,
+}
+
+/// Parse subtitle streams from `ffprobe -show_streams -of json`.
+pub fn parse_subtitle_streams(json: &str) -> Vec<SubtitleStream> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for stream in value["streams"].as_array().into_iter().flatten() {
+        if stream["codec_type"].as_str() != Some("subtitle") {
+            continue;
+        }
+        out.push(SubtitleStream {
+            index: stream["index"].as_u64().unwrap_or(0) as u32,
+            codec: stream["codec_name"].as_str().unwrap_or("").to_string(),
+            language: stream["tags"]["language"].as_str().map(str::to_string),
+            title: stream["tags"]["title"].as_str().map(str::to_string),
+        });
+    }
+    out
+}
+
+/// Detect embedded subtitle streams, returning an empty list on failure.
+pub fn subtitle_streams(path: &str) -> Vec<SubtitleStream> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_streams",
+            path,
+        ])
+        .output();
+    match out {
+        Ok(out) if out.status.success() => {
+            parse_subtitle_streams(&String::from_utf8_lossy(&out.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod subtitle_stream_tests {
+    use super::parse_subtitle_streams;
+
+    #[test]
+    fn parses_subtitle_streams() {
+        let json = r#"{"streams":[{"index":0,"codec_type":"video"},{"index":2,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"eng","title":"English"}}]}"#;
+        let streams = parse_subtitle_streams(json);
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].codec, "subrip");
+        assert_eq!(streams[0].language.as_deref(), Some("eng"));
+    }
+}
+
+/// Find an intro range from chapter names like "Intro" or "Opening".
+pub fn intro_range(chapters: &[Chapter]) -> Option<(f64, f64)> {
+    for (index, chapter) in chapters.iter().enumerate() {
+        let name = chapter.name.to_ascii_lowercase();
+        if name.contains("intro") || name.contains("opening") {
+            let start = chapter.start_seconds;
+            let end = chapters
+                .get(index + 1)
+                .map(|next| next.start_seconds)
+                .unwrap_or(start + 90.0);
+            if end > start {
+                return Some((start, end));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod intro_tests {
+    use super::{Chapter, intro_range};
+
+    #[test]
+    fn detects_intro_chapter() {
+        let chapters = vec![
+            Chapter {
+                start_seconds: 0.0,
+                name: "Cold Open".into(),
+            },
+            Chapter {
+                start_seconds: 30.0,
+                name: "Intro".into(),
+            },
+            Chapter {
+                start_seconds: 90.0,
+                name: "Main".into(),
+            },
+        ];
+        assert_eq!(intro_range(&chapters), Some((30.0, 90.0)));
+        assert!(intro_range(&[]).is_none());
+    }
+}

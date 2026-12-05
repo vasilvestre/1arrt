@@ -124,6 +124,7 @@ mod playback_api {
             downloads: Default::default(),
             tmdb_api_key: None,
             completed_downloads: None,
+            access: Default::default(),
         };
         onerarrt::db::migrate(&cfg).await.unwrap();
         let pool = onerarrt::db::connect(&cfg).await.unwrap();
@@ -222,6 +223,7 @@ mod playback_api {
             downloads: Default::default(),
             tmdb_api_key: None,
             completed_downloads: None,
+            access: Default::default(),
         };
         onerarrt::db::migrate(&cfg).await.unwrap();
         let pool = onerarrt::db::connect(&cfg).await.unwrap();
@@ -303,6 +305,7 @@ mod playback_api {
             downloads: Default::default(),
             tmdb_api_key: None,
             completed_downloads: None,
+            access: Default::default(),
         };
         onerarrt::db::migrate(&cfg).await.unwrap();
         let pool = onerarrt::db::connect(&cfg).await.unwrap();
@@ -806,6 +809,7 @@ mod playback_api {
             downloads: Default::default(),
             tmdb_api_key: None,
             completed_downloads: None,
+            access: Default::default(),
         };
         onerarrt::db::migrate(&cfg).await.unwrap();
         let pool = onerarrt::db::connect(&cfg).await.unwrap();

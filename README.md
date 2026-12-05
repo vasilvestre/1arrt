@@ -73,6 +73,21 @@ onerarrt mcp serve
 - Jellyfin-compatible: `/System/Info`, `/Users/AuthenticateByName`, `/Items`, `/Videos/{id}/master.m3u8`, and the rest under `/`.
 - Health: `/healthz`, `/readyz`. Metrics: `/metrics`.
 
+## Remote access
+
+By default the server listens on `127.0.0.1:8096` only. Open **Settings > Remote access** to change it; changes apply immediately and are stored in the database.
+
+| Goal | Listen on | Allowed IPs |
+|---|---|---|
+| This machine | `127.0.0.1:8096` | none |
+| LAN / WLAN | `0.0.0.0:8096` or the LAN IP | `192.168.1.0/24` (your subnet) |
+| Tailscale / NetBird | the `100.x` interface IP (shown in the card) | `100.64.0.0/10` |
+| Behind a reverse proxy | `127.0.0.1:8096` | add the proxy to *Trusted proxies* |
+
+Listening beyond localhost requires an IP allow-list, basic auth, or both. Basic auth covers the UI and `/api/v1`; health probes, DLNA and Jellyfin app routes are exempt (the allow-list still applies). Basic auth is not encrypted: use it over a VPN or behind a TLS proxy.
+
+Connections from the machine itself are never blocked, so a wrong setting can be fixed locally. `[access]` in `config.toml` (see `config.example.toml`) only seeds a fresh install and is what **Reset** returns to. API: `GET/POST /api/v1/settings/access`.
+
 ## Playback
 
 The web player chooses direct play when the browser supports the file container and codecs, and HLS when it does not.

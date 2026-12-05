@@ -41,6 +41,18 @@ impl JellyfinState {
         }
     }
 
+    pub fn with_events(
+        pool: Option<SqlitePool>,
+        events: tokio::sync::broadcast::Sender<serde_json::Value>,
+    ) -> Self {
+        Self {
+            pool,
+            registry: streaming::new_registry(),
+            play_sessions: Arc::new(Mutex::new(HashMap::new())),
+            events,
+        }
+    }
+
     fn publish(&self, event: serde_json::Value) {
         let _ = self.events.send(event);
     }
@@ -54,15 +66,24 @@ pub fn router_with_pool(pool: SqlitePool) -> Router {
     router_with_state(JellyfinState::new(Some(pool)))
 }
 
+/// Build the router with an external event bus for WebSocket broadcasts.
+pub fn router_with_pool_events(
+    pool: SqlitePool,
+    events: tokio::sync::broadcast::Sender<serde_json::Value>,
+) -> Router {
+    router_with_state(JellyfinState::with_events(Some(pool), events))
+}
+
 pub fn router_with_state(state: JellyfinState) -> Router {
     Router::new()
         .route("/System/Info", get(system_info))
+        .route("/System/Ping", get(system_ping))
         .route("/System/Info/Public", get(system_info_public))
         .route("/Users/AuthenticateByName", post(auth_by_name))
         .route("/Users/Me", get(users_me))
         .route("/Users", get(users_list))
         .route("/Users/{id}", get(users_get))
-        .route("/Users/{id}/Policy", get(user_policy))
+        .route("/Users/{id}/Policy", get(user_policy).post(set_user_policy))
         .route("/System/Configuration", get(system_configuration))
         .route("/Branding/Configuration", get(branding_configuration))
         .route("/Items", get(items_list))
@@ -71,6 +92,9 @@ pub fn router_with_state(state: JellyfinState) -> Router {
         .route("/Items/{id}", get(item_by_id))
         .route("/Items/{id}/Download", get(item_download))
         .route("/Items/{id}/Similar", get(similar_items))
+        .route("/Items/{id}/Images", get(item_images))
+        .route("/Items/{id}/MediaSources", get(item_media_sources))
+        .route("/Persons/{id}/Items", get(person_items))
         .route("/Items/{id}/LocalTrailers", get(local_trailers))
         .route("/Items/{id}/ThemeMedia", get(theme_media))
         .route("/Shows/Upcoming", get(shows_upcoming))
@@ -111,9 +135,13 @@ pub fn router_with_state(state: JellyfinState) -> Router {
         .route("/UserViews", get(media_folders))
         .route("/Users/{id}/Views", get(media_folders))
         .route("/Users/{id}/Items", get(user_items))
+        .route("/Users/{id}/Items/Latest", get(user_items_latest))
+        .route("/Users/{id}/Items/Resume", get(user_resume_items))
+        .route("/Sessions/Capabilities/Full", post(session_capabilities))
         .route("/Studios", get(studios_list))
         .route("/Studios/{name}", get(studio_by_name))
         .route("/Genres/{name}", get(genre_by_name))
+        .route("/Genres/{id}/Items", get(genre_items))
         .route("/Users/{id}/FavoriteItems", get(favorite_items))
         .route("/Videos/{id}/stream", get(video_stream))
         .route("/Videos/{id}/master.m3u8", get(video_master))
@@ -121,6 +149,8 @@ pub fn router_with_state(state: JellyfinState) -> Router {
         .route("/Audio/{id}/stream", get(audio_stream))
         .route("/Sessions", get(sessions_list))
         .route("/Sessions/{id}", get(session_detail))
+        .route("/Sessions/{id}/Ping", post(session_ping))
+        .route("/Sessions/Logout", post(session_logout))
         .route("/Users/{id}/PlayingItems", get(user_playing_items))
         .route("/Users/{id}/ResumeItems", get(user_resume_items))
         .route("/Users/{id}/Latest", get(user_latest_items))
@@ -149,10 +179,27 @@ fn play_session_id(item_id: &str) -> String {
     .to_string()
 }
 
+async fn system_ping() -> &'static str {
+    "pong"
+}
+
+async fn session_capabilities() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+/// Version advertised to Jellyfin clients.
+///
+/// Jellyfin Web and the mobile apps refuse servers older than their own
+/// minimum, so the adapter reports a current protocol version. Set
+/// `ONERARRT_JELLYFIN_VERSION` to pin another value.
+pub fn server_version() -> String {
+    std::env::var("ONERARRT_JELLYFIN_VERSION").unwrap_or_else(|_| "12.4.0".to_string())
+}
+
 async fn system_info(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
     Json(json!({
         "ServerName": "onerarrt",
-        "Version": "0.1.0",
+        "Version": server_version(),
         "Id": server_id(),
     }))
 }
@@ -160,7 +207,7 @@ async fn system_info(State(_s): State<JellyfinState>) -> Json<serde_json::Value>
 async fn system_info_public(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
     Json(json!({
         "ServerName": "onerarrt",
-        "Version": "0.1.0",
+        "Version": server_version(),
         "Id": server_id(),
         "StartupWizardCompleted": true,
     }))
@@ -205,10 +252,10 @@ async fn users_get(
 }
 
 async fn user_policy(
-    State(_s): State<JellyfinState>,
+    State(s): State<JellyfinState>,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
-    Json(json!({
+    let mut policy = json!({
         "UserId": id,
         "IsAdministrator": false,
         "IsDisabled": false,
@@ -216,7 +263,54 @@ async fn user_policy(
         "EnabledFolders": [],
         "EnableContentDownloading": true,
         "EnableMediaPlayback": true,
-    }))
+    });
+    if let Some(pool) = &s.pool
+        && let Ok(Some(raw)) = sqlx::query_scalar::<_, String>(
+            "SELECT policy_json FROM user_policies WHERE user_id = ?",
+        )
+        .bind(&id)
+        .fetch_optional(pool)
+        .await
+        && let Ok(stored) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let (Some(target), Some(source)) = (policy.as_object_mut(), stored.as_object())
+    {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    Json(policy)
+}
+
+async fn set_user_policy(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> StatusCode {
+    let Some(pool) = s.pool.as_ref() else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    let raw = body.to_string();
+    match sqlx::query(
+        "INSERT INTO user_policies (user_id, policy_json, updated_at) VALUES (?, ?, datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET policy_json=excluded.policy_json, updated_at=datetime('now')",
+    )
+    .bind(&id)
+    .bind(&raw)
+    .execute(pool)
+    .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn session_ping(State(s): State<JellyfinState>, Path(_id): Path<String>) -> StatusCode {
+    let _ = s;
+    StatusCode::NO_CONTENT
+}
+
+async fn session_logout() -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 async fn system_configuration(_s: State<JellyfinState>) -> Json<serde_json::Value> {
@@ -529,11 +623,103 @@ async fn similar_items(
     Json(json!({ "Items": similar, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
-async fn chapters_list(
+async fn item_images(
     State(_s): State<JellyfinState>,
     Path(_id): Path<String>,
 ) -> Json<serde_json::Value> {
     Json(json!([]))
+}
+
+async fn item_media_sources(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let items = load_items(&s.pool).await;
+    match items.iter().find(|x| x.id == id) {
+        Some(item) => Json(json!([{
+            "Id": media_source_id(&item.id),
+            "Name": item.title,
+            "Path": item.path,
+            "Protocol": "File",
+            "Container": container_of(&item.path),
+            "Size": item.size,
+            "SupportsDirectPlay": true,
+            "SupportsDirectStream": true,
+            "SupportsTranscoding": true,
+        }])),
+        None => Json(json!([])),
+    }
+}
+
+async fn person_items(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let key = id.trim_start_matches("person-");
+    let rows = match &s.pool {
+        Some(pool) => {
+            let person_id: Option<i64> = if let Ok(numeric) = key.parse::<i64>() {
+                Some(numeric)
+            } else {
+                sqlx::query_scalar("SELECT id FROM persons WHERE name = ?")
+                    .bind(key)
+                    .fetch_optional(pool)
+                    .await
+                    .unwrap_or(None)
+            };
+            match person_id {
+                Some(person_id) => sqlx::query(
+                    "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+                     FROM media_items m JOIN item_persons i ON i.item_id = m.id
+                     WHERE i.person_id = ? ORDER BY m.title COLLATE NOCASE",
+                )
+                .bind(person_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default(),
+                None => Vec::new(),
+            }
+        }
+        None => Vec::new(),
+    };
+    let items = rows_to_items(&rows);
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+async fn chapters_list(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let path = match &s.pool {
+        Some(pool) => sqlx::query("SELECT path FROM media_items WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|row| row.try_get::<String, _>("path").ok()),
+        None => None,
+    };
+    let Some(path) = path else {
+        return Json(json!([]));
+    };
+    let chapters = crate::media::ffprobe::chapters(&path);
+    let items: Vec<serde_json::Value> = chapters
+        .iter()
+        .enumerate()
+        .map(|(index, chapter)| {
+            json!({
+                "StartPositionTicks": (chapter.start_seconds * 10_000_000.0) as i64,
+                "Name": if chapter.name.is_empty() {
+                    format!("Chapter {}", index + 1)
+                } else {
+                    chapter.name.clone()
+                },
+            })
+        })
+        .collect();
+    Json(json!(items))
 }
 
 async fn trickplay_image(
@@ -806,12 +992,86 @@ async fn shows_next_up(State(s): State<JellyfinState>) -> Json<serde_json::Value
     Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
 }
 
-async fn genres_list(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
-    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+async fn genres_list(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query("SELECT id, name FROM genres ORDER BY name")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let id: i64 = r.get("id");
+            json!({
+                "Id": format!("genre-{id}"),
+                "Name": r.get::<String,_>("name"),
+                "Type": "Genre",
+            })
+        })
+        .collect();
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
-async fn persons_list(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
-    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+async fn persons_list(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query("SELECT id, name FROM persons ORDER BY name")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let id: i64 = r.get("id");
+            json!({
+                "Id": format!("person-{id}"),
+                "Name": r.get::<String,_>("name"),
+                "Type": "Person",
+            })
+        })
+        .collect();
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+async fn genre_items(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let key = id.trim_start_matches("genre-");
+    let rows = match &s.pool {
+        Some(pool) => {
+            let genre_id: Option<i64> = if let Ok(numeric) = key.parse::<i64>() {
+                Some(numeric)
+            } else {
+                sqlx::query_scalar("SELECT id FROM genres WHERE name = ?")
+                    .bind(key)
+                    .fetch_optional(pool)
+                    .await
+                    .unwrap_or(None)
+            };
+            match genre_id {
+                Some(genre_id) => sqlx::query(
+                    "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+                     FROM media_items m JOIN item_genres i ON i.item_id = m.id
+                     WHERE i.genre_id = ? ORDER BY m.title COLLATE NOCASE",
+                )
+                .bind(genre_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default(),
+                None => Vec::new(),
+            }
+        }
+        None => Vec::new(),
+    };
+    let items = rows_to_items(&rows);
+    let total = items.len();
+    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
 async fn studios_list(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
@@ -1334,6 +1594,22 @@ async fn user_resume_items(
     Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
+async fn user_items_latest(
+    State(s): State<JellyfinState>,
+    Path(_user): Path<String>,
+) -> Json<serde_json::Value> {
+    let rows = match &s.pool {
+        Some(pool) => sqlx::query(
+            "SELECT id, kind, title, year, path, size, mtime FROM media_items ORDER BY updated_at DESC LIMIT 20",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    Json(json!(rows_to_items(&rows)))
+}
+
 async fn user_latest_items(
     State(s): State<JellyfinState>,
     Path(_user): Path<String>,
@@ -1577,4 +1853,18 @@ async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, opcode: u
     frame.extend_from_slice(payload);
     let _ = writer.write_all(&frame).await;
     let _ = writer.flush().await;
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn external_event_bus_receives_session_updates() {
+        let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+        let state = JellyfinState::with_events(None, tx);
+        state.publish(serde_json::json!({"MessageType": "Sessions"}));
+        let value = rx.recv().await.expect("event received");
+        assert_eq!(value["MessageType"], "Sessions");
+    }
 }

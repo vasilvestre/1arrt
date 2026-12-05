@@ -470,7 +470,22 @@ fn probe_encoder() -> EncoderChoice {
 }
 
 /// Detect the best H.264 encoder once per process and cache the result.
+/// A named encoder from `ONERARRT_ENCODER`, or `None` when unset.
+pub fn encoder_from_override(value: Option<&str>) -> Option<EncoderChoice> {
+    let name = value?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(EncoderChoice {
+        name: name.to_string(),
+        hardware: name != "libx264" && name != "software",
+    })
+}
+
 pub fn detect_encoder() -> EncoderChoice {
+    if let Some(choice) = encoder_from_override(std::env::var("ONERARRT_ENCODER").ok().as_deref()) {
+        return choice;
+    }
     static DETECTED: OnceLock<EncoderChoice> = OnceLock::new();
     DETECTED.get_or_init(probe_encoder).clone()
 }

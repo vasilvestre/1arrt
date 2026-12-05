@@ -143,3 +143,199 @@ async fn remove_sends_hash_and_delete_flag() {
         .await
         .expect("remove succeeds");
 }
+
+#[tokio::test]
+async fn transmission_lists_torrents() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/transmission/rpc"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"result":"success","arguments":{"torrents":[{"hashString":"abc","name":"Movie","percentDone":0.5,"status":4,"eta":60,"totalSize":1000}]}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let client =
+        onerarrt::download::transmission::TransmissionClient::new(server.uri(), None, None);
+    let torrents = client.list().await.expect("list works");
+    assert_eq!(torrents.len(), 1);
+    assert_eq!(torrents[0].name, "Movie");
+    assert_eq!(torrents[0].progress, 0.5);
+}
+
+#[tokio::test]
+async fn transmission_negotiates_session_and_adds() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/transmission/rpc"))
+        .and(header("X-Transmission-Session-Id", "sid-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"result":"success","arguments":{"torrent-added":{"hashString":"abc"}}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/transmission/rpc"))
+        .respond_with(
+            ResponseTemplate::new(409).insert_header("X-Transmission-Session-Id", "sid-1"),
+        )
+        .mount(&server)
+        .await;
+    let client =
+        onerarrt::download::transmission::TransmissionClient::new(server.uri(), None, None);
+    let hash = client
+        .add("magnet:?xt=urn:btih:abc")
+        .await
+        .expect("add works");
+    assert_eq!(hash, "abc");
+}
+
+#[tokio::test]
+async fn deluge_lists_torrents() {
+    use wiremock::matchers::body_string_contains;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/json"))
+        .and(body_string_contains("auth.login"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Set-Cookie", "_session_id=abc; Path=/")
+                .set_body_raw(r#"{"result":true,"error":null,"id":1}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/json"))
+        .and(body_string_contains("web.update_ui"))
+        .and(header("Cookie", "_session_id=abc"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"result":{"torrents":{"h1":{"name":"Movie","progress":50.0,"state":"Downloading","eta":60,"total_size":1000,"hash":"h1"}}},"error":null,"id":2}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+
+    let client = onerarrt::download::deluge::DelugeClient::new(server.uri(), "deluge");
+    let torrents = client.list().await.expect("list works");
+    assert_eq!(torrents.len(), 1);
+    assert_eq!(torrents[0].name, "Movie");
+    assert_eq!(torrents[0].progress, 0.5);
+    assert_eq!(torrents[0].state, QueueState::Downloading);
+}
+
+#[tokio::test]
+async fn deluge_adds_torrent() {
+    use wiremock::matchers::body_string_contains;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/json"))
+        .and(body_string_contains("auth.login"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Set-Cookie", "_session_id=abc; Path=/")
+                .set_body_raw(r#"{"result":true,"error":null,"id":1}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/json"))
+        .and(body_string_contains("web.add_torrents"))
+        .and(header("Cookie", "_session_id=abc"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"result":[true],"error":null,"id":2}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+
+    let client = onerarrt::download::deluge::DelugeClient::new(server.uri(), "deluge");
+    client
+        .add("magnet:?xt=urn:btih:abc")
+        .await
+        .expect("add works");
+}
+
+#[tokio::test]
+async fn sabnzbd_lists_queue() {
+    use wiremock::matchers::query_param;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api"))
+        .and(query_param("mode", "queue"))
+        .and(query_param("apikey", "key"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"status":true,"queue":{"slots":[{"nzo_id":"n1","filename":"Show","percentage":42.0,"timeleft":"0:01:02","mb":100.0,"status":"Downloading"}]}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let client = onerarrt::download::sabnzbd::SabnzbdClient::new(server.uri(), "key");
+    let items = client.list().await.expect("list works");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "Show");
+    assert_eq!(items[0].eta, 62);
+}
+
+#[tokio::test]
+async fn sabnzbd_adds_url() {
+    use wiremock::matchers::query_param;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api"))
+        .and(query_param("mode", "addurl"))
+        .and(query_param("apikey", "key"))
+        .and(query_param("name", "http://example/file.nzb"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(r#"{"status":true,"nzo_ids":["n1"]}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let client = onerarrt::download::sabnzbd::SabnzbdClient::new(server.uri(), "key");
+    let id = client
+        .add("http://example/file.nzb")
+        .await
+        .expect("add works");
+    assert_eq!(id, "n1");
+}
+
+#[tokio::test]
+async fn nzbget_lists_groups() {
+    use wiremock::matchers::body_string_contains;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/jsonrpc"))
+        .and(body_string_contains("listgroups"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"result":[{"NZBID":7,"NZBName":"Show","Status":"DOWNLOADING","FileSizeMB":100.0,"RemainingSizeMB":40.0}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let client = onerarrt::download::nzbget::NzbgetClient::new(server.uri(), "user", "pass");
+    let items = client.list().await.expect("list works");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].hash, "7");
+    assert!((items[0].progress - 0.6).abs() < 1e-6);
+}
+
+#[tokio::test]
+async fn nzbget_adds_url() {
+    use wiremock::matchers::body_string_contains;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/jsonrpc"))
+        .and(body_string_contains("appendurl"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(r#"{"result":42}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let client = onerarrt::download::nzbget::NzbgetClient::new(server.uri(), "user", "pass");
+    let id = client
+        .add("http://example/file.nzb")
+        .await
+        .expect("add works");
+    assert_eq!(id, "42");
+}

@@ -253,12 +253,16 @@ pub(crate) async fn capabilities(State(s): State<AppState>) -> Json<serde_json::
     let tmdb_configured = s.tmdb.is_some();
     #[cfg(not(feature = "media"))]
     let tmdb_configured = false;
+    // The UI reads `capabilities` to hide screens the build does not serve.
+    // Keep it in step with the routes registered in `api::router_with_state`.
     Json(serde_json::json!({
-        "features": [
-            "scan", "rebuild_index", "indexers", "search", "requests",
-            "confirmations", "downloads", "metadata", "items", "stats"
-        ],
         "enabled_features": crate::features::enabled_features(),
+        "capabilities": {
+            "media": crate::features::enabled(crate::features::MEDIA),
+            "arr": crate::features::enabled(crate::features::ARR),
+            "platform": crate::features::enabled(crate::features::PLATFORM),
+            "rrffmpeg": crate::features::enabled(crate::features::RRFFMPEG),
+        },
         "tmdb_configured": tmdb_configured,
         "download_client_configured": download_client_configured,
         "completed_downloads": s.completed_downloads.lock().unwrap().clone(),
@@ -301,6 +305,9 @@ pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
         "GET /api/v1/version",
         "GET /api/v1/capabilities",
         "GET /api/v1/debug/config",
+        "GET /api/v1/settings/access",
+        "POST /api/v1/settings/access",
+        "POST /api/v1/settings/access/reset",
         "GET /api/v1/debug/routes",
         "GET /api/v1/debug/schema",
         "GET /api/v1/debug/health",
@@ -672,4 +679,17 @@ mod tests {
 #[cfg(feature = "media")]
 pub(crate) async fn hwaccel_capabilities() -> Json<serde_json::Value> {
     Json(serde_json::to_value(crate::media::hwaccel::detect()).unwrap_or_default())
+}
+
+#[cfg(feature = "media")]
+pub(crate) async fn encoder_capabilities() -> Json<serde_json::Value> {
+    let encoder = crate::media::streaming::detect_encoder();
+    let hw = crate::media::hwaccel::detect();
+    Json(serde_json::json!({
+        "encoder": encoder.name,
+        "hardware": encoder.hardware,
+        "decode_backend": encoder.hwaccel().as_str(),
+        "available": hw.available,
+        "preferred": hw.preferred,
+    }))
 }

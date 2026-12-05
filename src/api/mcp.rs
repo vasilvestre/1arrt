@@ -270,11 +270,13 @@ async fn call_tool(
                 "qbittorrent_configured": cfg.downloads.qbittorrent.is_some(),
             }))
         }
+        #[cfg(feature = "media")]
         "scan" => {
             crate::media::scan::run(pool, cfg, false).await?;
             crate::api::insert_audit(pool, "scan", None, "mcp", "ok").await;
             Ok(json!({ "ok": true }))
         }
+        #[cfg(feature = "media")]
         "rebuild_index" => {
             let confirm = args
                 .get("confirm")

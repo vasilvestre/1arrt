@@ -32,6 +32,16 @@ async fn system_info_and_public() {
     let v = body_json(res).await;
     assert!(v["Id"].is_string());
     assert_eq!(v["ServerName"], "onerarrt");
+    let version = v["Version"].as_str().expect("version string");
+    let major: u32 = version
+        .split('.')
+        .next()
+        .and_then(|part| part.parse().ok())
+        .expect("major version");
+    assert!(
+        major >= 10,
+        "Jellyfin clients reject old versions: {version}"
+    );
 
     let app = jellyfin::router();
     let res = app
@@ -46,6 +56,7 @@ async fn system_info_and_public() {
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_json(res).await;
     assert_eq!(v["StartupWizardCompleted"], true);
+    assert!(v["Version"].as_str().is_some_and(|value| !value.is_empty()));
 }
 
 #[tokio::test]
@@ -105,6 +116,7 @@ async fn items_flow() {
         database: Database { path: db_path },
         downloads: Default::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     db::migrate(&cfg).await.unwrap();
@@ -341,6 +353,7 @@ fn test_config(dir: &TempDir) -> Config {
         },
         downloads: Downloads::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     }
 }
@@ -396,7 +409,7 @@ async fn dlna_browse_lists_items() {
                 .header("host", "127.0.0.1:8096")
                 .header("soapaction", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"")
                 .body(Body::from(
-                    r#"<s:Envelope><s:Body><u:Browse><ObjectID>0</ObjectID></u:Browse></s:Body></s:Envelope>"#,
+                    r#"<s:Envelope><s:Body><u:Browse><ObjectID>movies</ObjectID></u:Browse></s:Body></s:Envelope>"#,
                 ))
                 .unwrap(),
         )
@@ -826,6 +839,7 @@ async fn trickplay_generates_jpeg_from_video() {
         },
         downloads: Default::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     };
     db::migrate(&cfg).await.unwrap();
@@ -1009,4 +1023,474 @@ async fn latest_counts_and_theme_endpoints() {
         .await
         .unwrap();
     assert_eq!(body_json(res).await["TotalRecordCount"], 0);
+}
+
+#[tokio::test]
+async fn ping_scoped_items_and_session_capabilities() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('pi1','Movie','Ping Movie',2024,'/tmp/pi1.mp4',10,'2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO playback_state (item_id, position_seconds, watched) VALUES ('pi1', 10.0, 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = jellyfin::router_with_pool(pool);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/System/Ping")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Users/u1/Items/Latest")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await[0]["Id"], "pi1");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Users/u1/Items/Resume")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["Items"][0]["Id"], "pi1");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/Sessions/Capabilities/Full")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn dlna_capability_actions() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    let metrics = Metrics::new().unwrap();
+    let app = onerarrt::web::router(AppState::default(), pool, metrics);
+
+    for (action, needle) in [
+        ("GetSortCapabilities", "dc:title"),
+        ("GetSystemUpdateID", "<Id>1</Id>"),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/dlna/control")
+                    .body(Body::from(format!(
+                        r#"<s:Envelope><s:Body><u:{action}/></s:Body></s:Envelope>"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains(needle));
+    }
+}
+
+#[tokio::test]
+async fn item_images_media_sources_and_person_items() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('im1','Movie','Image Movie',2024,'/tmp/im1.mp4',10,'2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = jellyfin::router_with_pool(pool);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Items/im1/Images")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(body_json(res).await.is_array());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Items/im1/MediaSources")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let sources = body_json(res).await;
+    assert_eq!(sources[0]["Path"], "/tmp/im1.mp4");
+    assert_eq!(sources[0]["Container"], "mp4");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/Persons/Alice/Items")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["TotalRecordCount"], 0);
+}
+
+#[tokio::test]
+async fn jellyfin_genre_and_person_items() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('g1','Movie','Genre Movie',2024,'/tmp/g1.mp4',10,'2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO genres (id, name) VALUES (1,'Action')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO item_genres (item_id, genre_id) VALUES ('g1',1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO persons (id, name) VALUES (1,'Keanu')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO item_persons (item_id, person_id, role) VALUES ('g1',1,'actor')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = jellyfin::router_with_pool(pool);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Genres")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["Items"][0]["Name"], "Action");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Genres/genre-1/Items")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["Items"][0]["Id"], "g1");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Persons")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["Items"][0]["Name"], "Keanu");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/Persons/person-1/Items")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["Items"][0]["Id"], "g1");
+}
+
+#[tokio::test]
+async fn dlna_root_browse_lists_containers() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('d1','Movie','DLNA Movie',2024,'/tmp/d1.mp4',10,'2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let metrics = Metrics::new().unwrap();
+    let app = onerarrt::web::router(AppState::default(), pool, metrics);
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/dlna/control")
+                .header("host", "127.0.0.1:8096")
+                .body(Body::from(
+                    "<s:Envelope><s:Body><u:Browse><ObjectID>0</ObjectID></u:Browse></s:Body></s:Envelope>",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("object.container.storageFolder"));
+    assert!(xml.contains("Movie"), "xml: {xml}");
+}
+
+#[tokio::test]
+async fn user_policy_persists_and_session_ping() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    let app = jellyfin::router_with_pool(pool);
+
+    let set = Request::builder()
+        .method("POST")
+        .uri("/Users/u1/Policy")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"IsAdministrator":true,"EnableAllFolders":false}"#,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(set).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Users/u1/Policy")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body["IsAdministrator"], true);
+    assert_eq!(body["EnableAllFolders"], false);
+
+    for uri in ["/Sessions/abc/Ping", "/Sessions/Logout"] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    }
+}
+
+#[tokio::test]
+async fn session_reporting_tracks_and_stops() {
+    let app = jellyfin::router();
+    let report = Request::builder()
+        .method("POST")
+        .uri("/Sessions/Playing")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"ItemId":"item1","PlaySessionId":"ps1"}"#))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(report).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Sessions")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await.as_array().unwrap().len(), 1);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Sessions/ps1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await["ItemId"], "item1");
+
+    let stop = Request::builder()
+        .method("POST")
+        .uri("/Sessions/Playing/Stopped")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"PlaySessionId":"ps1"}"#))
+        .unwrap();
+    app.clone().oneshot(stop).await.unwrap();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/Sessions")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn dlna_connection_manager_protocol_info() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    let metrics = Metrics::new().unwrap();
+    let app = onerarrt::web::router(AppState::default(), pool, metrics);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/dlna/cm/scpd.xml")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("GetProtocolInfo"));
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/dlna/cm/control")
+                .header(
+                    "soapaction",
+                    "\"urn:schemas-upnp-org:service:ConnectionManager:1#GetProtocolInfo\"",
+                )
+                .body(Body::from(
+                    r#"<s:Envelope><s:Body><u:GetProtocolInfo/></s:Body></s:Envelope>"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("SourceProtocolInfo"), "xml: {xml}");
+    assert!(xml.contains("video/mp4"), "xml: {xml}");
+}
+
+#[tokio::test]
+async fn dlna_browse_uses_item_container_profile() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES
+         ('d2','Movie','Matroska Movie',2024,'/tmp/d2.mkv',10,'2026-01-01T00:00:00Z'),
+         ('d3','Movie','MP4 Movie',2024,'/tmp/d3.mp4',10,'2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let metrics = Metrics::new().unwrap();
+    let app = onerarrt::web::router(AppState::default(), pool, metrics);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/dlna/control")
+                .header("host", "127.0.0.1:8096")
+                .header("user-agent", "VLC/3.0.20")
+                .header(
+                    "soapaction",
+                    "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"",
+                )
+                .body(Body::from(
+                    r#"<s:Envelope><s:Body><u:Browse><ObjectID>movies</ObjectID></u:Browse></s:Body></s:Envelope>"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("video/x-matroska"), "{xml}");
+    assert!(xml.contains("AVC_MP4_HD"), "{xml}");
+    assert!(xml.contains("/api/v1/items/d2/stream"), "{xml}");
 }

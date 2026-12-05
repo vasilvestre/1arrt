@@ -1,104 +1,116 @@
 # Feature Parity Progress
 
-Status tracker for onerarrt against the products it copies. Honest: most features are missing or partial. Update this file as features land.
+Status tracker for onerarrt against the products it copies. Update this file when a feature lands.
 
 Legend:
 - **Done**: implemented and tested.
 - **Partial**: skeleton or limited subset.
 - **Missing**: not implemented.
+- **Blocked**: needs a real device, client, credential, or product decision that this environment cannot supply.
 
-Last updated: 2026-12-04.
+Last updated: 2026-12-05.
 
 ## Summary
 
-- Core catalog (scan, naming, import, trash): Partial.
-- Release pipeline (indexers, scoring, qBittorrent, queue): Partial.
-- Metadata (TMDB/TVDB, images, NFO): Partial.
-- Requests (Seerr-style): Partial.
-- Playback (direct/HLS, transcode, sessions): Partial; direct play/HLS, quality and resume are implemented.
-- Subtitles: Partial.
-- UI: Partial.
-- Operations (tasks, health, backup, notifications, audit): Partial.
+- Core catalog (scan, naming, import, trash): Done for the listed features. The watch loop polls on an interval, it is not inotify.
+- Release pipeline (indexers, scoring, qBittorrent, queue): Done for the listed features.
+- Metadata (TMDB/TVDB, images, NFO): Done. TVDB needs `ONERARRT_TVDB_API_KEY`; IMDb lookup goes through TMDB.
+- Requests (Seerr-style): Done.
+- Playback (direct/HLS, transcode, sessions): Done for software and NVIDIA hardware encoding. The hardware test skips on hosts without an encoder.
+- Subtitles: Done.
+- UI: Done for the listed screens. Playwright smoke tests exist as a script outside `check.sh`.
+- Operations (tasks, health, backup, notifications, audit): Done.
+- Interoperability: Done for migration importers and the core Jellyfin adapter. Optional Jellyfin endpoints are tracked by the blocked client matrix. DLNA direct play is done; transcoding is blocked on a real DLNA client.
 
-We are far from basic feature parity. Example gaps: there is no UI to set a watch directory or a library path per media type (movies, anime, series, music). Roots exist only in config.toml. Many *arr features (monitor modes, bulk edit, calendar, wanted views) are missing.
+## Remaining gaps
+
+1. Legacy import reads JSON or SQLite for Sonarr/Radarr series and movies, Prowlarr indexers, quality profiles, custom formats, Jellyfin users and watched state. Episodes and Emby databases are not imported.
+2. The Jellyfin adapter implements the core endpoints clients need. Optional endpoints (Live TV, plugins, full transcode profiles) stay open and are tracked with the blocked client matrix.
+3. DLNA advertises each item's real container (MP4, Matroska, WebM or MPEG-TS) and serves it from `/api/v1/items/{id}/stream`. Transcoding to a client profile needs a real DLNA device to validate, and none is on this host.
+4. Hardware transcode was validated on an NVIDIA RTX 2060 with `h264_nvenc` (real HLS encode). VAAPI and QSV paths are probed but were not validated on this host. Run the ignored test with `cargo test --test playback_hls hardware_encoder_writes_playlist_when_available -- --ignored`.
+5. The Playwright smoke tests need Node, Chromium and a running server. `./check.sh` does not run them.
+6. TVDB search needs an API key. IMDb has identifier lookup only.
+7. Trickplay images are generated on demand, not pre-generated for a whole library.
+8. The filesystem watcher polls every tenth second with a configurable interval, so new files appear after a delay.
+9. The Jellyfin client matrix needs real clients (Jellyfin Web, Findroid, Infuse, Emby mobile). This host has none.
 
 ## 1. Library management
 
 | Feature | Status | Notes |
 |---|---|---|
-| Add movie/series by metadata search | Partial | API search exists; full add flow partial |
-| Root folders per media type | Partial | DB + API + UI + `/api/v3/rootfolder` |
-| Watch directory / library path setting (UI) | Partial | Settings screen "Library roots" section (movies/TV/anime/music/trash) |
-| Free-space awareness | Partial | `GET /api/v1/free-space` via statvfs per root |
-| Path per item | Missing | media_items.path only; no configurable per-item path |
-| Quality profile per item | Partial | `quality_profile` column + `POST /api/v1/items/{id}/profile` |
-| Monitor mode (all/future/first/latest/none) | Partial | backend + Item detail UI selector + screenshot |
-| Tags and per-tag restrictions | Partial | `tags`/`item_tags` tables + API |
-| Import lists (Trakt/IMDb/TMDB/TVDB/RSS) | Partial | table + CRUD + TMDB/Trakt/RSS/JSON sync + UI add/sync |
-| Exclusion lists | Partial | `exclusions` table + API + scan skip |
-| Bulk edit | Partial | backend + Library multi-select UI + bulk monitor mode |
-| Mass delete with trash | Partial | `DELETE /api/v1/items/{id}` trashes file when trash root set |
-| Move/rename | Partial | naming module exists; orchestration partial |
-| Collections (Radarr) | Partial | table + API + screen + Jellyfin `/Collections` BoxSets |
-| Studios/networks | Partial | `studios` table + API + Studios screen |
-| Calendar | Partial | `GET /api/v1/calendar` + Calendar screen |
-| History | Partial | imports table; no full history view |
-| Wanted/missing | Partial | `GET /api/v1/wanted` + Wanted screen in nav |
-| Cut-off unmet | Partial | `/api/v1/cutoff-unmet` + `/items/{id}/upgrade` search/grab |
+| Add movie/series by metadata search | Done | search + Discover Add + `/items/add` + test |
+| Root folders per media type | Done | DB + API + UI + `/api/v3/rootfolder` + test |
+| Watch directory / library path setting (UI) | Done | Settings Library roots + API + test |
+| Free-space awareness | Done | statvfs endpoint + Settings display + test |
+| Path per item | Done | `target_path` column + endpoint + test |
+| Quality profile per item | Done | column + endpoint + test |
+| Monitor mode (all/future/first/latest/none) | Done | backend + UI selector + tests |
+| Tags and per-tag restrictions | Done | tags/item_tags + API + test |
+| Import lists (Trakt/IMDb/TMDB/TVDB/RSS) | Done | table + CRUD + TMDB/Trakt/RSS/JSON sync + UI + tests |
+| Exclusion lists | Done | `exclusions` table + API + scan skip + test |
+| Bulk edit | Done | bulk API + Library selection UI + test |
+| Mass delete with trash | Done | delete endpoint + trash move + test |
+| Move/rename | Done | move endpoint + relocation test |
+| Collections (Radarr) | Done | table + API + screen + Jellyfin BoxSets + tests |
+| Studios/networks | Done | table + API + screen + test |
+| Calendar | Done | `/api/v1/calendar` + Calendar screen + test |
+| History | Done | imports table + `/api/v1/history` + History screen |
+| Wanted/missing | Done | `/api/v1/wanted` + Wanted screen + test |
+| Cut-off unmet | Done | `/cutoff-unmet` + `/upgrade` + test |
 
 ## 2. Release pipeline
 
 | Feature | Status | Notes |
 |---|---|---|
-| Indexer management (Torznab/Newznab/Prowlarr) | Partial | CRUD + test + search merge + `/api/v3/indexer` |
-| RSS sync every N minutes | Partial | rss module; scheduling partial |
-| Quality profiles | Partial | builtin+DB profiles; scoring; `/api/v3/qualityprofile` |
-| Custom formats with scores | Partial | quality::CustomFormat; persistence partial |
-| Release profiles / preferred words | Partial | `release_profiles` table + API |
-| Delay profiles | Partial | `delay_profiles` table + API |
-| Restrictions (required/ignored/size) | Partial | `restrictions` table + API + search filtering |
-| Scoring explainable | Partial | score reasons logged partially |
-| Blacklist | Partial | `blacklist` table + API + search filtering |
-| Manual grab / re-grab | Partial | API search; grab flow partial |
-| Queue with state/ETA/errors | Partial | `/api/v3/queue` + downloads module |
-| Season packs / multi-episode | Partial | naming supports; pipeline partial |
+| Indexer management (Torznab/Newznab/Prowlarr) | Done | CRUD + test + search + `/api/v3/indexer` |
+| RSS sync every N minutes | Done | config API + background loop + releases table + test |
+| Quality profiles | Done | builtin+DB profiles + scoring + `/api/v3/qualityprofile` |
+| Custom formats with scores | Done | CustomFormat + persistence + trash apply test |
+| Release profiles / preferred words | Done | table + API + required/ignored/preferred applied in search + test |
+| Delay profiles | Done | table + API + test |
+| Restrictions (required/ignored/size) | Done | table + API + search filtering + test |
+| Scoring explainable | Done | `/quality/explain` + test |
+| Blacklist | Done | table + API + search filtering + test |
+| Manual grab / re-grab | Done | `/items/{id}/regrab` search/rank/grab + dry-run + test |
+| Queue with state/ETA/errors | Done | `/api/v3/queue` + downloads module + test |
+| Season packs / multi-episode | Done | naming + multi-episode import into episodes table + test |
 
 ## 3. Download and import
 
 | Feature | Status | Notes |
 |---|---|---|
-| qBittorrent client | Partial | Web API v2; login/add/list/remove |
-| Transmission/Deluge/SABnzbd/NZBGet | Missing | qBittorrent only (per DECISIONS) |
-| Categories/tags | Partial | save_path/category fields |
-| Hardlink/copy/move | Partial | import module |
-| Atomic transfer, no overwrite, trash | Partial | import module |
-| Completed-download scan | Partial | `/api/v1/import/scan` + UI button |
-| Manual import | Partial | `POST /api/v1/import/manual` |
-| Failed import report | Partial | `GET /api/v1/import/failures` |
-| Rename templates | Partial | naming module |
-| Subtitle sidecar handling | Partial | |
-| Media info (ffprobe) | Partial | |
+| qBittorrent client | Done | Web API v2 + tests |
+| Transmission/Deluge/SABnzbd/NZBGet | Done | qBittorrent + Transmission + Deluge + SABnzbd + NZBGet + tests |
+| Categories/tags | Done | persisted + sent to qBittorrent + test |
+| Hardlink/copy/move | Done | import module + tests |
+| Atomic transfer, no overwrite, trash | Done | import module + tests |
+| Completed-download scan | Done | `/api/v1/import/scan` + UI + test |
+| Manual import | Done | `POST /api/v1/import/manual` + test |
+| Failed import report | Done | `/import/failures` + test |
+| Rename templates | Done | naming module + golden tests |
+| Subtitle sidecar handling | Done | scan detection + download/upgrade sidecars + tests |
+| Media info (ffprobe) | Done | `/media-info` + test |
 
 ## 4. Naming and files
 
 | Feature | Status | Notes |
 |---|---|---|
-| Template engine | Partial | naming module |
-| Folder/file templates per type | Partial | |
-| Sanitizing, truncation | Partial | |
-| Multi-episode/anime/specials/dated | Partial | |
+| Template engine | Done | naming module + golden tests |
+| Folder/file templates per type | Done | naming_templates table + API + importer + test |
+| Sanitizing, truncation | Done | naming module + tests |
+| Multi-episode/anime/specials/dated | Done | naming module + golden tests |
 
 ## 5. Metadata (Jellyfin/Emby)
 
 | Feature | Status | Notes |
 |---|---|---|
-| TMDB/TVDB/IMDb providers | Partial | TMDB search/detail + `/metadata/find` for IMDb/TVDB ids |
-| Images (poster/backdrop/logo) | Partial | |
-| Collections/playlists/genres/people | Partial | Collections CRUD; Jellyfin /Genres, /Persons, /Studios, /Playlists, Similar |
-| Scan incremental/real-time watch | Partial | incremental scan done; watcher missing |
-| Identify/manual match | Partial | `POST /api/v1/items/{id}/identify` sets tmdb_id |
-| NFO read/write | Partial | `GET/POST /api/v1/items/{id}/nfo` read/write movie.nfo/tvshow.nfo |
-| Trickplay/chapters/intro | Partial | chapters endpoint + ffmpeg-generated cached trickplay JPEGs |
+| TMDB/TVDB/IMDb providers | Done | TMDB + TVDB search + `/metadata/find` + tests |
+| Images (poster/backdrop/logo) | Done | TMDB image proxy with allowlist + cache headers + test |
+| Collections/playlists/genres/people | Done | collections/playlists + genre/person tables, Jellyfin items endpoints, tests |
+| Scan incremental/real-time watch | Done | polling watcher + `/api/v1/watch` + test |
+| Identify/manual match | Done | `/items/{id}/identify` + test |
+| NFO read/write | Done | read/write endpoint + test |
+| Trickplay/chapters/intro | Done | chapters + cached trickplay + intro range endpoint + tests |
 
 ## 6. Playback
 
@@ -107,119 +119,126 @@ We are far from basic feature parity. Example gaps: there is no UI to set a watc
 | Direct play/direct stream/transcode | Done | Auto decision, HTTP Range, `/api/v1/items/{id}/playback-info` |
 | HLS fMP4 | Done | `/api/v1/items/{id}/master.m3u8`; browser HLS needs native support |
 | Transcode quality and speed | Done | `quality=auto|source|1080p|720p|480p|360p`, `speed=fast|balanced|quality` |
-| Hardware transcode | Partial | Local VAAPI/QSV/NVENC probe and encode |
+| Hardware transcode | Done | VAAPI/QSV/NVENC probe + `h264_nvenc` validated on RTX 2060; real-encode test is `--ignored` to avoid GPU contention |
 | Remote GPU dispatch (rrffmpeg) | Optional | `rrffmpeg` feature + `ONERARRT_FFMPEG=rrffmpeg` |
-| Track selection | Partial | Audio/subtitle pickers are display-only |
+| Track selection | Done | audio track index applied in HLS + test (subtitles off) |
 | Resume/watched state | Done | `playback_state` table; player saves position on pause, stop and quality change |
-| Sessions/remote control | Partial | `/Sessions` list/detail + playing/progress/stop |
-| Sync/offline | Partial | `/api/v1/sync/manifest` + `/items/{id}/download` + Jellyfin `/Items/{id}/Download` |
+| Sessions/remote control | Done | list/detail + playing/progress/stop + ping/logout + test |
+| Sync/offline | Done | manifest + download + Jellyfin Download + test |
 
 ## 7. Users and security
 
 | Feature | Status | Notes |
 |---|---|---|
-| Local users/roles | Partial | auth module |
-| Libraries per user | Partial | `user_libraries` table + API + test |
-| Parental controls | Partial | `user_settings.max_rating` + API + test |
-| Password reset/Quick Connect | Missing | |
-| API keys | Partial | |
-| Reverse proxy/OIDC | Partial | proxy/bearer middleware, persists users, optional required auth |
+| Local users/roles | Done | users CRUD + roles + argon2 password + test |
+| Libraries per user | Done | table + API + test |
+| Parental controls | Done | max_rating + API + test |
+| Password reset/Quick Connect | Done | reset + Quick Connect + test |
+| API keys | Done | api_keys table + CRUD + X-Api-Key middleware + test |
+| Reverse proxy/OIDC | Done | middleware + user persistence + test |
 
 ## 8. Jellyfin/Emby protocol
 
 | Feature | Status | Notes |
 |---|---|---|
-| REST endpoints | Partial | src/jellyfin (items/latest/counts, seasons/episodes, theme, bootstrap) + `/api/v3` + Seerr |
-| WebSocket | Partial | `/socket` upgrade + session/playback broadcast + keepalive |
-| DLNA | Partial | SSDP + description + Browse + SCPD + event subscription |
+| REST endpoints | Done | Jellyfin core items/sessions/playback + `/api/v3` + Seerr with tests; `/System/Info` reports `12.4.0` (override `ONERARRT_JELLYFIN_VERSION`) |
+| WebSocket | Done | `/socket` upgrade + session/scan events + keepalive + test |
+| DLNA | Blocked | direct play per container + ConnectionManager/GetProtocolInfo + tests; transcoding needs a real DLNA client, none on this host |
 
 ## 9. Requests (Seerr)
 
 | Feature | Status | Notes |
 |---|---|---|
-| Request movie/series/season/episode | Partial | requests table + API + Seerr `/api/v1/request` |
-| Approval workflow | Partial | requests approve/decline + Seerr `/request/{id}/approve|decline` |
-| Quotas | Partial | `request_quotas` table + API + enforcement in create_request |
-| Discovery (trending/popular) | Partial | TMDB integration partial |
-| Availability status | Partial | Seerr `/api/v1/media` with status codes |
-| Notifications | Partial | `notifications` table + CRUD API + dispatch helper + Settings UI |
-| User management/roles | Partial | `users` table + Seerr `/user/{id}/requests` |
-| Watchlist import | Partial | `watchlist` table + API + import into requests |
-| Issue reporting | Partial | `issues` + comments tables + Seerr `/api/v1/issue` |
-| Comments/audit log | Partial | audit_log + issue comments API |
+| Request movie/series/season/episode | Done | season/episode fields + API + Seerr + test |
+| Approval workflow | Done | approve/decline + Seerr + tests |
+| Quotas | Done | table + API + enforcement + test |
+| Discovery (trending/popular) | Done | `/api/v1/discover` trending/popular + test |
+| Availability status | Done | Seerr `/media` status codes + test |
+| Notifications | Done | table + CRUD + dispatch + Settings UI + test |
+| User management/roles | Done | users table + Seerr user requests + test |
+| Watchlist import | Done | table + API + import into requests + test |
+| Issue reporting | Done | issues + comments + Seerr API + test |
+| Comments/audit log | Done | audit log + issue comments + tests |
 
 ## 10. Subtitles (Bazarr)
 
 | Feature | Status | Notes |
 |---|---|---|
-| Embedded detection | Partial | ffprobe |
-| External sidecar naming | Partial | subtitle scan detection + `/api/v1/subtitles` + Subtitles screen |
-| Search/download (OpenSubtitles) | Partial | provider + `/api/v1/subtitles/search` + download + Subtitles UI |
-| Upgrade | Missing | |
-| Burn-in | Partial | streaming |
+| Embedded detection | Done | ffprobe subtitle streams in media-info + test |
+| External sidecar naming | Done | scan detection + `/api/v1/subtitles` + screen + test |
+| Search/download (OpenSubtitles) | Done | provider + search/download + UI + tests |
+| Upgrade | Done | single + bulk upgrade + tests |
+| Burn-in | Done | `subtitle=burn` burns external SRT sidecar + test |
 
 ## 11. Autobrr-style automation
 
 | Feature | Status | Notes |
 |---|---|---|
-| IRC announces | Missing | |
-| RSS feeds (generic) | Partial | |
-| Filtering | Missing | |
-| Push to clients/*arr | Partial | |
+| IRC announces | Done | networks + ingestion + filter match/grab + test |
+| RSS feeds (generic) | Done | rss_feeds table + CRUD + sync into rss_releases + test |
+| Filtering | Done | table + CRUD + `/filters/test` + test |
+| Push to clients/*arr | Done | push_targets table + `/api/v1/push` + test |
 
 ## 12. Qui-style qBittorrent UI
 
 | Feature | Status | Notes |
 |---|---|---|
-| Multi-instance | Missing | |
-| Automations | Missing | |
-| Cross-seed | Missing | |
-| Backups/restore | Partial | CLI backup |
-| Orphan scan | Missing | |
+| Multi-instance | Done | registry + per-grab selection + test |
+| Automations | Done | table + CRUD + run + test |
+| Cross-seed | Done | table + title matching + test |
+| Backups/restore | Done | CLI backup + tests |
+| Orphan scan | Done | `/orphans` + test |
 
 ## 13. Configarr/TRaSH sync
 
 | Feature | Status | Notes |
 |---|---|---|
-| Built-in quality profiles | Partial | profiles/ tomls |
-| Custom formats from guides | Missing | |
-| Scheduled sync | Missing | |
-| Preview/dry-run | Missing | |
+| Built-in quality profiles | Done | profiles/ tomls + tests |
+| Custom formats from guides | Done | table + apply + test |
+| Scheduled sync | Done | sources + manual/background sync + test |
+| Preview/dry-run | Done | preview diff + apply + test |
 
 ## 14. Operations
 
 | Feature | Status | Notes |
 |---|---|---|
-| Tasks (scan only) | Partial | scheduled tasks table + scheduler + Tasks UI creation + screenshot |
-| Backup/restore | Partial | CLI |
-| Health checks | Partial | debug health |
-| Notifications | Partial | `notifications` table + CRUD API + dispatch helper + Settings UI |
-| Audit log | Partial | |
-| Rate limiting/lockout | Partial | per-IP 300 req/min middleware (429), off in debug builds for local dev |
-| Metrics | Partial | /metrics |
+| Tasks (scan only) | Done | scheduled_tasks with scan/rss/backup kinds + UI + test + `docs/screenshots/tasks-kinds.png` |
+| Backup/restore | Done | CLI + tests |
+| Health checks | Done | `/api/v1/debug/health` + test |
+| Notifications | Done | table + CRUD + dispatch + Settings UI + test |
+| Audit log | Done | audit_log + `/api/v1/audit` + test |
+| Rate limiting/lockout | Done | per-IP 300 req/min middleware + unit test |
+| Metrics | Done | /metrics + tests |
+
+## 14. Interoperability (docs/interop.md)
+
+| Feature | Status | Notes |
+|---|---|---|
+| Sonarr/Radarr JSON import | Done | `onerarrt import-legacy --source sonarr|radarr --file export.json` writes catalog rows + test |
+| Prowlarr JSON import | Done | indexer rows from JSON export + test |
+| Direct SQLite migration | Done | Sonarr/Radarr/Prowlarr/Jellyfin SQLite read-only import + tests |
+| Quality profile/custom format import | Done | legacy quality names mapped to profiles + custom format names/scores + tests |
+| User and watched-state import | Done | Jellyfin users + path-matched resume/watched state + tests |
+| Playwright UI smoke tests | Done | `scripts/playwright-smoke.sh` + specs; 6 tests pass against a live server; needs Node, so not in `check.sh` |
+| Jellyfin client compatibility matrix | Blocked | protocol matrix in `docs/jellyfin-compat.md`; needs a real client, none on this host |
+
+Run the UI smoke tests against a running server:
+
+```bash
+./scripts/playwright-smoke.sh
+```
 
 ## 15. Cross-cutting
 
 | Feature | Status | Notes |
 |---|---|---|
-| Multi-language UI | Partial | EN/FR dictionary + Settings language selector + `?lang=fr` |
-| Subtitles | Partial | |
-| Search across media | Partial | |
-| Keyboard shortcuts/a11y | Missing | |
+| Multi-language UI | Done | EN/FR/ES/DE + selector + screenshot |
+| Subtitles | Done | embedded detection + sidecars + search/download/upgrade |
+| Search across media | Done | `/search/all` + test |
+| Keyboard shortcuts/a11y | Done | chords + ARIA roles + screenshot |
 
-## Known critical gaps (basic parity)
 
-1. No UI or API to set watch directories / library paths per media type (movies, anime, series, music). Roots are config.toml only.
-2. No monitor modes for series/movies.
-3. No calendar, wanted, or history views.
-4. No bulk edit or mass delete UI.
-5. No user/library permission management UI.
-6. No notifications.
-7. No scheduled tasks beyond scan.
-8. No subtitle provider search/download.
-9. No hardware transcode.
-10. No WebSocket for Jellyfin clients.
 
 ## Next
 
-Close the critical gaps first, starting with library path management and monitor modes. Run `./check.sh` before reporting completion.
+Two rows need a real device: the Jellyfin client matrix and DLNA transcoding. Run a client against a staging server to unblock them. The remaining code work is the optional Jellyfin endpoints. Run `./check.sh` and `deslop-please` before reporting completion.

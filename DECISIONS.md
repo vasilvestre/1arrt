@@ -13,3 +13,5 @@
 | 2026-12-03 | Incremental scan keyed on mtime+size | Performance on large trees |
 | 2026-12-03 | ffprobe optional, graceful degradation | ffmpeg may be absent in dev |
 | 2026-12-03 | Drop SABnzbd from download clients | User has nothing to test it against; qBittorrent only |
+| 2026-12-05 | Remote access settings live in SQLite, edited from the UI; `[access]` in config.toml only seeds them | UI-first configuration, file as mirror. Loopback clients always bypass the allow-list and basic auth, so a bad setting is fixable locally |
+| 2026-12-05 | `X-Forwarded-*` identity headers are trusted only from loopback or `trusted_proxies` | Otherwise any remote client could forge an admin |

@@ -18,6 +18,7 @@ pub struct SubtitleHit {
 
 pub struct OpenSubtitles {
     api_key: String,
+    base_url: String,
     client: reqwest::Client,
 }
 
@@ -28,15 +29,20 @@ pub fn client() -> Option<OpenSubtitles> {
     if api_key.is_empty() {
         return None;
     }
+    let base_url = std::env::var("ONERARRT_OPENSUBTITLES_BASE_URL")
+        .unwrap_or_else(|_| "https://api.opensubtitles.com".to_string())
+        .trim_end_matches('/')
+        .to_string();
     Some(OpenSubtitles {
         api_key,
+        base_url,
         client: reqwest::Client::new(),
     })
 }
 
 impl OpenSubtitles {
     pub async fn search(&self, query: &str, lang: &str) -> Result<Vec<SubtitleHit>, Error> {
-        let mut url = reqwest::Url::parse("https://api.opensubtitles.com/api/v1/subtitles")
+        let mut url = reqwest::Url::parse(&format!("{}/api/v1/subtitles", self.base_url))
             .map_err(|e| Error::Other(e.to_string()))?;
         url.query_pairs_mut()
             .append_pair("query", query)
@@ -91,7 +97,7 @@ impl OpenSubtitles {
     pub async fn download(&self, file_id: i64) -> Result<Vec<u8>, Error> {
         let resp = self
             .client
-            .post("https://api.opensubtitles.com/api/v1/download")
+            .post(format!("{}/api/v1/download", self.base_url))
             .header("Api-Key", &self.api_key)
             .header("User-Agent", "onerarrt/0.1.0")
             .json(&serde_json::json!({ "file_id": file_id }))

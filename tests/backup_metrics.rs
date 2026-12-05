@@ -18,6 +18,7 @@ fn test_config(dir: &TempDir) -> Config {
         },
         downloads: Downloads::default(),
         tmdb_api_key: None,
+        access: None,
         completed_downloads: None,
     }
 }
@@ -183,4 +184,64 @@ async fn metrics_and_readyz_are_served() {
         text.contains(r#"path="/readyz""#),
         "readiness request was not recorded"
     );
+}
+
+#[tokio::test]
+async fn capabilities_match_the_compiled_features() {
+    let dir = TempDir::new().unwrap();
+    let cfg = Config {
+        bind: "127.0.0.1:0".into(),
+        roots: Roots::default(),
+        database: Database {
+            path: dir.path().join("onerarrt.db"),
+        },
+        downloads: Downloads::default(),
+        tmdb_api_key: None,
+        completed_downloads: None,
+        access: Default::default(),
+    };
+    db::migrate(&cfg).await.expect("migrations run");
+    let pool = db::connect(&cfg).await.expect("database connects");
+    let app = web::router(AppState::default(), pool, Metrics::new().unwrap());
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/capabilities")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let caps = value.get("capabilities").expect("capabilities object");
+
+    let expected = [
+        ("media", cfg!(feature = "media")),
+        ("arr", cfg!(feature = "arr")),
+        ("platform", cfg!(feature = "platform")),
+        ("rrffmpeg", cfg!(feature = "rrffmpeg")),
+    ];
+    for (name, compiled) in expected {
+        assert_eq!(
+            caps[name].as_bool(),
+            Some(compiled),
+            "capabilities.{name} must match the compiled feature"
+        );
+    }
+
+    let enabled = value["enabled_features"]
+        .as_array()
+        .expect("enabled_features array");
+    let listed = |name: &str| enabled.iter().any(|item| item.as_str() == Some(name));
+    for (name, compiled) in expected {
+        assert_eq!(
+            listed(name),
+            compiled,
+            "enabled_features must list {name} only when it is compiled"
+        );
+    }
 }

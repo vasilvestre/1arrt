@@ -15,6 +15,10 @@ pub struct Config {
     pub completed_downloads: Option<PathBuf>,
     #[serde(default, alias = "ONERARRT_TMDB_API_KEY")]
     pub tmdb_api_key: Option<String>,
+    /// Optional mirror of the Remote access settings. The UI (database) wins
+    /// once it has saved something; this only seeds a fresh install.
+    #[serde(default)]
+    pub access: Option<crate::web::access::Settings>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -104,6 +108,7 @@ pub fn load(path: Option<&str>) -> anyhow::Result<Config> {
                 downloads: Downloads::default(),
                 completed_downloads: None,
                 tmdb_api_key: None,
+                access: None,
             });
         }
     };

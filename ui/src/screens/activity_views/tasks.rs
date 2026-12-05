@@ -118,13 +118,28 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .placeholder("3600")
         .width(None)
         .build(kit);
-    let add = Button::new("Add scheduled scan")
+    let mut kinds = row().gap(8.0);
+    for kind in ["scan", "rss", "backup"] {
+        let kind_owned = kind.to_string();
+        let selected = state.sched_kind == kind;
+        kinds = kinds.child(
+            Button::new(kind)
+                .variant(if selected {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(move |s: &mut State| s.sched_kind = kind_owned.clone())
+                .build(kit),
+        );
+    }
+    let add = Button::new("Add scheduled task")
         .variant(ButtonVariant::Submit)
         .on_press(|s: &mut State| {
             let interval: i64 = s.sched_interval.text.trim().parse().unwrap_or(3600);
             let body = serde_json::json!({
                 "name": s.sched_name.text.trim(),
-                "kind": "scan",
+                "kind": s.sched_kind,
                 "interval_seconds": interval,
             })
             .to_string();
@@ -139,6 +154,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             .gap(8.0)
             .child(name_field)
             .child(interval_field)
+            .child(kinds)
             .child(row().gap(8.0).child(add)),
     );
 

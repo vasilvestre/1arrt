@@ -710,6 +710,41 @@ pub(crate) async fn playback_segment(
     Ok(response)
 }
 
+/// Probe summary plus the embedded subtitle streams, used by the media info panel.
+pub(crate) async fn media_info(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let (path, _title) = item_path(pool, &id).await?;
+    let summary = s.playback.probe(&path);
+    let probe_path = path.clone();
+    let (_, embedded) =
+        tokio::task::spawn_blocking(move || crate::media::ffprobe::tracks(&probe_path))
+            .await
+            .map_err(|e| ApiError::service_unavailable(e.to_string()))?
+            .map_err(|e| ApiError::bad_request(format!("cannot probe streams: {e}")))?;
+    Ok(Json(json!({
+        "id": id,
+        "path": path,
+        "container": summary.container,
+        "video_codec": summary.video_codec,
+        "audio_codec": summary.audio_codec,
+        "duration_seconds": summary.duration_seconds,
+        "width": summary.width,
+        "height": summary.height,
+        "embedded_subtitles": embedded
+            .iter()
+            .map(|stream| json!({
+                "index": stream.index,
+                "codec": stream.codec,
+                "language": stream.language,
+                "title": stream.title,
+            }))
+            .collect::<Vec<_>>(),
+    })))
+}
+
 #[cfg(test)]
 mod seek_math {
     use super::session_start;

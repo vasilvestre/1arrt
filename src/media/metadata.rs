@@ -393,6 +393,48 @@ impl TmdbProvider {
             .collect())
     }
 
+    /// Trending or popular movies/series from TMDB.
+    pub async fn discover(
+        &self,
+        kind: &str,
+        list: &str,
+    ) -> Result<Vec<SearchCandidate>, MetadataError> {
+        let kind = if kind.eq_ignore_ascii_case("tv") {
+            "tv"
+        } else {
+            "movie"
+        };
+        let list = match list.trim().to_ascii_lowercase().as_str() {
+            "popular" => "popular",
+            "top_rated" | "top-rated" => "top_rated",
+            "upcoming" => "upcoming",
+            _ => "week",
+        };
+        let path = if list == "week" || list == "day" {
+            format!("/trending/{kind}/{list}")
+        } else {
+            format!("/{kind}/{list}")
+        };
+        let url = self.build_url(&path, &[])?;
+        let key = format!("tmdb:discover:{kind}:{list}");
+        let body = self.get_text_cached(&key, SEARCH_TTL_SECONDS, &url).await?;
+        if kind == "tv" {
+            let response: TmdbSeriesSearchResponse = decode(&url, &body)?;
+            Ok(response
+                .results
+                .into_iter()
+                .map(|result| self.series_candidate(result))
+                .collect())
+        } else {
+            let response: TmdbMovieSearchResponse = decode(&url, &body)?;
+            Ok(response
+                .results
+                .into_iter()
+                .map(|result| self.movie_candidate(result))
+                .collect())
+        }
+    }
+
     /// Resolve an external id (IMDb, TVDB) through `/find`.
     pub async fn find_by_external_id(
         &self,

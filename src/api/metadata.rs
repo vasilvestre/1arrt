@@ -315,3 +315,92 @@ pub(crate) async fn metadata_find(
     };
     Ok(Json(client.find_by_external_id(&id, source).await?))
 }
+
+#[derive(Deserialize)]
+pub(crate) struct ImageProxyQuery {
+    url: String,
+}
+
+pub(crate) async fn image_proxy(
+    Query(params): Query<ImageProxyQuery>,
+) -> Result<Response, ApiError> {
+    let url = params.url.trim();
+    let allowed = std::env::var("ONERARRT_IMAGE_PROXY_ALLOW")
+        .unwrap_or_else(|_| "https://image.tmdb.org/".to_string());
+    let allowed = allowed
+        .split(',')
+        .map(str::trim)
+        .filter(|prefix| !prefix.is_empty());
+    if !allowed.clone().any(|prefix| url.starts_with(prefix)) {
+        return Err(ApiError::bad_request("image url is not allowed"));
+    }
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|e| ApiError::bad_request(format!("invalid image url: {e}")))?;
+    let resp = reqwest::get(parsed)
+        .await
+        .map_err(|e| ApiError::from(Error::Other(format!("image fetch failed: {e}"))))?;
+    if !resp.status().is_success() {
+        return Err(ApiError::not_found(format!(
+            "image fetch returned {}",
+            resp.status()
+        )));
+    }
+    let content_type = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ApiError::from(Error::Other(format!("image body failed: {e}"))))?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, content_type),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable".to_string(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DiscoverQuery {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    list: Option<String>,
+}
+
+pub(crate) async fn metadata_discover(
+    State(s): State<AppState>,
+    Query(q): Query<DiscoverQuery>,
+) -> Result<Json<Vec<SearchCandidate>>, ApiError> {
+    let client = tmdb(&s)?;
+    let kind = q.kind.unwrap_or_else(|| "movie".to_string());
+    let list = q.list.unwrap_or_else(|| "trending".to_string());
+    Ok(Json(client.discover(&kind, &list).await?))
+}
+
+pub(crate) async fn tvdb_search(
+    State(_s): State<AppState>,
+    Query(params): Query<MetadataSearchQuery>,
+) -> Result<Json<Vec<SearchCandidate>>, ApiError> {
+    let query = params.q.unwrap_or_default();
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return Err(ApiError::bad_request("query parameter q is required"));
+    }
+    let provider = crate::media::tvdb::TvdbProvider::from_env().ok_or_else(|| {
+        ApiError::service_unavailable("TVDB API key is not configured; set ONERARRT_TVDB_API_KEY")
+    })?;
+    let results = provider
+        .search(&query)
+        .await
+        .map_err(|e| ApiError::from(Error::Other(e.to_string())))?;
+    Ok(Json(results))
+}

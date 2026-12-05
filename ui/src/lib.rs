@@ -34,6 +34,7 @@ pub enum Screen {
     Requests,
     Settings,
     Tasks,
+    History,
     Player,
 }
 
@@ -135,6 +136,15 @@ pub struct SubtitleHitRow {
     pub downloads: i64,
 }
 
+/// One import history entry.
+#[derive(Default, Clone)]
+pub struct HistoryRow {
+    pub source: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub created_at: String,
+}
+
 /// One scan run shown on the Tasks screen.
 #[derive(Default, Clone)]
 pub struct TaskRow {
@@ -156,7 +166,7 @@ pub struct Stats {
     pub total: i64,
 }
 
-/// Live player state for the active item.
+/// Per-user player preferences.
 #[derive(Clone)]
 pub struct PlayerSettings {
     pub quality: String,
@@ -225,8 +235,6 @@ pub struct PlaybackState {
     pub duration: f64,
     /// Seconds of media the server has already encoded into complete HLS segments.
     pub buffered: f64,
-    /// Seconds of the current session the browser has appended to its SourceBuffer.
-    pub client_buffered: f64,
     /// Next clock time at which `poll` should refresh the encoded duration.
     pub status_tick: f64,
     pub resume_seconds: f64,
@@ -240,10 +248,12 @@ pub struct PlaybackState {
     pub base: f64,
     /// Position to ask the server to restart the transcode at on the next load.
     pub start_hint: f64,
-    /// Relative seek to apply once the video element has metadata.
-    pub pending_seek: f64,
     /// Next clock time at which `poll` should ask for another redraw.
     pub next_tick: f64,
+    /// Seconds of the current session the browser has appended to its SourceBuffer.
+    pub client_buffered: f64,
+    /// Relative seek to apply once the video element has metadata.
+    pub pending_seek: f64,
     /// True while the app-owned video element is mounted.
     pub surface: bool,
     pub volume: f64,
@@ -358,6 +368,58 @@ pub fn apply_search_results(state: &mut State, body: &str) {
     } else {
         state.status = "search failed".to_string();
     }
+}
+
+/// Fill the Remote access card from `GET /settings/access`.
+pub fn apply_access(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let list = |key: &str| {
+        v[key]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    };
+    state.access_listen.text = list("listen");
+    state.access_allow.text = list("allow_ips");
+    state.access_proxies.text = list("trusted_proxies");
+    state.access_user.text = v["basic_user"].as_str().unwrap_or_default().to_string();
+    state.access_pass.text.clear();
+    let ifaces = v["interfaces"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|i| {
+                    format!(
+                        "{} {}",
+                        i["name"].as_str().unwrap_or(""),
+                        i["ip"].as_str().unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .unwrap_or_default();
+    state.access_info = format!(
+        "Source: {}. Password {}. Detected: {}",
+        v["source"].as_str().unwrap_or("?"),
+        if v["basic_password_set"].as_bool() == Some(true) {
+            "set"
+        } else {
+            "not set"
+        },
+        if ifaces.is_empty() {
+            "none".to_string()
+        } else {
+            ifaces
+        },
+    );
 }
 
 pub fn apply_download_clients(state: &mut State, body: &str) {
@@ -673,6 +735,48 @@ pub fn apply_tasks(state: &mut State, body: &str) {
         .collect();
 }
 
+/// Fill the import history from `/api/v1/history`.
+pub fn apply_history(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.history = items
+        .iter()
+        .map(|item| HistoryRow {
+            source: item["source"].as_str().unwrap_or_default().to_string(),
+            status: item["status"].as_str().unwrap_or("unknown").to_string(),
+            reason: item["reason"].as_str().map(str::to_string),
+            created_at: item["created_at"].as_str().unwrap_or_default().to_string(),
+        })
+        .collect();
+}
+
+/// Fill free-space lines from `/api/v1/free-space`.
+pub fn apply_free_space(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.free_space = items
+        .iter()
+        .map(|item| {
+            let kind = item["kind"].as_str().unwrap_or("root");
+            let free = item["free_bytes"].as_u64().unwrap_or(0);
+            let total = item["total_bytes"].as_u64().unwrap_or(0);
+            format!(
+                "{kind}: {} free of {}",
+                format_size(free),
+                format_size(total)
+            )
+        })
+        .collect();
+}
+
 /// Fill per-user player preferences from `/api/v1/player-settings`.
 pub fn apply_player_settings(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -783,6 +887,7 @@ pub struct State {
     pub search_query: String,
     pub search_results: Vec<ReleaseRow>,
     pub discover_results: Vec<MetadataRow>,
+    pub discover_kind: String,
     pub confirmations: Vec<ConfirmationRow>,
     pub requests: Vec<RequestRow>,
     pub indexers: Vec<String>,
@@ -790,6 +895,7 @@ pub struct State {
     pub indexer_form: IndexerForm,
     pub downloads: Vec<DownloadRow>,
     pub tasks: Vec<TaskRow>,
+    pub history: Vec<HistoryRow>,
     pub library: Vec<LibraryItem>,
     pub latest: Vec<LibraryItem>,
     pub wanted: Vec<LibraryItem>,
@@ -826,13 +932,22 @@ pub struct State {
     pub qbit_savepath: TextEdit,
     pub qbit_category: TextEdit,
     pub completed_dir: TextEdit,
+    pub access_listen: TextEdit,
+    pub access_allow: TextEdit,
+    pub access_proxies: TextEdit,
+    pub access_user: TextEdit,
+    pub access_pass: TextEdit,
+    /// Read-only summary: where the settings come from and detected interfaces.
+    pub access_info: String,
     pub root_movies: TextEdit,
     pub root_tv: TextEdit,
     pub root_anime: TextEdit,
     pub root_music: TextEdit,
     pub root_trash: TextEdit,
+    pub free_space: Vec<String>,
     pub sched_name: TextEdit,
     pub sched_interval: TextEdit,
+    pub sched_kind: String,
     pub notif_name: TextEdit,
     pub notif_url: TextEdit,
     pub notif_events: TextEdit,
@@ -862,20 +977,23 @@ impl Default for State {
             15 => Screen::Collections,
             16 => Screen::Studios,
             17 => Screen::ImportLists,
+            18 => Screen::History,
             _ => Screen::Login,
         };
         Self {
             screen,
-            lang: if INITIAL_LANG.load(std::sync::atomic::Ordering::Relaxed) == 1 {
-                i18n::Lang::Fr
-            } else {
-                i18n::Lang::En
+            lang: match INITIAL_LANG.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => i18n::Lang::Fr,
+                2 => i18n::Lang::Es,
+                3 => i18n::Lang::De,
+                _ => i18n::Lang::En,
             },
             client: Client::default(),
             seq: std::sync::atomic::AtomicU64::new(0),
             search_query: String::new(),
             search_results: Vec::new(),
             discover_results: Vec::new(),
+            discover_kind: "movie".to_string(),
             confirmations: Vec::new(),
             requests: Vec::new(),
             indexers: Vec::new(),
@@ -883,6 +1001,7 @@ impl Default for State {
             indexer_form: IndexerForm::default(),
             downloads: Vec::new(),
             tasks: Vec::new(),
+            history: Vec::new(),
             library: Vec::new(),
             latest: Vec::new(),
             wanted: Vec::new(),
@@ -932,13 +1051,21 @@ impl Default for State {
             qbit_savepath: TextEdit::new(""),
             qbit_category: TextEdit::new(""),
             completed_dir: TextEdit::new(""),
+            access_listen: TextEdit::new("127.0.0.1:8096"),
+            access_allow: TextEdit::new(""),
+            access_proxies: TextEdit::new(""),
+            access_user: TextEdit::new(""),
+            access_pass: TextEdit::new(""),
+            access_info: String::new(),
             root_movies: TextEdit::new(""),
             root_tv: TextEdit::new(""),
             root_anime: TextEdit::new(""),
             root_music: TextEdit::new(""),
             root_trash: TextEdit::new(""),
+            free_space: Vec::new(),
             sched_name: TextEdit::new(""),
             sched_interval: TextEdit::new("3600"),
+            sched_kind: "scan".to_string(),
             notif_name: TextEdit::new(""),
             notif_url: TextEdit::new(""),
             notif_events: TextEdit::new("grab,import,failure"),
@@ -959,10 +1086,6 @@ impl State {
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let _ = cx.system_dark();
     let kit: Kit = theme::kit(true);
-    if state.screen != Screen::Player {
-        crate::hls::video_pause();
-        crate::hls::set_video_rect(0.0, 0.0, 0.0, 0.0);
-    }
 
     let brand = col()
         .gap(2.0)
@@ -1008,6 +1131,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         Screen::Requests => requests::view(state, cx, &kit),
         Screen::Settings => settings::view(state, cx, &kit),
         Screen::Tasks => tasks::view(state, cx, &kit),
+        Screen::History => history::view(state, cx, &kit),
         Screen::Player => player::view(state, cx, &kit),
     };
 
@@ -1061,6 +1185,7 @@ fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 4] {
                 ("Downloads", Screen::Downloads),
                 ("Requests", Screen::Requests),
                 ("Tasks", Screen::Tasks),
+                ("History", Screen::History),
             ],
         ),
         (
@@ -1116,6 +1241,7 @@ fn page_title(s: Screen) -> &'static str {
         Screen::Requests => "Requests",
         Screen::Settings => "Settings",
         Screen::Tasks => "Tasks",
+        Screen::History => "History",
         Screen::Player => "Player",
     }
 }
@@ -1139,6 +1265,7 @@ fn page_subtitle(s: Screen) -> &'static str {
         Screen::Requests => "Request new media",
         Screen::Settings => "Configure indexers, clients and roots",
         Screen::Tasks => "Scheduled background tasks",
+        Screen::History => "Import history",
         Screen::Player => "Playback",
     }
 }
@@ -1325,6 +1452,7 @@ pub fn start() {
                     "Collections" => 15,
                     "Studios" => 16,
                     "Import Lists" => 17,
+                    "History" => 18,
                     "Calendar" => 6,
                     "Downloads" => 7,
                     "Requests" => 8,
@@ -1337,9 +1465,14 @@ pub fn start() {
             }
             if let Some((k, v)) = pair.split_once('=')
                 && k == "lang"
-                && v == "fr"
+                && matches!(v, "fr" | "es" | "de")
             {
-                INITIAL_LANG.store(1, std::sync::atomic::Ordering::Relaxed);
+                let code = match v {
+                    "fr" => 1,
+                    "es" => 2,
+                    _ => 3,
+                };
+                INITIAL_LANG.store(code, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }
@@ -1353,9 +1486,12 @@ pub fn start() {
     crate::client::spawn_get("player-settings?user=default", |s, body| {
         crate::apply_player_settings(s, &body);
     });
-    #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("indexers", |s, body| {
         crate::apply_indexers(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("settings/access", |s, body| {
+        crate::apply_access(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("download-clients", |s, body| {
@@ -1380,6 +1516,10 @@ pub fn start() {
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("tasks", |s, body| {
         crate::apply_tasks(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("history", |s, body| {
+        crate::apply_history(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("stats", |s, body| {
@@ -1412,6 +1552,10 @@ pub fn start() {
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("roots", |s, body| {
         crate::apply_roots(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("free-space", |s, body| {
+        crate::apply_free_space(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("downloads", |s, body| {
