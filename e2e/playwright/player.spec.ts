@@ -150,3 +150,16 @@ test("next and previous episode buttons switch files and keep the speed", async 
     .toContain(onPilot ? second.id : pilot.id);
   await expect.poll(async () => (await video(page))!.rate).toBe(1.5);
 });
+
+test("reloading keeps the current page and the item playing", async ({ page }) => {
+  await play(page);
+  await expect.poll(() => page.url()).toMatch(/[?&]screen=Player&item=[0-9a-f-]+/);
+  const url = page.url();
+  await page.reload();
+  await expect.poll(() => time(page), { timeout: 15_000 }).toBeGreaterThan(0.5);
+  expect(page.url()).toBe(url);
+  await boot(page, "?screen=Settings");
+  await page.reload();
+  await page.waitForTimeout(800);
+  expect(page.url()).toContain("screen=Settings");
+});

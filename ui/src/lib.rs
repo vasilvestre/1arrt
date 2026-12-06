@@ -39,7 +39,38 @@ pub enum Screen {
     Player,
 }
 
+/// URL names of the screens, as `?screen=` takes them. Index 0 is the default.
+const SCREENS: [(&str, Screen); 19] = [
+    ("Login", Screen::Login),
+    ("Home", Screen::Home),
+    ("Library", Screen::Library),
+    ("Detail", Screen::ItemDetail),
+    ("Seasons", Screen::Seasons),
+    ("Search", Screen::Search),
+    ("Discover", Screen::Discover),
+    ("Calendar", Screen::Calendar),
+    ("Wanted", Screen::Wanted),
+    ("Subtitles", Screen::Subtitles),
+    ("Collections", Screen::Collections),
+    ("Studios", Screen::Studios),
+    ("Import Lists", Screen::ImportLists),
+    ("Downloads", Screen::Downloads),
+    ("Requests", Screen::Requests),
+    ("Settings", Screen::Settings),
+    ("Tasks", Screen::Tasks),
+    ("History", Screen::History),
+    ("Player", Screen::Player),
+];
+
 impl Screen {
+    /// The screen's name in `?screen=`.
+    pub fn slug(self) -> &'static str {
+        SCREENS
+            .iter()
+            .find(|(_, screen)| *screen == self)
+            .map_or("Login", |(slug, _)| slug)
+    }
+
     /// Screens that need the `arr` slice: release search, the grab pipeline and
     /// the request queue. A `media` build serves none of their routes.
     pub fn needs_arr(self) -> bool {
@@ -374,6 +405,7 @@ use std::sync::atomic::AtomicU8;
 static INITIAL_SCREEN: AtomicU8 = AtomicU8::new(0);
 static INITIAL_LANG: AtomicU8 = AtomicU8::new(0);
 static INITIAL_QUERY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static INITIAL_ITEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
@@ -671,6 +703,9 @@ fn parse_items(body: &str) -> Vec<LibraryItem> {
 /// Fill the library grid from `/api/v1/items`.
 pub fn apply_items(state: &mut State, body: &str) {
     state.library = parse_items(body);
+    if let Some(id) = state.resume_item.take() {
+        crate::screens::player::open(state, id);
+    }
 }
 
 /// Fill the recently added shelf from `/api/v1/items/latest`.
@@ -1011,6 +1046,9 @@ pub struct State {
     pub library_filter: String,
     pub selected_items: Vec<String>,
     pub selected_item: Option<String>,
+    /// Item the player was showing when the page was reloaded; it plays again once the
+    /// library has loaded.
+    pub resume_item: Option<String>,
     pub playback: PlaybackState,
     pub player_settings: PlayerSettings,
     pub player_audio_language: TextEdit,
@@ -1061,27 +1099,10 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let screen = match INITIAL_SCREEN.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => Screen::Home,
-            2 => Screen::Library,
-            3 => Screen::ItemDetail,
-            4 => Screen::Seasons,
-            5 => Screen::Search,
-            6 => Screen::Calendar,
-            7 => Screen::Downloads,
-            8 => Screen::Requests,
-            9 => Screen::Settings,
-            10 => Screen::Tasks,
-            11 => Screen::Player,
-            12 => Screen::Discover,
-            13 => Screen::Wanted,
-            14 => Screen::Subtitles,
-            15 => Screen::Collections,
-            16 => Screen::Studios,
-            17 => Screen::ImportLists,
-            18 => Screen::History,
-            _ => Screen::Login,
-        };
+        let screen = SCREENS
+            .get(usize::from(INITIAL_SCREEN.load(Ordering::Relaxed)))
+            .map_or(Screen::Login, |(_, screen)| *screen);
+        let item = INITIAL_ITEM.lock().ok().and_then(|item| item.clone());
         Self {
             screen,
             caps: Caps::default(),
@@ -1121,7 +1142,8 @@ impl Default for State {
             stats: Stats::default(),
             library_filter: "All".to_string(),
             selected_items: Vec::new(),
-            selected_item: None,
+            selected_item: item.clone().filter(|_| screen == Screen::ItemDetail),
+            resume_item: item.filter(|_| screen == Screen::Player),
             playback: PlaybackState::default(),
             player_settings: PlayerSettings::default(),
             player_audio_language: TextEdit::new(""),
@@ -1196,6 +1218,7 @@ impl State {
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let _ = cx.system_dark();
     let kit: Kit = theme::kit(true);
+    sync_url(state);
     // Fullscreen on the player shows the picture alone, edge to edge.
     if state.screen == Screen::Player && cx.is_full_screen() {
         return col().w_full().h_full().child(player::view(state, cx, &kit));
@@ -1586,6 +1609,55 @@ fn shortcuts(state: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx) -> boo
     false
 }
 
+/// Keep `?screen=` (and `item=` for a detail page or the player) in the address bar, so a
+/// reload or a shared link opens where the viewer was. Other query parameters stay.
+fn sync_url(state: &State) {
+    let item = match state.screen {
+        Screen::ItemDetail => state.selected_item.as_deref(),
+        Screen::Player => state.playback.item_id.as_deref(),
+        _ => None,
+    };
+    let mut query = format!("screen={}", state.screen.slug().replace(' ', "%20"));
+    if let Some(item) = item {
+        query.push_str("&item=");
+        query.push_str(item);
+    }
+    replace_query(&query);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn replace_query(ours: &str) {
+    thread_local! {
+        static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    if LAST.with(|last| *last.borrow() == ours) {
+        return;
+    }
+    LAST.with(|last| *last.borrow_mut() = ours.to_string());
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let search = window.location().search().unwrap_or_default();
+    let mut query = ours.to_string();
+    for pair in search.trim_start_matches('?').split('&') {
+        let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+        if !pair.is_empty() && key != "screen" && key != "item" {
+            query.push('&');
+            query.push_str(pair);
+        }
+    }
+    if let Ok(history) = window.history() {
+        let _ = history.replace_state_with_url(
+            &wasm_bindgen::JsValue::NULL,
+            "",
+            Some(&format!("?{query}")),
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn replace_query(_: &str) {}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
     #[cfg(target_arch = "wasm32")]
@@ -1605,28 +1677,15 @@ pub fn start() {
             if let Some((k, v)) = pair.split_once('=')
                 && k == "screen"
             {
-                let idx = match v {
-                    "Home" => 1,
-                    "Library" => 2,
-                    "Detail" => 3,
-                    "Seasons" => 4,
-                    "Search" => 5,
-                    "Discover" => 12,
-                    "Wanted" => 13,
-                    "Subtitles" => 14,
-                    "Collections" => 15,
-                    "Studios" => 16,
-                    "Import Lists" => 17,
-                    "History" => 18,
-                    "Calendar" => 6,
-                    "Downloads" => 7,
-                    "Requests" => 8,
-                    "Settings" => 9,
-                    "Tasks" => 10,
-                    "Player" => 11,
-                    _ => 0,
-                };
-                INITIAL_SCREEN.store(idx, std::sync::atomic::Ordering::Relaxed);
+                let name = v.replace('+', " ").replace("%20", " ");
+                let index = SCREENS.iter().position(|(slug, _)| *slug == name);
+                INITIAL_SCREEN.store(index.unwrap_or(0) as u8, Ordering::Relaxed);
+            }
+            if let Some((k, v)) = pair.split_once('=')
+                && k == "item"
+                && let Ok(mut slot) = INITIAL_ITEM.lock()
+            {
+                *slot = Some(v.to_string());
             }
             if let Some((k, v)) = pair.split_once('=')
                 && k == "lang"
@@ -1737,7 +1796,9 @@ pub fn start() {
                 }
             })
             .collect();
-        let discover = INITIAL_SCREEN.load(std::sync::atomic::Ordering::Relaxed) == 12;
+        let discover = SCREENS
+            .get(usize::from(INITIAL_SCREEN.load(Ordering::Relaxed)))
+            .is_some_and(|(_, screen)| *screen == Screen::Discover);
         if discover {
             crate::client::spawn_get(&format!("metadata/movie/search?q={encoded}"), |s, body| {
                 crate::apply_metadata_results(s, &body);
