@@ -168,6 +168,19 @@ Run the server against the built assets:
 cargo run -- serve
 ```
 
+### Dev server
+
+`scripts/deploy-dev.sh` builds the current checkout as a static musl binary and runs it on the
+dev server (janus) as the `onerarrt-dev` system account, on `127.0.0.1:8101` behind the proxy.
+It restarts the service and puts the previous binary back if `/readyz` does not answer.
+`--setup` does the first install: account, hardened systemd unit, ffmpeg, a small generated
+test library and a basic-auth login, kept root-only in `/etc/onerarrt-dev/basic-auth`.
+Override `ONERARRT_DEV_HOST`, `ONERARRT_DEV_PORT` or `ONERARRT_DEV_URL_BASE` as needed.
+
+```bash
+scripts/deploy-dev.sh
+```
+
 ### Real data in every worktree
 
 Keep copies of the other apps' data outside the repository, in
