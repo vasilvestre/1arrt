@@ -1,4 +1,5 @@
-//! Import state exported by Sonarr, Radarr, Prowlarr and Jellyfin.
+//! Import state exported by Sonarr, Radarr, Prowlarr and Jellyfin, including the
+//! credentials they hold (indexer and download client keys, the TMDB key).
 //!
 //! The importers read JSON exports or the legacy SQLite database in read-only
 //! mode, then write our own tables inside one transaction. They never modify
@@ -46,6 +47,10 @@ pub struct ImportSummary {
     pub custom_formats: usize,
     pub users: usize,
     pub watched: usize,
+    pub download_clients: usize,
+    pub root_folders: usize,
+    /// Settings rows written, such as the TMDB key.
+    pub settings: usize,
     /// Legacy rows that could not be imported (for example an indexer with no base URL).
     pub skipped: usize,
 }
@@ -57,7 +62,9 @@ pub async fn import(
     file: &Path,
 ) -> Result<ImportSummary, Error> {
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let summary = if is_sqlite(file) {
+    let summary = if kind == LegacyKind::Jellyfin && has_extension(file, &["xml"]) {
+        import_jellyfin_plugin_xml(&mut tx, file).await?
+    } else if is_sqlite(file) {
         import_sqlite(&mut tx, kind, file).await?
     } else {
         import_json(&mut tx, kind, file).await?
@@ -66,13 +73,14 @@ pub async fn import(
     Ok(summary)
 }
 
-fn is_sqlite(file: &Path) -> bool {
-    let extension = file
-        .extension()
+fn has_extension(file: &Path, extensions: &[&str]) -> bool {
+    file.extension()
         .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if matches!(extension.as_str(), "db" | "sqlite" | "sqlite3") {
+        .is_some_and(|value| extensions.iter().any(|e| value.eq_ignore_ascii_case(e)))
+}
+
+fn is_sqlite(file: &Path) -> bool {
+    if has_extension(file, &["db", "sqlite", "sqlite3"]) {
         return true;
     }
     let mut head = [0u8; 16];
@@ -234,6 +242,10 @@ async fn import_sqlite(
             }
             summary.profiles += import_sqlite_profiles(tx, kind, &legacy).await?;
             summary.custom_formats += import_sqlite_custom_formats(tx, &legacy).await?;
+            let (clients, skipped) = import_sqlite_download_clients(tx, kind, &legacy).await?;
+            summary.download_clients += clients;
+            summary.skipped += skipped;
+            summary.root_folders += import_sqlite_root_folder(tx, kind, &legacy).await?;
         }
         LegacyKind::Prowlarr => {
             let rows = sqlx::query("SELECT Name, Implementation, Settings FROM Indexers")
@@ -258,7 +270,7 @@ async fn import_sqlite(
                     name,
                     indexer_kind(&implementation.to_ascii_lowercase()),
                     &base_url,
-                    None,
+                    find_json_string(&settings, "apiKey").as_deref(),
                 )
                 .await?;
                 summary.indexers += 1;
@@ -389,6 +401,165 @@ async fn import_sqlite_custom_formats(
     Ok(written)
 }
 
+/// Download clients from Sonarr/Radarr's `DownloadClients`, with their credentials.
+/// Returns (imported, skipped); clients of a kind onerarrt has no driver for are skipped.
+async fn import_sqlite_download_clients(
+    tx: &mut Transaction<'_, Sqlite>,
+    kind: LegacyKind,
+    legacy: &SqlitePool,
+) -> Result<(usize, usize), Error> {
+    let Ok(rows) = sqlx::query("SELECT Name, Implementation, Settings FROM DownloadClients")
+        .fetch_all(legacy)
+        .await
+    else {
+        return Ok((0, 0));
+    };
+    let (mut written, mut skipped) = (0, 0);
+    for row in rows {
+        let name: String = row.try_get("Name").unwrap_or_default();
+        let implementation: String = row.try_get("Implementation").unwrap_or_default();
+        let settings: String = row.try_get("Settings").unwrap_or_default();
+        let settings: serde_json::Value = serde_json::from_str(&settings).unwrap_or_default();
+        match download_client(kind, name.trim(), &implementation, &settings) {
+            Some(client) => {
+                insert_download_client(tx, &client).await?;
+                written += 1;
+            }
+            None => skipped += 1,
+        }
+    }
+    Ok((written, skipped))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LegacyClient {
+    kind: &'static str,
+    name: String,
+    url: String,
+    username: Option<String>,
+    password: Option<String>,
+    category: Option<String>,
+}
+
+fn download_client(
+    source: LegacyKind,
+    name: &str,
+    implementation: &str,
+    settings: &serde_json::Value,
+) -> Option<LegacyClient> {
+    let kind = match implementation.to_ascii_lowercase().as_str() {
+        "qbittorrent" => "qbittorrent",
+        "transmission" => "transmission",
+        "deluge" => "deluge",
+        "sabnzbd" => "sabnzbd",
+        "nzbget" => "nzbget",
+        _ => return None,
+    };
+    let text = |key: &str| {
+        settings[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let host = text("host")?;
+    let scheme = if settings["useSsl"].as_bool().unwrap_or(false) {
+        "https"
+    } else {
+        "http"
+    };
+    let mut url = match settings["port"].as_i64() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    };
+    if let Some(base) = text("urlBase") {
+        url.push('/');
+        url.push_str(base.trim_matches('/'));
+    }
+    // SABnzbd authenticates with its API key, which onerarrt keeps in the password field.
+    let password = if kind == "sabnzbd" {
+        text("apiKey")
+    } else {
+        text("password")
+    };
+    let category = match source {
+        LegacyKind::Sonarr => text("tvCategory"),
+        _ => text("movieCategory"),
+    };
+    Some(LegacyClient {
+        kind,
+        name: format!("{}: {name}", source.label()),
+        url,
+        username: text("username"),
+        password,
+        category,
+    })
+}
+
+/// The first Sonarr/Radarr root folder becomes the TV or movie library, unless one is set.
+async fn import_sqlite_root_folder(
+    tx: &mut Transaction<'_, Sqlite>,
+    kind: LegacyKind,
+    legacy: &SqlitePool,
+) -> Result<usize, Error> {
+    let Ok(Some(path)) =
+        sqlx::query_scalar::<_, String>("SELECT Path FROM RootFolders ORDER BY Id LIMIT 1")
+            .fetch_optional(legacy)
+            .await
+    else {
+        return Ok(0);
+    };
+    let root = if kind == LegacyKind::Sonarr {
+        "tv"
+    } else {
+        "movies"
+    };
+    let done = sqlx::query(
+        "INSERT INTO library_roots (kind, path, updated_at) VALUES (?, ?, datetime('now'))
+         ON CONFLICT(kind) DO NOTHING",
+    )
+    .bind(root)
+    .bind(path.trim_end_matches('/'))
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    Ok(done.rows_affected() as usize)
+}
+
+/// Jellyfin's TMDb plugin configuration (`plugins/configurations/Jellyfin.Plugin.Tmdb.xml`).
+/// An empty `TmdbApiKey` means Jellyfin uses its built-in key, which is not ours to copy.
+async fn import_jellyfin_plugin_xml(
+    tx: &mut Transaction<'_, Sqlite>,
+    file: &Path,
+) -> Result<ImportSummary, Error> {
+    let body = std::fs::read_to_string(file)?;
+    let mut summary = ImportSummary::default();
+    match xml_element(&body, "TmdbApiKey") {
+        Some(key) => {
+            // Same row Settings > Metadata writes; the server reads it at startup.
+            sqlx::query(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('tmdb_api_key', ?, datetime('now'))
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')",
+            )
+            .bind(key)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+            summary.settings += 1;
+        }
+        None => summary.skipped += 1,
+    }
+    Ok(summary)
+}
+
+/// The trimmed text of `<name>…</name>`, if present and not empty.
+fn xml_element(body: &str, name: &str) -> Option<String> {
+    let start = body.find(&format!("<{name}>"))? + name.len() + 2;
+    let end = start + body[start..].find(&format!("</{name}>"))?;
+    let value = body[start..end].trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 async fn import_jellyfin_watched(
     tx: &mut Transaction<'_, Sqlite>,
     legacy: &SqlitePool,
@@ -472,6 +643,31 @@ async fn insert_indexer(
     .bind(kind)
     .bind(url)
     .bind(api_key)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+async fn insert_download_client(
+    tx: &mut Transaction<'_, Sqlite>,
+    client: &LegacyClient,
+) -> Result<(), Error> {
+    sqlx::query("DELETE FROM download_clients WHERE name = ?")
+        .bind(&client.name)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    sqlx::query(
+        "INSERT INTO download_clients (kind, name, url, username, password, category)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(client.kind)
+    .bind(&client.name)
+    .bind(&client.url)
+    .bind(&client.username)
+    .bind(&client.password)
+    .bind(&client.category)
     .execute(&mut **tx)
     .await
     .map_err(db_error)?;
@@ -749,7 +945,33 @@ pub async fn count_items(pool: &SqlitePool) -> Result<i64, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{profile_toml, toml_string};
+    use super::{LegacyKind, download_client, profile_toml, toml_string, xml_element};
+
+    #[test]
+    fn maps_servarr_download_clients() {
+        let settings = serde_json::json!({
+            "host": "qbit", "port": 8080, "useSsl": true, "urlBase": "/qb/",
+            "username": "admin", "password": "secret", "tvCategory": "tv-sonarr"
+        });
+        let client =
+            download_client(LegacyKind::Sonarr, "qBittorrent", "QBittorrent", &settings).unwrap();
+        assert_eq!(client.name, "Sonarr: qBittorrent");
+        assert_eq!(client.url, "https://qbit:8080/qb");
+        assert_eq!(client.password.as_deref(), Some("secret"));
+        assert_eq!(client.category.as_deref(), Some("tv-sonarr"));
+        let sab = serde_json::json!({"host": "sab", "port": 8081, "apiKey": "k"});
+        let client = download_client(LegacyKind::Radarr, "SAB", "Sabnzbd", &sab).unwrap();
+        assert_eq!(client.password.as_deref(), Some("k"));
+        assert!(download_client(LegacyKind::Radarr, "x", "Flood", &settings).is_none());
+    }
+
+    #[test]
+    fn reads_xml_elements() {
+        let xml = "<PluginConfiguration><TmdbApiKey> abc </TmdbApiKey><Empty></Empty></PluginConfiguration>";
+        assert_eq!(xml_element(xml, "TmdbApiKey").as_deref(), Some("abc"));
+        assert_eq!(xml_element(xml, "Empty"), None);
+        assert_eq!(xml_element(xml, "Missing"), None);
+    }
 
     #[test]
     fn builds_profile_from_legacy_quality_names() {

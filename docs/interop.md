@@ -46,7 +46,11 @@ Import from existing apps into onerarrt's SQLite:
 
 - Series/movies/episodes: **implemented** for Sonarr/Radarr JSON exports and for their SQLite databases. Radarr titles and years come from `MovieMetadata` through `Movies.MovieMetadataId`. Run `onerarrt import-legacy --source sonarr --file sonarr.db`. The importer opens the legacy database read-only.
 - Quality profiles and custom formats: **implemented** for JSON exports and SQLite. The importer resolves Servarr numeric quality ids through `QualityDefinitions`, respects each entry's `allowed` flag, maps the result to `480p`, `576p`, `720p`, `1080p` and `2160p`, and prefixes profile names with the source app so Sonarr and Radarr profiles with the same name both survive. SQLite custom formats bring names; scores are per profile in Servarr and are not imported.
-- Indexers: **implemented** for Prowlarr JSON exports and SQLite (`--source prowlarr`). An indexer with no stored base URL is counted as skipped in the import summary. Ad-hoc indexers also work through the API.
+- Indexers: **implemented** for Prowlarr JSON exports and SQLite (`--source prowlarr`), with their API keys. An indexer with no stored base URL is counted as skipped in the import summary. Ad-hoc indexers also work through the API.
+- Download clients: **implemented** for Sonarr/Radarr SQLite. qBittorrent, Transmission, Deluge, SABnzbd (its API key) and NZBGet come with their URL, credentials and the app's category, named `Sonarr: <name>` or `Radarr: <name>`. Other kinds are counted as skipped.
+- Library folders: **implemented** for Sonarr/Radarr SQLite. The first root folder becomes the TV or movie library unless one is already set.
+- TMDB key: **implemented** from Jellyfin's TMDb plugin configuration (`--source jellyfin --file plugins/configurations/Jellyfin.Plugin.Tmdb.xml`). It is stored where Settings saves the key. An empty key (Jellyfin's built-in one) is skipped.
+- Not imported: Seerr requests (its database keeps TMDB ids without titles) and Bazarr settings (onerarrt's OpenSubtitles provider takes an API key, Bazarr keeps a login).
 - Users: **implemented** for Jellyfin SQLite (`--source jellyfin`). Passwords cannot be migrated, so imported users must reset their password or use OIDC.
 - Watched state and resume positions: **implemented** for Jellyfin SQLite. The importer matches legacy paths to catalog paths and keeps the furthest resume position and the watched flag.
 - NFO files: **implemented**. The scanner reads existing NFO files for metadata.
@@ -56,6 +60,8 @@ Import from existing apps into onerarrt's SQLite:
 ```bash
 onerarrt import-legacy --source radarr --file radarr.db --json
 ```
+
+For development, `scripts/dev-seed.sh` imports every file found in `~/.config/onerarrt-dev/legacy/` (`sonarr.db`, `radarr.db`, `prowlarr.db`, `jellyfin.db`, `library.db`, `Jellyfin.Plugin.Tmdb.xml`) into the worktree's `onerarrt.db`. The data stays outside the repository and every worktree can be seeded from it.
 
 ## 4. API compatibility layers
 

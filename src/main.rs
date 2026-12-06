@@ -72,15 +72,15 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Import a Sonarr, Radarr or Prowlarr JSON export.
+    /// Import a Sonarr, Radarr, Prowlarr or Jellyfin export or database.
     #[cfg(feature = "media")]
     ImportLegacy {
         #[arg(long)]
         config: Option<String>,
-        /// Source app: sonarr, radarr or prowlarr.
+        /// Source app: sonarr, radarr, prowlarr or jellyfin.
         #[arg(long)]
         source: String,
-        /// Path to the JSON export.
+        /// JSON export, SQLite database, or Jellyfin's Jellyfin.Plugin.Tmdb.xml.
         #[arg(long)]
         file: PathBuf,
         #[arg(long)]
@@ -248,18 +248,24 @@ async fn main() -> anyhow::Result<()> {
                         "custom_formats": summary.custom_formats,
                         "users": summary.users,
                         "watched": summary.watched,
+                        "download_clients": summary.download_clients,
+                        "root_folders": summary.root_folders,
+                        "settings": summary.settings,
                         "skipped": summary.skipped
                     })
                 );
             } else {
                 println!(
-                    "imported {} items, {} indexers, {} profiles, {} custom formats, {} users, {} watched states and {} skipped rows from {}",
+                    "imported {} items, {} indexers, {} profiles, {} custom formats, {} users, {} watched states, {} download clients, {} root folders, {} settings and {} skipped rows from {}",
                     summary.items,
                     summary.indexers,
                     summary.profiles,
                     summary.custom_formats,
                     summary.users,
                     summary.watched,
+                    summary.download_clients,
+                    summary.root_folders,
+                    summary.settings,
                     summary.skipped,
                     source
                 );

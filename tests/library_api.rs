@@ -1132,3 +1132,90 @@ async fn legacy_jellyfin_import_keeps_local_user_on_name_collision() {
         .unwrap();
     assert_eq!(rows, vec![("local-1".to_string(), "jellyfin".to_string())]);
 }
+
+#[tokio::test]
+async fn legacy_import_brings_credentials_and_settings() {
+    let (dir, pool, _app) = app().await;
+    let file = dir.path().join("radarr.db");
+    let legacy = legacy_db(&file).await;
+    for sql in [
+        "CREATE TABLE Movies (Title TEXT, Year INTEGER, Path TEXT)",
+        "CREATE TABLE DownloadClients (Name TEXT, Implementation TEXT, Settings TEXT)",
+        r#"INSERT INTO DownloadClients VALUES ('qBittorrent', 'QBittorrent', '{"host":"qbit","port":8080,"username":"admin","password":"pw","movieCategory":"radarr"}')"#,
+        r#"INSERT INTO DownloadClients VALUES ('Flood', 'Flood', '{"host":"flood"}')"#,
+        "CREATE TABLE RootFolders (Id INTEGER, Path TEXT)",
+        "INSERT INTO RootFolders VALUES (1, '/data/movies/')",
+    ] {
+        sqlx::query(sql).execute(&legacy).await.unwrap();
+    }
+    legacy.close().await;
+
+    let summary = onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Radarr,
+        &file,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.download_clients, 1);
+    assert_eq!(summary.root_folders, 1);
+    assert_eq!(summary.skipped, 1);
+    let (url, password, category): (String, String, String) = sqlx::query_as(
+        "SELECT url, password, category FROM download_clients WHERE name='Radarr: qBittorrent'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (url.as_str(), password.as_str(), category.as_str()),
+        ("http://qbit:8080", "pw", "radarr")
+    );
+    let root: String = sqlx::query_scalar("SELECT path FROM library_roots WHERE kind='movies'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(root, "/data/movies");
+
+    let prowlarr_file = dir.path().join("prowlarr.db");
+    let prowlarr = legacy_db(&prowlarr_file).await;
+    for sql in [
+        "CREATE TABLE Indexers (Name TEXT, Implementation TEXT, Settings TEXT)",
+        r#"INSERT INTO Indexers VALUES ('keyed', 'Torznab', '{"baseUrl":"http://indexer.test","apiKey":"idx-key"}')"#,
+    ] {
+        sqlx::query(sql).execute(&prowlarr).await.unwrap();
+    }
+    prowlarr.close().await;
+    onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Prowlarr,
+        &prowlarr_file,
+    )
+    .await
+    .unwrap();
+    let key: String = sqlx::query_scalar("SELECT api_key FROM indexers WHERE name='keyed'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(key, "idx-key");
+
+    let xml = dir.path().join("Jellyfin.Plugin.Tmdb.xml");
+    tokio::fs::write(
+        &xml,
+        "<?xml version=\"1.0\"?><PluginConfiguration><TmdbApiKey>tmdb-key</TmdbApiKey></PluginConfiguration>",
+    )
+    .await
+    .unwrap();
+    let summary = onerarrt::import::legacy::import(
+        &pool,
+        onerarrt::import::legacy::LegacyKind::Jellyfin,
+        &xml,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.settings, 1);
+    let value: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='tmdb_api_key'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(value, "tmdb-key");
+}
