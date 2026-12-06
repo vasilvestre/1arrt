@@ -93,7 +93,7 @@ fn player_icons(kit: &Kit) -> El {
         (&icons::PAUSE, "Pause"),
         (&icons::PREVIOUS, "Previous episode"),
         (&icons::NEXT, "Next episode"),
-        (&icons::STOP, "Stop"),
+        (&icons::BACK, "Close player"),
         (&icons::VOLUME, "Mute"),
         (&icons::MUTED, "Unmute"),
         (&icons::GEAR, "Options"),

@@ -9,7 +9,7 @@ export const base = () => process.env.ONERARRT_BASE_URL!;
 export const NAV = {
   Home: 105, Library: 135, Discover: 201, Search: 231, Calendar: 261, Wanted: 291,
   Subtitles: 321, Collections: 351, Studios: 381, "Import Lists": 411, Downloads: 477,
-  Requests: 507, Tasks: 537, History: 567, Settings: 633, Player: 663, Login: 693,
+  Requests: 507, Tasks: 537, History: 567, Settings: 633, Login: 663,
 } as const;
 export type Screen = keyof typeof NAV;
 

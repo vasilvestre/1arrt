@@ -36,11 +36,10 @@ pub enum Screen {
     Settings,
     Tasks,
     History,
-    Player,
 }
 
 /// URL names of the screens, as `?screen=` takes them. Index 0 is the default.
-const SCREENS: [(&str, Screen); 19] = [
+const SCREENS: [(&str, Screen); 18] = [
     ("Login", Screen::Login),
     ("Home", Screen::Home),
     ("Library", Screen::Library),
@@ -59,7 +58,6 @@ const SCREENS: [(&str, Screen); 19] = [
     ("Settings", Screen::Settings),
     ("Tasks", Screen::Tasks),
     ("History", Screen::History),
-    ("Player", Screen::Player),
 ];
 
 impl Screen {
@@ -406,6 +404,8 @@ static INITIAL_SCREEN: AtomicU8 = AtomicU8::new(0);
 static INITIAL_LANG: AtomicU8 = AtomicU8::new(0);
 static INITIAL_QUERY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static INITIAL_ITEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// `?play=`: the item the player was showing when the page was reloaded.
+static INITIAL_PLAY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
@@ -1142,8 +1142,8 @@ impl Default for State {
             stats: Stats::default(),
             library_filter: "All".to_string(),
             selected_items: Vec::new(),
-            selected_item: item.clone().filter(|_| screen == Screen::ItemDetail),
-            resume_item: item.filter(|_| screen == Screen::Player),
+            selected_item: item.filter(|_| screen == Screen::ItemDetail),
+            resume_item: INITIAL_PLAY.lock().ok().and_then(|item| item.clone()),
             playback: PlaybackState::default(),
             player_settings: PlayerSettings::default(),
             player_audio_language: TextEdit::new(""),
@@ -1219,9 +1219,14 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let _ = cx.system_dark();
     let kit: Kit = theme::kit(true);
     sync_url(state);
-    // Fullscreen on the player shows the picture alone, edge to edge.
-    if state.screen == Screen::Player && cx.is_full_screen() {
-        return col().w_full().h_full().child(player::view(state, cx, &kit));
+    // Playing takes the whole window over the page it was started from, as media
+    // centers do. Closing the player shows that page again.
+    if state.playback.item_id.is_some() {
+        return col()
+            .w_full()
+            .h_full()
+            .fill(rune::Color::BLACK)
+            .child(player::view(state, cx, &kit));
     }
 
     let brand = col()
@@ -1276,7 +1281,6 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         Screen::Settings => settings::view(state, cx, &kit),
         Screen::Tasks => tasks::view(state, cx, &kit),
         Screen::History => history::view(state, cx, &kit),
-        Screen::Player => player::view(state, cx, &kit),
     };
 
     let content = col()
@@ -1339,11 +1343,7 @@ fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 4] {
         ),
         (
             "System",
-            &[
-                ("Settings", Screen::Settings),
-                ("Player", Screen::Player),
-                ("Login", Screen::Login),
-            ],
+            &[("Settings", Screen::Settings), ("Login", Screen::Login)],
         ),
     ]
 }
@@ -1399,7 +1399,6 @@ fn page_title(s: Screen) -> &'static str {
         Screen::Settings => "Settings",
         Screen::Tasks => "Tasks",
         Screen::History => "History",
-        Screen::Player => "Player",
     }
 }
 
@@ -1423,7 +1422,6 @@ fn page_subtitle(s: Screen) -> &'static str {
         Screen::Settings => "Configure indexers, clients and roots",
         Screen::Tasks => "Scheduled background tasks",
         Screen::History => "Import history",
-        Screen::Player => "Playback",
     }
 }
 
@@ -1454,15 +1452,8 @@ fn disable_async_pipeline_warm() {
 /// without this the controls keep the position they had when the screen was last built.
 fn poll_player(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     let Some(player) = state.playback.player.clone() else {
-        return state.screen == Screen::Player && poll_end_card(state, clock, tx);
+        return poll_end_card(state, clock, tx);
     };
-    if state.screen != Screen::Player {
-        // Leaving the screen stops drawing the picture; stop the sound with it.
-        if player.is_playing() {
-            player.pause();
-        }
-        return false;
-    }
     if apply_media_action(state, &player) {
         return true;
     }
@@ -1587,7 +1578,33 @@ fn apply_media_action(state: &mut State, player: &rune::Player) -> bool {
 }
 
 /// Global keyboard shortcuts. Command/Ctrl chords avoid colliding with typing.
+/// Whether the page is full screen. Escape there belongs to the browser, which leaves
+/// full screen; only a second Escape closes the player.
+#[cfg(target_arch = "wasm32")]
+fn document_full_screen() -> bool {
+    js_sys::Reflect::get(&js_sys::global(), &"document".into())
+        .and_then(|doc| js_sys::Reflect::get(&doc, &"fullscreenElement".into()))
+        .is_ok_and(|element| !element.is_null() && !element.is_undefined())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn document_full_screen() -> bool {
+    false
+}
+
 fn shortcuts(state: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx) -> bool {
+    if state.playback.item_id.is_some() {
+        use crate::screens::player;
+        match &key.key {
+            rune::Key::Escape if document_full_screen() => return false,
+            rune::Key::Escape => player::close(state),
+            rune::Key::Text(t) if t == " " => player::toggle(state),
+            rune::Key::Left => player::seek_to(state, state.playback.position - 10.0),
+            rune::Key::Right => player::seek_to(state, state.playback.position + 30.0),
+            _ => return false,
+        }
+        return true;
+    }
     const MAP: [(char, Screen); 10] = [
         ('h', Screen::Home),
         ('l', Screen::Library),
@@ -1609,17 +1626,21 @@ fn shortcuts(state: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx) -> boo
     false
 }
 
-/// Keep `?screen=` (and `item=` for a detail page or the player) in the address bar, so a
-/// reload or a shared link opens where the viewer was. Other query parameters stay.
+/// Keep `?screen=` (with `item=` for a detail page, and `play=` while the player is
+/// open) in the address bar, so a reload or a shared link opens where the viewer was.
+/// Other query parameters stay.
 fn sync_url(state: &State) {
-    let item = match state.screen {
-        Screen::ItemDetail => state.selected_item.as_deref(),
-        Screen::Player => state.playback.item_id.as_deref(),
-        _ => None,
-    };
     let mut query = format!("screen={}", state.screen.slug().replace(' ', "%20"));
-    if let Some(item) = item {
+    if let Some(item) = state
+        .selected_item
+        .as_deref()
+        .filter(|_| state.screen == Screen::ItemDetail)
+    {
         query.push_str("&item=");
+        query.push_str(item);
+    }
+    if let Some(item) = state.playback.item_id.as_deref() {
+        query.push_str("&play=");
         query.push_str(item);
     }
     replace_query(&query);
@@ -1641,7 +1662,7 @@ fn replace_query(ours: &str) {
     let mut query = ours.to_string();
     for pair in search.trim_start_matches('?').split('&') {
         let key = pair.split_once('=').map_or(pair, |(key, _)| key);
-        if !pair.is_empty() && key != "screen" && key != "item" {
+        if !pair.is_empty() && !matches!(key, "screen" | "item" | "play") {
             query.push('&');
             query.push_str(pair);
         }
@@ -1684,6 +1705,12 @@ pub fn start() {
             if let Some((k, v)) = pair.split_once('=')
                 && k == "item"
                 && let Ok(mut slot) = INITIAL_ITEM.lock()
+            {
+                *slot = Some(v.to_string());
+            }
+            if let Some((k, v)) = pair.split_once('=')
+                && k == "play"
+                && let Ok(mut slot) = INITIAL_PLAY.lock()
             {
                 *slot = Some(v.to_string());
             }

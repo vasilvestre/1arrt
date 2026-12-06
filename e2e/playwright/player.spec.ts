@@ -2,18 +2,18 @@ import { type Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 import { base, boot, items, playFirstFromHome, POSTER, video } from "./lib.ts";
 
-// Controls at 1200x1000, drawn over the bottom of the picture.
+// Controls at 1200x1000: the player fills the window, controls over the bottom of the picture.
 const C = {
-  pause: [302, 661], back10: [352, 661], fwd30: [415, 661], stop: [468, 661], mute: [886, 661],
-  gear: [1058, 661], pip: [1098, 661], fullscreen: [1138, 661],
-  // Episode bars: next sits after +30s on the pilot, previous after pause on the last episode.
-  next: [480, 661], previous: [342, 661],
-  slider: (frac: number) => [296 + 848 * frac, 631],
+  pause: [30, 958], back10: [80, 958], fwd30: [143, 958], close: [22, 25], mute: [918, 958],
+  gear: [1090, 958], pip: [1130, 958], fullscreen: [1170, 958],
+  // Episode buttons: next sits after +30s on the pilot, previous after pause on the last episode.
+  next: [196, 958], previous: [70, 958],
+  slider: (frac: number) => [16 + 1168 * frac, 928],
   // Gear menu rows, then the items of the submenu each row opens to its left.
-  menu: { speed: [930, 569], quality: [930, 597] },
-  speed: { "0.5": [770, 455], "1": [770, 483], "1.25": [770, 511], "1.5": [770, 539], "2": [770, 567] },
-  quality: { auto: [770, 455], source: [770, 483], "720p": [770, 539], "480p": [770, 567] },
-  tab: { settings: [1115, 138], tracks: [1039, 138], queue: [967, 138] },
+  menu: { speed: [962, 866], quality: [962, 894] },
+  speed: { "0.5": [800, 752], "1": [800, 780], "1.25": [800, 808], "1.5": [800, 836], "2": [800, 864] },
+  quality: { auto: [800, 752], source: [800, 780], "720p": [800, 836], "480p": [800, 864] },
+  tab: { settings: [1155, 25], tracks: [1079, 25], queue: [1007, 25] },
 } as const;
 const click = (page: Page, [x, y]: readonly number[]) => page.mouse.click(x, y);
 /** Opens the gear menu, rests on `row` until its submenu opens, then picks `item`. */
@@ -80,11 +80,13 @@ test("seeking: slider, +30s and -10s", async ({ page }) => {
   await expect.poll(async () => { const v = (await video(page))!; return v.ended || v.t > 25; }, { message: "+30s hits the end" }).toBe(true);
 });
 
-test("Stop ends the session and reports progress", async ({ page }) => {
+test("closing the player ends the session, reports progress and returns to the page", async ({ page }) => {
   const seen: string[] = [];
   await play(page, 0, seen);
   await expect.poll(() => time(page)).toBeGreaterThan(1);
-  await click(page, C.stop);
+  await click(page, C.close);
+  await expect.poll(() => page.url()).not.toContain("play=");
+  expect(page.url()).toContain("screen=Detail");
   await expect.poll(async () => { const v = await video(page); return !v || v.paused; }).toBe(true);
   await expect
     .poll(() => seen.some((s) => /playback-session|progress|stopped/.test(s) && s.startsWith("POST")), { timeout: 5000 })
@@ -114,7 +116,7 @@ test("player settings persist to the server", async ({ page, request, own }) => 
   await play(page, 0, seen);
   await click(page, C.tab.settings);
   await page.waitForTimeout(400);
-  await page.mouse.click(665, 751); // default quality: 480p (settings tab)
+  await page.mouse.click(953, 134); // default quality: 480p (settings side panel)
   await expect.poll(() => seen.some((s) => s.startsWith("POST") && s.includes("player-settings")), { timeout: 5000 }).toBe(true);
   const saved = await (await request.get(`${own.base}/api/v1/player-settings?user=default`)).text();
   expect(saved).toContain("480");
@@ -153,7 +155,7 @@ test("next and previous episode buttons switch files and keep the speed", async 
 
 test("reloading keeps the current page and the item playing", async ({ page }) => {
   await play(page);
-  await expect.poll(() => page.url()).toMatch(/[?&]screen=Player&item=[0-9a-f-]+/);
+  await expect.poll(() => page.url()).toMatch(/[?&]play=[0-9a-f-]+/);
   const url = page.url();
   await page.reload();
   await expect.poll(() => time(page), { timeout: 15_000 }).toBeGreaterThan(0.5);
@@ -162,4 +164,12 @@ test("reloading keeps the current page and the item playing", async ({ page }) =
   await page.reload();
   await page.waitForTimeout(800);
   expect(page.url()).toContain("screen=Settings");
+});
+
+test("Escape closes the player and keeps the page it was opened from", async ({ page }) => {
+  await play(page);
+  await expect.poll(() => time(page)).toBeGreaterThan(0.5);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => page.url()).not.toContain("play=");
+  expect(page.url()).toContain("screen=Detail");
 });

@@ -30,9 +30,9 @@ icon!(
     r#"<rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor"/>"#
 );
 icon!(
-    STOP,
-    "onerarrt-stop",
-    r#"<rect x="5.5" y="5.5" width="13" height="13" rx="1.5" fill="currentColor"/>"#
+    BACK,
+    "onerarrt-back",
+    concat!(r#"<path d="M15 5L8 12L15 19" "#, stroke!(), "/>")
 );
 icon!(
     PREVIOUS,

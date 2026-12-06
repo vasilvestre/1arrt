@@ -25,7 +25,7 @@ test("boots within budget and ships a sane bundle", async ({ page, request }) =>
 
 // Deep-link comparison costs a full reload per screen, so only the screens
 // with distinct, data-backed content are compared pixel for pixel.
-const DEEP: Screen[] = ["Home", "Library", "Settings", "Tasks", "Player", "Downloads"];
+const DEEP: Screen[] = ["Home", "Library", "Settings", "Tasks", "Downloads"];
 
 test("every sidebar entry paints; key screens equal their deep link", async ({ page }) => {
   await boot(page); // starts on the Login screen, so every click navigates

@@ -10,7 +10,7 @@ const RATES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
 const QUALITIES: [&str; 6] = ["auto", "source", "1080p", "720p", "480p", "360p"];
 const SPEEDS: [&str; 3] = ["fast", "balanced", "quality"];
 
-/// Start playback for one item and open the player screen.
+/// Start playback for one item; the player opens over the current page.
 pub fn open(state: &mut State, item_id: String) {
     let Some(item) = state
         .library
@@ -44,7 +44,6 @@ pub fn open(state: &mut State, item_id: String) {
         loading: true,
         ..Default::default()
     };
-    state.screen = crate::Screen::Player;
     load(state);
 }
 
@@ -285,7 +284,6 @@ pub fn open_episode(state: &mut State, episode: &crate::QueueEpisode) {
         loading: true,
         ..Default::default()
     };
-    state.screen = crate::Screen::Player;
     load(state);
 }
 
@@ -417,6 +415,26 @@ pub fn seek_to(state: &mut State, target: f64) {
     }
 }
 
+/// Stop playback and close the player, back to the page it was opened from.
+pub fn close(state: &mut State) {
+    stop(state);
+    state.playback = PlaybackState::default();
+}
+
+/// Play or pause; with no stream attached yet, start one.
+pub fn toggle(state: &mut State) {
+    if let Some(player) = state.playback.player.clone() {
+        if player.is_playing() {
+            player.pause();
+            save(state);
+        } else {
+            player.play();
+        }
+    } else {
+        load(state);
+    }
+}
+
 pub fn replay(state: &mut State) {
     save(state);
     drop_player(state);
@@ -460,9 +478,9 @@ fn end_card(state: &State, kit: &Kit) -> El {
                 .build(kit),
         )
         .child(
-            Button::new("Back to library")
+            Button::new("Close")
                 .variant(ButtonVariant::GhostMuted)
-                .on_press(|state: &mut State| state.screen = crate::Screen::Library)
+                .on_press(close)
                 .build(kit),
         );
     let countdown = if state.playback.countdown_seconds > 0.0 {
@@ -776,13 +794,6 @@ fn save_player_settings(state: &mut State) {
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let mut layer = Vec::new();
-    if state.playback.item_id.is_none() {
-        return crate::components::empty_state(
-            kit,
-            "Nothing to play",
-            "Open a movie or episode and press Play.",
-        );
-    }
 
     let player = state.playback.player.as_ref();
     // Do not hand the surface to the renderer until the browser has a decoded frame. Importing
@@ -802,23 +813,33 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .w_full()
         .justify_between()
         .items_center()
-        .px(16.0)
+        .px(8.0)
         .py(8.0)
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_muted)
         .child(
-            col()
-                .gap(2.0)
+            row()
+                .gap(8.0)
+                .items_center()
                 .child(
-                    text(state.playback.title.clone())
-                        .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base),
+                    IconButton::new(&icons::BACK)
+                        .variant(IconButtonVariant::Ghost)
+                        .control_size(ControlSize::Large)
+                        .label("Close player")
+                        .on_press(close)
+                        .build(kit),
                 )
                 .child(
-                    text(state.playback.subtitle.clone())
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted),
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text(state.playback.title.clone())
+                                .font(kit.ty.ui_medium)
+                                .color(kit.c.text_base),
+                        )
+                        .child(
+                            text(state.playback.subtitle.clone())
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted),
+                        ),
                 ),
         )
         .child(
@@ -861,24 +882,15 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 ),
         );
 
-    let ratio = player
-        .and_then(Player::natural_size)
-        .map(|(width, height)| width as f32 / height.max(1) as f32)
-        .unwrap_or(16.0 / 9.0);
     let mut video = el()
         .key("video")
         .role("img")
         .label("Video surface")
         .w_full()
-        .radius(kit.radius.md)
+        .h_full()
+        .grow(1.0)
         .fill(Color::BLACK)
-        .border(1.0, kit.c.border_muted)
         .hover_group();
-    video = if cx.is_full_screen() {
-        video.h_full()
-    } else {
-        video.aspect_ratio(ratio)
-    };
     if let Some(player) = showing {
         video = video.video(player, SurfaceFit::Fit);
     }
@@ -929,25 +941,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Large)
         .label(if playing { "Pause" } else { "Play" })
-        .on_press(|state: &mut State| {
-            if let Some(player) = state.playback.player.clone() {
-                if player.is_playing() {
-                    player.pause();
-                    save(state);
-                } else {
-                    player.play();
-                }
-            } else {
-                load(state);
-            }
-        })
-        .build(kit);
-
-    let stop_button = IconButton::new(&icons::STOP)
-        .variant(IconButtonVariant::Ghost)
-        .control_size(ControlSize::Large)
-        .label("Stop")
-        .on_press(|state: &mut State| stop(state))
+        .on_press(toggle)
         .build(kit);
     let back = Button::new("-10s")
         .variant(ButtonVariant::Ghost)
@@ -1084,7 +1078,6 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             "Next episode",
             &state.playback.next_episode,
         ))
-        .child(stop_button)
         .child(time_label)
         .child(el().grow(1.0))
         .child(mute)
@@ -1115,6 +1108,8 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
 
     let status = row()
         .w_full()
+        .px(16.0)
+        .py(4.0)
         .justify_between()
         .child(
             text(format!(
@@ -1172,17 +1167,38 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     if cx.is_full_screen() {
         return root(video, layer);
     }
-    let mut layout = col().w_full().gap(16.0).child(title_bar).child(video);
-    if state.playback.settings_open {
-        layout = layout.child(settings_panel(state, kit));
+    // Side panels open beside the picture, so it keeps playing in view.
+    let mut side = col()
+        .w(360.0)
+        .h_full()
+        .gap(12.0)
+        .px(8.0)
+        .scroll(rune::ScrollSpec::default());
+    let mut side_open = false;
+    for (open, panel) in [
+        (
+            state.playback.settings_open,
+            settings_panel as fn(&State, &Kit) -> El,
+        ),
+        (state.playback.queue_open, queue_panel),
+        (state.playback.tracks_open, tracks_panel),
+    ] {
+        if open {
+            side = side.child(panel(state, kit));
+            side_open = true;
+        }
     }
-    if state.playback.queue_open {
-        layout = layout.child(queue_panel(state, kit));
+    let mut stage = row().w_full().grow(1.0).child(video);
+    if side_open {
+        stage = stage.child(side);
     }
-    if state.playback.tracks_open {
-        layout = layout.child(tracks_panel(state, kit));
-    }
-    root(layout.child(status), layer)
+    let layout = col()
+        .w_full()
+        .h_full()
+        .child(title_bar)
+        .child(stage)
+        .child(status);
+    root(layout, layer)
 }
 
 /// Which submenu of the player's gear menu is open.
@@ -1334,7 +1350,7 @@ fn restart_with(state: &mut State, field: fn(&mut PlaybackState) -> &mut String,
 type ChipAction = Box<dyn Fn(&mut State)>;
 
 fn chips(kit: &Kit, label: &str, items: impl Iterator<Item = (String, bool, ChipAction)>) -> El {
-    let mut row = row().w_full().gap(8.0).items_center().child(
+    let mut row = row().w_full().flex_wrap().gap(8.0).items_center().child(
         text(format!("{label}:"))
             .font(kit.ty.small)
             .color(kit.c.text_muted),
