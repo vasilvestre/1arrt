@@ -94,9 +94,10 @@ pub struct AppState {
     pub roots: Arc<Mutex<crate::config::Roots>>,
     pub library_root: Option<std::path::PathBuf>,
     pub scan_roots: Vec<std::path::PathBuf>,
-    /// TMDB client. `None` when `ONERARRT_TMDB_API_KEY` is unset.
+    /// TMDB client, `None` without a key. Settings can set or change the key while the
+    /// server runs, so read it through `tmdb()` and replace it with `set_tmdb()`.
     #[cfg(feature = "media")]
-    pub tmdb: Option<Arc<TmdbProvider>>,
+    pub tmdb: Arc<std::sync::RwLock<Option<Arc<TmdbProvider>>>>,
     #[cfg(feature = "media")]
     pub scan_progress: Arc<tokio::sync::broadcast::Sender<crate::domain::ScanProgress>>,
     #[cfg(feature = "media")]
@@ -121,7 +122,7 @@ impl Default for AppState {
             library_root: None,
             scan_roots: Vec::new(),
             #[cfg(feature = "media")]
-            tmdb: None,
+            tmdb: Default::default(),
             #[cfg(feature = "media")]
             scan_progress: Arc::new(tokio::sync::broadcast::channel(64).0),
             #[cfg(feature = "media")]
@@ -144,6 +145,16 @@ pub struct DownloadClientCfg {
 }
 
 impl AppState {
+    #[cfg(feature = "media")]
+    pub fn set_tmdb(&self, provider: Option<Arc<TmdbProvider>>) {
+        *self.tmdb.write().unwrap() = provider;
+    }
+
+    #[cfg(feature = "media")]
+    pub fn tmdb_configured(&self) -> bool {
+        self.tmdb.read().unwrap().is_some()
+    }
+
     /// Create state and load persisted indexers from the `indexers` table.
     pub async fn from_pool(db: SqlitePool) -> Result<Self, Error> {
         #[cfg(feature = "arr")]
@@ -173,7 +184,7 @@ impl AppState {
             library_root: None,
             scan_roots: Vec::new(),
             #[cfg(feature = "media")]
-            tmdb: None,
+            tmdb: Default::default(),
             #[cfg(feature = "media")]
             scan_progress: Arc::new(tokio::sync::broadcast::channel(64).0),
             #[cfg(feature = "media")]
@@ -275,18 +286,16 @@ impl AppState {
         }
         #[cfg(feature = "media")]
         {
-            let key = cfg
-                .tmdb_api_key
-                .clone()
-                .or_else(|| {
-                    cfg.downloads
-                        .qbittorrent
-                        .as_ref()
-                        .and_then(|q| q.tmdb_api_key.clone())
-                })
-                .filter(|k| !k.trim().is_empty())
-                .or_else(|| std::env::var("ONERARRT_TMDB_API_KEY").ok());
-            state.tmdb = tmdb_from_key(cache_pool, key)?;
+            // A key saved from Settings wins over config.toml and the environment.
+            let saved = sqlx::query_scalar::<_, String>(
+                "SELECT value FROM settings WHERE key = 'tmdb_api_key'",
+            )
+            .fetch_optional(&db_for_roots)
+            .await
+            .ok()
+            .flatten();
+            let key = saved.or_else(|| config_tmdb_key(Some(cfg)));
+            state.set_tmdb(tmdb_from_key(cache_pool, key)?);
             let saved = sqlx::query_scalar::<_, String>(
                 "SELECT value FROM settings WHERE key = 'transcode'",
             )
@@ -303,12 +312,28 @@ impl AppState {
     }
 }
 
+/// The TMDB key from config.toml, else `ONERARRT_TMDB_API_KEY`.
+#[cfg(feature = "media")]
+pub(crate) fn config_tmdb_key(cfg: Option<&crate::config::Config>) -> Option<String> {
+    cfg.and_then(|cfg| {
+        cfg.tmdb_api_key.clone().or_else(|| {
+            cfg.downloads
+                .qbittorrent
+                .as_ref()
+                .and_then(|q| q.tmdb_api_key.clone())
+        })
+    })
+    .filter(|k| !k.trim().is_empty())
+    .or_else(|| std::env::var("ONERARRT_TMDB_API_KEY").ok())
+    .filter(|k| !k.trim().is_empty())
+}
+
 #[cfg(feature = "media")]
 /// Build the TMDB client from the config key or `ONERARRT_TMDB_API_KEY`.
 ///
 /// The cache shares the application database so searches and details survive restarts.
 /// The image base stays at the compiled default until `load_configuration` runs.
-fn tmdb_from_key(
+pub(crate) fn tmdb_from_key(
     db: SqlitePool,
     api_key: Option<String>,
 ) -> Result<Option<Arc<TmdbProvider>>, Error> {
@@ -688,6 +713,10 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/roots", get(list_roots).post(save_roots))
             .route("/api/v1/system/hwaccel", get(hwaccel_capabilities))
             .route("/api/v1/system/encoders", get(encoder_capabilities))
+            .route(
+                "/api/v1/settings/metadata",
+                get(get_metadata_settings).post(save_metadata_settings),
+            )
             .route(
                 "/api/v1/settings/transcode",
                 get(get_transcode_settings).post(save_transcode_settings),
@@ -1148,11 +1177,9 @@ pub(crate) struct NewRequest {
 }
 
 #[cfg(feature = "media")]
-fn tmdb(state: &AppState) -> Result<&Arc<TmdbProvider>, ApiError> {
-    state.tmdb.as_ref().ok_or_else(|| {
-        ApiError::service_unavailable(
-            "TMDB API key is not configured; set ONERARRT_TMDB_API_KEY and restart the server",
-        )
+fn tmdb(state: &AppState) -> Result<Arc<TmdbProvider>, ApiError> {
+    state.tmdb.read().unwrap().clone().ok_or_else(|| {
+        ApiError::service_unavailable("TMDB is not connected; add an API key in Settings > General")
     })
 }
 

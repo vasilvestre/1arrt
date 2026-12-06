@@ -274,8 +274,11 @@ impl TmdbProvider {
         Self::new(api_key)
     }
 
+    /// A client for the TMDB API, or for `ONERARRT_TMDB_BASE_URL` when set (a mirror or a
+    /// test double).
     pub fn new(api_key: impl Into<String>) -> Result<Self, MetadataError> {
-        Self::with_base_url(api_key, TMDB_BASE_URL)
+        let base = std::env::var("ONERARRT_TMDB_BASE_URL").unwrap_or_else(|_| TMDB_BASE_URL.into());
+        Self::with_base_url(api_key, base)
     }
 
     pub fn with_base_url(

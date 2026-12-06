@@ -1,8 +1,8 @@
-use super::{ChipAction, chips, group};
+use super::{ChipAction, chips, group, labelled};
 use crate::State;
 use crate::i18n::Lang;
 use rune::{El, col, row};
-use rune_kit::{Badge, Callout, Kit};
+use rune_kit::{Badge, Button, ButtonVariant, Callout, Kit, TextInput};
 
 pub fn view(state: &State, kit: &Kit) -> El {
     let mut page = col()
@@ -42,21 +42,84 @@ pub fn language(state: &State, kit: &Kit) -> El {
     )
 }
 
-/// Whether posters and title searches work, and how to turn them on.
+/// Whether posters and title searches work, and the TMDB key that turns them on.
 pub fn metadata(state: &State, kit: &Kit) -> El {
     if state.caps.tmdb {
-        Callout::success()
-            .title("TMDB is connected")
-            .description("Posters, title matching and the Request search are on.")
-            .build(kit)
-    } else {
-        Callout::warning()
-            .title("TMDB is not connected")
-            .description(
-                "Without it there are no posters and no titles to request. Get a free API key at \
-                 themoviedb.org, then set tmdb_api_key in config.toml (or the \
-                 ONERARRT_TMDB_API_KEY variable) and restart the server.",
+        return col()
+            .w_full()
+            .gap(8.0)
+            .child(
+                Callout::success()
+                    .title("TMDB is connected")
+                    .description("Posters, title matching and the Request search are on.")
+                    .build(kit),
             )
-            .build(kit)
+            .child(
+                row().child(
+                    Button::new("Remove saved key")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(|s: &mut State| save_key(s, String::new()))
+                        .build(kit),
+                ),
+            );
     }
+    let input = TextInput::new(&state.tmdb_key)
+        .on_edit(|s: &mut State| &mut s.tmdb_key)
+        .label("TMDB API key")
+        .placeholder("API key or read access token")
+        .secure()
+        .width(None)
+        .build(kit);
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            Callout::warning()
+                .title("TMDB is not connected")
+                .description(
+                    "Without it there are no posters and no titles to request. Get a free API key \
+                     at themoviedb.org/settings/api and paste it here.",
+                )
+                .build(kit),
+        )
+        .child(labelled(kit, "TMDB API key", input))
+        .child(
+            row().child(
+                Button::new("Connect")
+                    .variant(ButtonVariant::Submit)
+                    .on_press(|s: &mut State| {
+                        let key = s.tmdb_key.text.trim().to_string();
+                        if key.is_empty() {
+                            s.status = "Paste a TMDB API key first.".to_string();
+                        } else {
+                            save_key(s, key);
+                        }
+                    })
+                    .build(kit),
+            ),
+        )
+}
+
+/// Send the key to the server, which checks it with TMDB before keeping it. An empty
+/// key removes the saved one and falls back to config.toml.
+fn save_key(state: &mut State, key: String) {
+    state.status = "Checking the key with TMDB...".to_string();
+    let body = serde_json::json!({ "tmdb_api_key": key }).to_string();
+    crate::client::spawn_post_json(
+        "settings/metadata",
+        body,
+        |s, resp| match serde_json::from_str::<serde_json::Value>(&resp) {
+            Ok(v) if v.get("tmdb_configured").is_some() => {
+                s.caps.tmdb = v["tmdb_configured"].as_bool().unwrap_or(false);
+                s.tmdb_key = rune::TextEdit::new("");
+                s.status = if s.caps.tmdb {
+                    "TMDB is connected.".to_string()
+                } else {
+                    "Saved key removed.".to_string()
+                };
+            }
+            Ok(v) => s.status = v["error"].as_str().unwrap_or(&resp).to_string(),
+            Err(_) => s.status = resp,
+        },
+    );
 }

@@ -1,5 +1,22 @@
 import { expect, test } from "./fixtures.ts";
 import { boot, fillField, press, settle } from "./lib.ts";
+import { createServer } from "node:http";
+
+// A stand-in for TMDB: /configuration accepts one key. Servers started after this
+// (the `own` fixture) inherit the address.
+const tmdb = createServer((req, res) => {
+  const ok = req.url?.startsWith("/configuration?") && req.url.includes("api_key=good-key");
+  res.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+  res.end(ok ? '{"images":{}}' : '{"status_code":7}');
+});
+test.beforeAll(async () => {
+  await new Promise<void>((resolve) => tmdb.listen(0, "127.0.0.1", resolve));
+  const address = tmdb.address();
+  if (address && typeof address === "object") {
+    process.env.ONERARRT_TMDB_BASE_URL = `http://127.0.0.1:${address.port}`;
+  }
+});
+test.afterAll(() => tmdb.close());
 
 test("remote access: saving from the UI applies at once, reset returns to the file", async ({ page, request, own }) => {
   const seen: string[] = [];
@@ -114,4 +131,24 @@ test("the setup walks through each step, saves the folders and scans", async ({ 
   await press(page, "button", "Scan and start");
   await expect.poll(() => seen.includes("POST /api/v1/scan")).toBe(true);
   await expect.poll(() => page.url()).toContain("screen=Home");
+});
+
+test("a TMDB key pasted in Settings is checked, then turns posters on without a restart", async ({ page, request, own }) => {
+  const seen: string[] = [];
+  await boot(page, "?screen=Settings&section=general", seen);
+  const url = `${own.base}/api/v1/settings/metadata`;
+
+  await fillField(page, "TMDB API key", "wrong-key");
+  await press(page, "button", "Connect");
+  await expect.poll(() => seen.includes("POST /api/v1/settings/metadata")).toBe(true);
+  await expect.poll(async () => (await (await request.get(url)).json()).tmdb_configured).toBe(false);
+
+  await fillField(page, "TMDB API key", "good-key");
+  await press(page, "button", "Connect");
+  await expect.poll(async () => (await (await request.get(url)).json()).source).toBe("settings");
+  expect(await (await request.get(url)).text()).not.toContain("good-key");
+  await expect(page.getByRole("button", { name: "Remove saved key" })).toBeAttached();
+
+  await press(page, "button", "Remove saved key");
+  await expect.poll(async () => (await (await request.get(url)).json()).source).toBe("none");
 });

@@ -479,3 +479,67 @@ pub(crate) async fn tvdb_search(
         .map_err(|e| ApiError::from(Error::Other(e.to_string())))?;
     Ok(Json(results))
 }
+
+/// Settings > General > Metadata: whether TMDB is connected and where its key comes from.
+/// The key itself never leaves the server.
+pub(crate) async fn get_metadata_settings(
+    State(s): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let saved =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'tmdb_api_key'")
+            .fetch_optional(db_pool(&s)?)
+            .await
+            .map_err(|error| ApiError::from(db_error(error)))?
+            .is_some();
+    let source = match (saved, s.tmdb_configured()) {
+        (true, _) => "settings",
+        (false, true) => "config",
+        (false, false) => "none",
+    };
+    Ok(Json(
+        json!({ "tmdb_configured": s.tmdb_configured(), "source": source }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MetadataSettingsReq {
+    #[serde(default)]
+    tmdb_api_key: String,
+}
+
+/// Connect TMDB with a key, checked with TMDB first, or forget the saved key (back to
+/// config.toml or the environment). Applies at once.
+pub(crate) async fn save_metadata_settings(
+    State(s): State<AppState>,
+    Json(body): Json<MetadataSettingsReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?.clone();
+    let key = body.tmdb_api_key.trim();
+    if key.is_empty() {
+        sqlx::query("DELETE FROM settings WHERE key = 'tmdb_api_key'")
+            .execute(&pool)
+            .await
+            .map_err(|error| ApiError::from(db_error(error)))?;
+        s.set_tmdb(
+            tmdb_from_key(pool, config_tmdb_key(s.config.as_ref())).map_err(ApiError::from)?,
+        );
+    } else {
+        // Ask TMDB before saving, so a mistyped key is refused here and not on every poster.
+        TmdbProvider::new(key)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?
+            .load_configuration()
+            .await
+            .map_err(|error| ApiError::bad_request(format!("TMDB refused this key: {error}")))?;
+        sqlx::query(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('tmdb_api_key', ?, datetime('now'))
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(key)
+        .execute(&pool)
+        .await
+        .map_err(|error| ApiError::from(db_error(error)))?;
+        s.set_tmdb(tmdb_from_key(pool, Some(key.to_string())).map_err(ApiError::from)?);
+        tracing::info!("TMDB key saved from settings");
+    }
+    get_metadata_settings(State(s)).await
+}

@@ -56,12 +56,12 @@ async fn test_pool() -> (TempDir, SqlitePool) {
 }
 
 async fn app_with(pool: &SqlitePool, base_url: Option<&str>) -> Router {
-    let mut state = AppState::from_pool(pool.clone()).await.unwrap();
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
     if let Some(url) = base_url {
         let provider = TmdbProvider::with_base_url("test-key", url)
             .unwrap()
             .with_cache(MetadataCache::new(pool.clone()));
-        state.tmdb = Some(Arc::new(provider));
+        state.set_tmdb(Some(Arc::new(provider)));
     }
     router_with_state(state)
 }
@@ -150,7 +150,7 @@ async fn search_without_api_key_returns_503() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = body_json(response).await;
     let message = body["error"].as_str().expect("error message");
-    assert!(message.contains("ONERARRT_TMDB_API_KEY"), "got: {message}");
+    assert!(message.contains("Settings"), "got: {message}");
 }
 
 #[tokio::test]
@@ -400,11 +400,11 @@ async fn item_poster_is_looked_up_once_then_served_from_the_saved_match() {
     .execute(&pool)
     .await
     .unwrap();
-    let mut state = AppState::from_pool(pool.clone()).await.unwrap();
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
     let provider = TmdbProvider::with_base_url("test-key", server.uri())
         .unwrap()
         .with_image_base(server.uri());
-    state.tmdb = Some(Arc::new(provider));
+    state.set_tmdb(Some(Arc::new(provider)));
     let app = router_with_state(state);
 
     for _ in 0..2 {

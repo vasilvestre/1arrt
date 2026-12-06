@@ -261,7 +261,7 @@ pub(crate) async fn capabilities(State(s): State<AppState>) -> Json<serde_json::
     #[cfg(not(feature = "arr"))]
     let download_client_configured = false;
     #[cfg(feature = "media")]
-    let tmdb_configured = s.tmdb.is_some();
+    let tmdb_configured = s.tmdb_configured();
     #[cfg(not(feature = "media"))]
     let tmdb_configured = false;
     // The UI reads `capabilities` to hide screens the build does not serve.
@@ -291,7 +291,7 @@ pub(crate) async fn debug_config(State(s): State<AppState>) -> Json<serde_json::
     #[cfg(not(feature = "arr"))]
     let clients: Vec<DownloadClientCfg> = Vec::new();
     #[cfg(feature = "media")]
-    let tmdb_configured = s.tmdb.is_some();
+    let tmdb_configured = s.tmdb_configured();
     #[cfg(not(feature = "media"))]
     let tmdb_configured = false;
     Json(serde_json::json!({
@@ -319,6 +319,8 @@ pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
         "GET /api/v1/settings/access",
         "POST /api/v1/settings/access",
         "POST /api/v1/settings/access/reset",
+        "GET /api/v1/settings/metadata",
+        "POST /api/v1/settings/metadata",
         "GET /api/v1/settings/transcode",
         "POST /api/v1/settings/transcode",
         "GET /api/v1/debug/routes",
@@ -391,7 +393,7 @@ pub(crate) async fn debug_health(State(s): State<AppState>) -> Json<serde_json::
         .map(|status| status.success())
         .unwrap_or(false);
     #[cfg(feature = "media")]
-    let tmdb_configured = s.tmdb.is_some();
+    let tmdb_configured = s.tmdb_configured();
     #[cfg(not(feature = "media"))]
     let tmdb_configured = false;
     #[cfg(feature = "arr")]
