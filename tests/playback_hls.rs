@@ -617,3 +617,35 @@ async fn two_sessions_for_one_item_coexist() {
     service.session_stop(&second);
     assert_eq!(service.active_sessions(), 0);
 }
+
+#[tokio::test]
+async fn hls_playlist_returns_the_session_for_its_quality() {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg not installed");
+        return;
+    }
+    let fixture_dir = TempDir::new().unwrap();
+    let input = make_long_fixture(fixture_dir.path(), 6);
+    let input = input.to_str().unwrap();
+    let service = PlaybackService::new();
+
+    let low = service
+        .hls_playlist("item", input, Quality::P480, Speed::Fast, 0.0)
+        .await
+        .expect("480p");
+    let high = service
+        .hls_playlist("item", input, Quality::P720, Speed::Fast, 0.0)
+        .await
+        .expect("720p");
+    assert_ne!(low, high);
+    // The 720p session is now the item's most recent one: 480p must still get its own.
+    let again = service
+        .hls_playlist("item", input, Quality::P480, Speed::Fast, 0.0)
+        .await
+        .expect("480p again");
+    assert_eq!(again, low);
+    assert!(service.session_ready_playlist(&low, None).is_some());
+
+    service.session_stop(&low);
+    service.session_stop(&high);
+}

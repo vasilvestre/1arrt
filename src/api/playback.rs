@@ -416,7 +416,10 @@ pub(crate) async fn playback_master(
             "media file is missing: {path}"
         )));
     }
-    s.playback
+    // Render the session this request started or joined: the same item can run
+    // in several qualities at once.
+    let session_id = s
+        .playback
         .hls_playlist(
             &id,
             &path,
@@ -431,7 +434,7 @@ pub(crate) async fn playback_master(
         })?;
     let body = s
         .playback
-        .ready_playlist(&id, options.nonce.as_deref())
+        .session_ready_playlist(&session_id, options.nonce.as_deref())
         .ok_or_else(|| {
             ApiError::service_unavailable(format!("transcode for '{id}' has no complete segment"))
         })?;

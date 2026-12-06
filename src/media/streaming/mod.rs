@@ -1202,18 +1202,6 @@ impl PlaybackService {
         }
     }
 
-    /// The playlist with only segments whose files are complete. ffmpeg adds a segment entry
-    /// before it finishes writing the file, so serving its playlist directly lets a client
-    /// request a missing segment and fail the whole media pipeline.
-    pub fn ready_playlist(&self, id: &str, nonce: Option<&str>) -> Option<String> {
-        let registry = self.registry.lock().ok()?;
-        let session = registry
-            .values()
-            .filter(|session| session.item_id == id)
-            .max_by_key(|session| session.last_seen())?;
-        Self::rendered_playlist(session, nonce)
-    }
-
     pub fn session_ready_playlist(&self, session_id: &str, nonce: Option<&str>) -> Option<String> {
         let registry = self.registry.lock().ok()?;
         let session = registry.get(session_id)?;
@@ -1405,7 +1393,7 @@ impl PlaybackService {
         quality: Quality,
         speed: Speed,
         start: f64,
-    ) -> Result<PathBuf, Error> {
+    ) -> Result<String, Error> {
         let session_id = self.ensure_hls(
             id,
             input,
@@ -1416,7 +1404,8 @@ impl PlaybackService {
                 ..Default::default()
             },
         )?;
-        self.wait_playlist(&session_id).await
+        self.wait_playlist(&session_id).await?;
+        Ok(session_id)
     }
 
     /// Wait for a session's first complete segment, then return its playlist path.
