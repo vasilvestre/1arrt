@@ -1,11 +1,13 @@
 import { type Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
-import { base, boot, playFirstFromHome, POSTER, video } from "./lib.ts";
+import { base, boot, items, playFirstFromHome, POSTER, video } from "./lib.ts";
 
 // Controls at 1200x1000, drawn over the bottom of the picture.
 const C = {
   pause: [302, 661], back10: [352, 661], fwd30: [415, 661], stop: [468, 661], mute: [886, 661],
   gear: [1058, 661], pip: [1098, 661], fullscreen: [1138, 661],
+  // Episode bars: next sits after +30s on the pilot, previous after pause on the last episode.
+  next: [480, 661], previous: [342, 661],
   slider: (frac: number) => [296 + 848 * frac, 631],
   // Gear menu rows, then the items of the submenu each row opens to its left.
   menu: { speed: [930, 569], quality: [930, 597] },
@@ -131,4 +133,20 @@ test("fullscreen and Picture-in-Picture work from the controls drawn over the pi
   await expect
     .poll(() => page.evaluate(() => document.pictureInPictureElement === (window as any).__onerarrtVideo))
     .toBe(true);
+});
+
+test("next and previous episode buttons switch files and keep the speed", async ({ page }) => {
+  await play(page, 2);
+  await expect.poll(() => time(page), { timeout: 15_000 }).toBeGreaterThan(0.5);
+  const episodes = (await items()).filter((i) => i.kind === "Series");
+  const pilot = episodes.find((i) => i.title.includes("S01E01"))!;
+  const second = episodes.find((i) => i.title.includes("S01E02"))!;
+  const onPilot = (await video(page))!.src.includes(pilot.id);
+  await pick(page, C.menu.speed, C.speed["1.5"]);
+  await expect.poll(async () => (await video(page))!.rate).toBe(1.5);
+  await click(page, onPilot ? C.next : C.previous);
+  await expect
+    .poll(async () => (await video(page))?.src ?? "", { timeout: 15_000 })
+    .toContain(onPilot ? second.id : pilot.id);
+  await expect.poll(async () => (await video(page))!.rate).toBe(1.5);
 });

@@ -91,6 +91,8 @@ fn player_icons(kit: &Kit) -> El {
     for (icon, label) in [
         (&icons::PLAY, "Play"),
         (&icons::PAUSE, "Pause"),
+        (&icons::PREVIOUS, "Previous episode"),
+        (&icons::NEXT, "Next episode"),
         (&icons::STOP, "Stop"),
         (&icons::VOLUME, "Mute"),
         (&icons::MUTED, "Unmute"),

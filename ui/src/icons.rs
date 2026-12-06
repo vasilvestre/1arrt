@@ -35,6 +35,16 @@ icon!(
     r#"<rect x="5.5" y="5.5" width="13" height="13" rx="1.5" fill="currentColor"/>"#
 );
 icon!(
+    PREVIOUS,
+    "onerarrt-previous",
+    r#"<rect x="5" y="5" width="2.5" height="14" rx="1" fill="currentColor"/><path d="M19 5.5V18.5L9 12Z" fill="currentColor"/>"#
+);
+icon!(
+    NEXT,
+    "onerarrt-next",
+    r#"<path d="M5 5.5V18.5L15 12Z" fill="currentColor"/><rect x="16.5" y="5" width="2.5" height="14" rx="1" fill="currentColor"/>"#
+);
+icon!(
     VOLUME,
     "onerarrt-volume",
     concat!(

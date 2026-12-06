@@ -268,16 +268,18 @@ pub fn open_episode(state: &mut State, episode: &crate::QueueEpisode) {
     save(state);
     drop_player(state);
     let resume = episode.resume_seconds.max(0.0);
+    // Binge-watching keeps what the viewer set: sound, speed and stream settings.
+    let previous = std::mem::take(&mut state.playback);
     state.playback = PlaybackState {
         item_id: Some(episode.id.clone()),
         title: episode.title.clone(),
         subtitle: format!("S{} E{}", episode.season, episode.episode),
         mode: "auto".to_string(),
-        quality: state.player_settings.quality.clone(),
-        speed: state.player_settings.speed.clone(),
-        volume: state.player_settings.volume,
-        muted: true,
-        rate: 1.0,
+        quality: previous.quality,
+        speed: previous.speed,
+        volume: previous.volume,
+        muted: previous.muted,
+        rate: previous.rate,
         start_hint: resume,
         replay: resume <= 0.5,
         loading: true,
@@ -1068,8 +1070,20 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .gap(12.0)
         .items_center()
         .child(play_pause)
+        .children(episode_button(
+            kit,
+            &icons::PREVIOUS,
+            "Previous episode",
+            &state.playback.previous_episode,
+        ))
         .child(back)
         .child(forward)
+        .children(episode_button(
+            kit,
+            &icons::NEXT,
+            "Next episode",
+            &state.playback.next_episode,
+        ))
         .child(stop_button)
         .child(time_label)
         .child(el().grow(1.0))
@@ -1137,6 +1151,21 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                         .radius(kit.radius.sm)
                         .fill(Color::BLACK.alpha(0.75)),
                 ),
+        );
+    }
+    // Near the end of an episode, offer the next one on the picture, as streaming apps do.
+    if let Some(next) = state.playback.next_episode.clone().filter(|_| {
+        showing.is_some()
+            && duration > 0.0
+            && duration - current <= UP_NEXT_SECONDS.min(duration * 0.1)
+    }) {
+        video = video.child(
+            el().pin(None, Some(16.0), Some(16.0), None).child(
+                Button::new(format!("Next episode · {}", next.label()))
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(move |state: &mut State| open_episode(state, &next))
+                    .build(kit),
+            ),
         );
     }
     let video = video.child(controls);
@@ -1255,6 +1284,27 @@ fn gear_menu(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         .open(state.playback.gear_open)
         .on_close(|state: &mut State| state.playback.gear_open = false)
         .build(kit, layer)
+}
+
+/// Seconds before the end of an episode when the picture offers the next one (at most the
+/// last tenth, so a short clip does not show it from the start).
+const UP_NEXT_SECONDS: f64 = 30.0;
+
+/// An icon button that opens a queue neighbour, when there is one.
+fn episode_button(
+    kit: &Kit,
+    icon: &'static rune::Icon,
+    label: &str,
+    episode: &Option<crate::QueueEpisode>,
+) -> Option<El> {
+    let episode = episode.clone()?;
+    let button = IconButton::new(icon)
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Large)
+        .label(format!("{label}: {}", episode.label()))
+        .on_press(move |state: &mut State| open_episode(state, &episode))
+        .build(kit);
+    Some(button)
 }
 
 /// Checked items keep a menu open; the player's choices close it like a pick should.
