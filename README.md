@@ -149,6 +149,17 @@ cargo test
 
 151+ tests cover scan/rebuild, naming golden cases, import safety, indexers, quality scoring, downloads, playback, Jellyfin, metadata, matching, requests, backup and metrics.
 
+### Browser end-to-end tests
+
+Real Chrome drives the real binary: navigation, Library filters, Home→detail→Play, pause/seek/speed/Stop, a 480p HLS transcode, Remote access and indexer forms, the reload banner, and the HTTP API (Range, HLS segments, restart).
+
+```bash
+cargo build --release   # or debug: the newest binary in target/ is used
+./scripts/playwright-smoke.sh
+```
+
+Needs Node, Google Chrome and ffmpeg (not in `./check.sh`). Each run starts its own server on a free port with throwaway data; set `ONERARRT_BIN` to pick a binary. The UI is a canvas, so tests click by coordinates and compare pixels, the `<video>` element and the API calls the UI makes. About 45 s with 4 workers.
+
 
 ## Feature flags
 

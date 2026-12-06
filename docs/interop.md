@@ -113,7 +113,7 @@ Because one app owns everything, some features collapse:
 
 - Unit tests for naming, scoring, import safety, matching.
 - Wiremock tests for indexers and download clients.
-- Playwright smoke tests for UI. The specs live in `e2e/playwright/`. Run them against a live server with `./scripts/playwright-smoke.sh`. They need Node and Chromium, so `./check.sh` does not run them.
+- Playwright end-to-end tests (UI and API) in `e2e/playwright/`. `./scripts/playwright-smoke.sh` starts its own server, so no live server is needed. They need Node, Chrome and ffmpeg, so `./check.sh` does not run them.
 - Jellyfin client compatibility matrix (docs/jellyfin-compat.md). The protocol matrix is current; the client rows are blocked until a real client runs.
 - Benchmark: 20k files scan under 60s, idle RSS under 120MB.
 - Hardware encode test: `cargo test --test playback_hls hardware_encoder_writes_playlist_when_available -- --ignored`. It runs a real HLS transcode and is excluded from the default suite to avoid GPU contention.

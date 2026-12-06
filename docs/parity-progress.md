@@ -28,7 +28,7 @@ Last updated: 2026-12-05.
 2. The Jellyfin adapter implements the core endpoints clients need. Optional endpoints (Live TV, plugins, full transcode profiles) stay open and are tracked with the blocked client matrix.
 3. DLNA advertises each item's real container (MP4, Matroska, WebM or MPEG-TS) and serves it from `/api/v1/items/{id}/stream`. Transcoding to a client profile needs a real DLNA device to validate, and none is on this host.
 4. Hardware transcode was validated on an NVIDIA RTX 2060 with `h264_nvenc` (real HLS encode). VAAPI and QSV paths are probed but were not validated on this host. Run the ignored test with `cargo test --test playback_hls hardware_encoder_writes_playlist_when_available -- --ignored`.
-5. The Playwright smoke tests need Node, Chromium and a running server. `./check.sh` does not run them.
+5. The Playwright end-to-end tests need Node, Chrome and ffmpeg. They start their own server. `./check.sh` does not run them.
 6. TVDB search needs an API key. IMDb has identifier lookup only.
 7. Trickplay images are generated on demand, not pre-generated for a whole library.
 8. The filesystem watcher polls every tenth second with a configurable interval, so new files appear after a delay.
@@ -219,10 +219,10 @@ Last updated: 2026-12-05.
 | Direct SQLite migration | Done | Sonarr/Radarr/Prowlarr/Jellyfin SQLite read-only import + tests |
 | Quality profile/custom format import | Done | numeric quality ids resolved, `allowed` respected, source-prefixed names, custom format names; tested against real Sonarr/Radarr DBs |
 | User and watched-state import | Done | Jellyfin users + path-matched resume/watched state + tests |
-| Playwright UI smoke tests | Done | `scripts/playwright-smoke.sh` + specs; 6 tests pass against a live server; needs Node, so not in `check.sh` |
+| Playwright end-to-end tests | Done | `scripts/playwright-smoke.sh`; 35 tests (UI clicks, playback, transcode, settings, banner, API) against a self-started server; needs Node, Chrome, ffmpeg, so not in `check.sh` |
 | Jellyfin client compatibility matrix | Blocked | protocol matrix in `docs/jellyfin-compat.md`; needs a real client, none on this host |
 
-Run the UI smoke tests against a running server:
+Run the end-to-end tests (they start their own server):
 
 ```bash
 ./scripts/playwright-smoke.sh

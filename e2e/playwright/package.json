@@ -1,10 +1,12 @@
 {
   "name": "onerarrt-playwright",
   "private": true,
+  "type": "module",
   "scripts": {
     "test": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "^1.49.0"
+    "@playwright/test": "^1.49.0",
+    "@types/node": "^22.0.0"
   }
 }
