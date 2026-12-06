@@ -6,9 +6,9 @@
 #
 # The server runs as the `onerarrt-dev` system account (no login, no sudo) on
 # 127.0.0.1:$ONERARRT_DEV_PORT; the proxy in front of it is configured separately.
-# Media and transcodes live on virmire (~my666/onerarrt-dev), mounted at
-# $data/virmire by onerarrt-dev-virmire.service; rrffmpeg and that mount are
-# set up by hand, see ~/homelab/servers/janus/README.md.
+# Media lives on janus in /srv/onerarrt-dev, filled by qBittorrent (onerarrt-qbit),
+# whose traffic alone goes through the PMSS VPN; that part is set up by hand, see
+# ~/homelab/servers/janus/README.md. Transcodes run on the local CPU.
 # The basic-auth password is generated on the server and kept root-only in
 # /etc/onerarrt-dev/basic-auth; this script never prints it.
 set -euo pipefail
@@ -23,8 +23,7 @@ setup=false
 target=x86_64-unknown-linux-musl
 # Its own target dir: a shared one gets overwritten by builds in other worktrees.
 export CARGO_TARGET_DIR=${ONERARRT_DEV_TARGET_DIR:-target/dev-musl}
-# rrffmpeg: transcodes go to virmire first, homebase second, local ffmpeg last.
-cargo build --release --target "$target" --features rrffmpeg
+cargo build --release --target "$target"
 bin="$CARGO_TARGET_DIR/$target/release/onerarrt"
 rev=$(git rev-parse --short HEAD)$(git diff --quiet HEAD || echo -dirty)
 
@@ -50,8 +49,8 @@ url_base = "$url_base"
 path = "$data/onerarrt.db"
 
 [roots]
-movies = "$data/virmire/media/movies"
-tv = "$data/virmire/media/tv"
+movies = "/srv/onerarrt-dev/media/movies"
+tv = "/srv/onerarrt-dev/media/tv"
 
 [access]
 listen = ["127.0.0.1:$port"]
@@ -60,24 +59,21 @@ EOF
     cat > /etc/systemd/system/onerarrt-dev.service <<EOF
 [Unit]
 Description=onerarrt dev server
-After=network-online.target onerarrt-dev-virmire.service
-Requires=onerarrt-dev-virmire.service
+After=network-online.target onerarrt-qbit.service
 
 [Service]
 User=onerarrt-dev
 Group=onerarrt-dev
 WorkingDirectory=$data
 ExecStart=$lib/onerarrt serve --config $etc/config.toml
-Environment=ONERARRT_FFMPEG=$lib/rrffmpeg
-Environment=ONERARRT_TRANSCODE_DIR=$data/virmire/transcode
-Environment=RRFFMPEG_CONFIG=$data/.config/rffmpeg/config.toml
+Environment=ONERARRT_TRANSCODE_DIR=$data/transcode
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-ReadWritePaths=$data
+ReadWritePaths=$data /srv/onerarrt-dev
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
