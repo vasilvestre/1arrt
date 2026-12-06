@@ -9,7 +9,7 @@ cargo build --release
 ./check.sh
 ```
 
-`./check.sh` keeps its artifacts in `target/hot`, so it does not invalidate the
+`./check.sh` keeps its artifacts in `target/hot` (or `$CARGO_TARGET_DIR`), so it does not invalidate the
 normal `target/debug` build. It uses `cargo-nextest` when installed and falls
 back to `cargo test`.
 
@@ -141,6 +141,37 @@ Run the server against the built assets:
 ```bash
 cargo run -- serve
 ```
+
+### Real data in every worktree
+
+Keep copies of the other apps' data outside the repository, in
+`~/.config/onerarrt-dev/` (override with `ONERARRT_DEV_DIR`):
+
+- `legacy/`: any of `sonarr.db`, `radarr.db`, `prowlarr.db`, `jellyfin.db`,
+  `library.db` and Jellyfin's `plugins/configurations/Jellyfin.Plugin.Tmdb.xml`.
+- `env`: `ONERARRT_*` variables, such as `ONERARRT_OPENSUBTITLES_API_KEY`.
+
+Then, in any worktree:
+
+```bash
+scripts/dev-seed.sh
+```
+
+```bash
+set -a; . ~/.config/onerarrt-dev/env; set +a; cargo run -- serve
+```
+
+The seed imports every file present into the worktree's `onerarrt.db` (see
+`docs/interop.md`, section 3.3) and prints counts, never the imported values.
+Each worktree gets its own database because a migration on one branch can break
+another branch's schema. Set `ONERARRT_BIN` to seed with an already built binary.
+
+### Worktrees sharing a target directory
+
+Worktrees of this repository that share one `CARGO_TARGET_DIR` (for example the
+main checkout's `target/hot`) share cargo's fingerprints too: cargo may keep a
+binary built from another branch and report it up to date. Give each worktree
+its own target directory, or `touch` the files you changed before building.
 
 ## Tests
 
