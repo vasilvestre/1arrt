@@ -121,6 +121,11 @@ profiling = []
 name = "onerarrt"
 path = "src/main.rs"
 
+# Line tables keep file:line in backtraces and panics. Full debuginfo made every
+# test binary up to ~270 MB, and target/ grew by tens of GB.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 strip = true
 
