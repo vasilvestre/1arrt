@@ -55,6 +55,7 @@ async fn a_key_is_checked_with_tmdb_then_used_without_a_restart() {
         downloads: Downloads::default(),
         tmdb_api_key: None,
         access: None,
+        url_base: String::new(),
         completed_downloads: None,
     };
     db::migrate(&config).await.unwrap();

@@ -474,11 +474,49 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         });
     }
     let access = access::Access::load(pool.clone(), &cfg).await;
-    let app = router_with_access(state, pool, metrics, access.clone());
+    let app = mount(
+        router_with_access(state, pool, metrics, access.clone()),
+        &cfg.url_base,
+    );
     access.start(app).await?;
     // Listeners run as tasks (the UI can change them); keep the process alive.
     std::future::pending::<()>().await;
     Ok(())
+}
+
+/// Serve `app` under `base` (the normalized `url_base`), for a reverse proxy that
+/// forwards `/base/...` unchanged. Inner routes and middleware see paths without
+/// the prefix. `base` itself redirects to `base/`: the UI loads its files and calls
+/// the API with relative URLs, which only resolve under the prefix from there.
+pub fn mount(app: Router, base: &str) -> Router {
+    if base.is_empty() {
+        return app;
+    }
+    let base = base.to_string();
+    Router::new().fallback(move |mut request: Request| {
+        let (app, base) = (app.clone(), base.clone());
+        async move {
+            let uri = request.uri();
+            let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+            let Some(rest) = uri.path().strip_prefix(&base) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            if rest.is_empty() {
+                let to = format!("{base}/{query}");
+                return axum::response::Redirect::permanent(&to).into_response();
+            }
+            if !rest.starts_with('/') {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let Ok(inner) = format!("{rest}{query}").parse() else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            *request.uri_mut() = inner;
+            tower::ServiceExt::oneshot(app, request)
+                .await
+                .into_response()
+        }
+    })
 }
 
 /// Record method, matched path, status and duration for every request.
@@ -718,6 +756,39 @@ fn mime_guess(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mount_serves_under_the_prefix_only() {
+        use tower::ServiceExt;
+        let app = mount(
+            Router::new()
+                .route("/healthz", get(healthz))
+                .fallback(get(static_handler)),
+            "/onerarrt",
+        );
+        let status = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(Request::get(path).body(axum::body::Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let location = response
+                    .headers()
+                    .get(header::LOCATION)
+                    .map(|v| v.to_str().unwrap().to_string());
+                (response.status().as_u16(), location)
+            }
+        };
+        assert_eq!(status("/onerarrt/healthz").await.0, 200);
+        assert_eq!(status("/onerarrt/").await.0, 200);
+        assert_eq!(
+            status("/onerarrt?screen=library").await,
+            (308, Some("/onerarrt/?screen=library".to_string()))
+        );
+        assert_eq!(status("/healthz").await.0, 404);
+        assert_eq!(status("/onerarrtx/healthz").await.0, 404);
+    }
 
     #[test]
     fn serves_wasm_mime() {

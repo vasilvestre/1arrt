@@ -155,6 +155,12 @@ impl AppState {
         self.tmdb.read().unwrap().is_some()
     }
 
+    /// `path` as a client must request it: behind `url_base` when one is set.
+    pub fn url(&self, path: &str) -> String {
+        let base = self.config.as_ref().map_or("", |c| c.url_base.as_str());
+        format!("{base}{path}")
+    }
+
     /// Create state and load persisted indexers from the `indexers` table.
     pub async fn from_pool(db: SqlitePool) -> Result<Self, Error> {
         #[cfg(feature = "arr")]

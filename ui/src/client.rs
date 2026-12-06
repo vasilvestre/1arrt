@@ -1,4 +1,7 @@
 //! Fetch client for /api/v1 with per-request sequence numbers.
+//!
+//! URLs are relative (`api/v1/...`, no leading slash): the browser resolves them
+//! against the page, so the UI works at `/` and under a `url_base` like `/onerarrt/`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,7 +14,7 @@ pub struct Client {
 impl Client {
     pub fn new() -> Self {
         Self {
-            base: "/api/v1".to_string(),
+            base: "api/v1".to_string(),
             seq: AtomicU64::new(0),
         }
     }
@@ -29,7 +32,7 @@ impl Client {
 /// Run a GET in the background and deliver the body to the UI state.
 #[cfg(target_arch = "wasm32")]
 pub fn spawn_get(path: &str, done: impl FnOnce(&mut crate::State, String) + Send + 'static) {
-    let url = format!("/api/v1/{}", path.trim_start_matches('/'));
+    let url = format!("api/v1/{}", path.trim_start_matches('/'));
     wasm_bindgen_futures::spawn_local(async move {
         let text = fetch_text(&url, None).await.unwrap_or_default();
         crate::with_handle(move |s| done(s, text));
@@ -43,7 +46,7 @@ pub fn spawn_post_json(
     body: String,
     done: impl FnOnce(&mut crate::State, String) + Send + 'static,
 ) {
-    let url = format!("/api/v1/{}", path.trim_start_matches('/'));
+    let url = format!("api/v1/{}", path.trim_start_matches('/'));
     wasm_bindgen_futures::spawn_local(async move {
         let text = fetch_text(&url, Some(body)).await.unwrap_or_default();
         crate::with_handle(move |s| done(s, text));
@@ -55,7 +58,7 @@ pub fn spawn_post_json(
 #[cfg(target_arch = "wasm32")]
 pub fn subscribe_events(on_event: fn(&mut crate::State, &str, &str)) {
     use wasm_bindgen::JsCast;
-    let Ok(source) = web_sys::EventSource::new("/api/v1/events") else {
+    let Ok(source) = web_sys::EventSource::new("api/v1/events") else {
         return;
     };
     for name in ["server", "library"] {

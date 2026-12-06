@@ -20,6 +20,7 @@ fn test_config(dir: &TempDir) -> Config {
         downloads: Downloads::default(),
         tmdb_api_key: None,
         access: None,
+        url_base: String::new(),
         completed_downloads: None,
     }
 }
@@ -199,6 +200,7 @@ async fn capabilities_match_the_compiled_features() {
         downloads: Downloads::default(),
         tmdb_api_key: None,
         access: None,
+        url_base: String::new(),
         completed_downloads: None,
     };
     db::migrate(&cfg).await.expect("migrations run");

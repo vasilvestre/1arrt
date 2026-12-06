@@ -19,6 +19,10 @@ pub struct Config {
     /// once it has saved something; this only seeds a fresh install.
     #[serde(default)]
     pub access: Option<AccessSettings>,
+    /// Path prefix when served behind a reverse proxy under a sub-path, such
+    /// as `/onerarrt`. The proxy forwards the path unchanged. Empty serves at `/`.
+    #[serde(default)]
+    pub url_base: String,
 }
 
 /// Remote access settings. Also the shape of `[access]` in config.toml.
@@ -139,13 +143,40 @@ pub fn load(path: Option<&str>) -> anyhow::Result<Config> {
                 completed_downloads: None,
                 tmdb_api_key: None,
                 access: None,
+                url_base: String::new(),
             });
         }
     };
-    let cfg: Config = toml::from_str(&text)?;
+    let mut cfg: Config = toml::from_str(&text)?;
+    cfg.url_base = normalize_url_base(&cfg.url_base);
     Ok(cfg)
+}
+
+/// `onerarrt/`, `/onerarrt` and ` /onerarrt/ ` all become `/onerarrt`; blank or `/` becomes empty.
+pub fn normalize_url_base(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("/{trimmed}")
+    }
 }
 
 pub mod features;
 
 pub mod ffmpeg;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn url_base_is_normalized() {
+        for (raw, want) in [
+            ("", ""),
+            ("/", ""),
+            ("onerarrt/", "/onerarrt"),
+            (" /a/b/ ", "/a/b"),
+        ] {
+            assert_eq!(super::normalize_url_base(raw), want);
+        }
+    }
+}

@@ -29,6 +29,7 @@ async fn a_saved_encoder_is_used_and_kept_in_the_database() {
         downloads: Downloads::default(),
         tmdb_api_key: None,
         access: None,
+        url_base: String::new(),
         completed_downloads: None,
     };
     db::migrate(&config).await.unwrap();

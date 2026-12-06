@@ -118,6 +118,7 @@ async fn items_flow() {
         downloads: Default::default(),
         tmdb_api_key: None,
         access: None,
+        url_base: String::new(),
         completed_downloads: None,
     };
     db::migrate(&cfg).await.unwrap();
@@ -355,6 +356,7 @@ fn test_config(dir: &TempDir) -> Config {
         downloads: Downloads::default(),
         tmdb_api_key: None,
         access: None,
+        url_base: String::new(),
         completed_downloads: None,
     }
 }
@@ -841,6 +843,7 @@ async fn trickplay_generates_jpeg_from_video() {
         downloads: Default::default(),
         tmdb_api_key: None,
         access: None,
+        url_base: String::new(),
         completed_downloads: None,
     };
     db::migrate(&cfg).await.unwrap();

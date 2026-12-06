@@ -2,7 +2,10 @@
 
 use super::*;
 
-async fn load_manifest(pool: &SqlitePool) -> Result<Vec<serde_json::Value>, ApiError> {
+async fn load_manifest(
+    s: &AppState,
+    pool: &SqlitePool,
+) -> Result<Vec<serde_json::Value>, ApiError> {
     let rows = sqlx::query(
         "SELECT id, kind, title, year, path, size, mtime FROM media_items ORDER BY title COLLATE NOCASE",
     )
@@ -20,7 +23,7 @@ async fn load_manifest(pool: &SqlitePool) -> Result<Vec<serde_json::Value>, ApiE
                 "year": r.try_get::<i64,_>("year").ok(),
                 "size": r.get::<i64,_>("size"),
                 "mtime": r.get::<String,_>("mtime"),
-                "download_url": format!("/api/v1/items/{id}/download"),
+                "download_url": s.url(&format!("/api/v1/items/{id}/download")),
             })
         })
         .collect())
@@ -30,7 +33,7 @@ pub(crate) async fn sync_manifest(
     State(s): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
-    let items = load_manifest(pool).await?;
+    let items = load_manifest(&s, pool).await?;
     Ok(Json(json!({"items": items})))
 }
 

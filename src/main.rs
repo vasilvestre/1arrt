@@ -328,6 +328,7 @@ async fn main() -> anyhow::Result<()> {
             let cfg = config::load(config.as_deref())?;
             let report = serde_json::json!({
                 "bind": cfg.bind,
+                "url_base": cfg.url_base,
                 "access": cfg.access.as_ref().map(|a| serde_json::json!({
                     "listen": a.listen,
                     "allow_ips": a.allow_ips,

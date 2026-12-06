@@ -1,4 +1,6 @@
 bind = "127.0.0.1:8096"
+# Serve under a sub-path behind a reverse proxy, e.g. "/onerarrt". Empty serves at "/".
+# url_base = "/onerarrt"
 
 [database]
 path = "onerarrt.db"

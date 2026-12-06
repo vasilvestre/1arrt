@@ -277,6 +277,7 @@ pub(crate) async fn capabilities(State(s): State<AppState>) -> Json<serde_json::
         "tmdb_configured": tmdb_configured,
         "download_client_configured": download_client_configured,
         "completed_downloads": s.completed_downloads.lock().unwrap().clone(),
+        "url_base": s.url(""),
     }))
 }
 

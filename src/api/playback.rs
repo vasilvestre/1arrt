@@ -126,7 +126,7 @@ pub(crate) async fn playback_info(
         "base_seconds": base_seconds,
         "resume_seconds": resume_seconds,
         "watched": watched,
-        "stream_url": format!("/api/v1/items/{id}/stream"),
+        "stream_url": s.url(&format!("/api/v1/items/{id}/stream")),
         "hls_url": hls_url,
         "qualities": ["auto", "source", "1080p", "720p", "480p", "360p"],
         "speeds": ["fast", "balanced", "quality"],
@@ -206,7 +206,7 @@ pub(crate) async fn item_tracks(
                 "default": false,
                 "image": false,
                 "source": "sidecar",
-                "url": format!("/api/v1/items/{id}/subtitles.vtt?sidecar={subtitle_id}"),
+                "url": s.url(&format!("/api/v1/items/{id}/subtitles.vtt?sidecar={subtitle_id}")),
             })
         })
         .collect();
@@ -225,10 +225,10 @@ pub(crate) async fn item_tracks(
                 "url": if track.image {
                     serde_json::Value::Null
                 } else {
-                    json!(format!(
+                    json!(s.url(&format!(
                         "/api/v1/items/{id}/subtitles.vtt?embedded={}",
                         track.index
-                    ))
+                    )))
                 },
             })
         })
@@ -549,8 +549,8 @@ pub(crate) async fn create_playback_session(
     };
     let playlist_url = session_id
         .as_ref()
-        .map(|session| format!("/api/v1/playback/{session}/master.m3u8"))
-        .unwrap_or_else(|| format!("/api/v1/items/{id}/stream"));
+        .map(|session| s.url(&format!("/api/v1/playback/{session}/master.m3u8")))
+        .unwrap_or_else(|| s.url(&format!("/api/v1/items/{id}/stream")));
     let base = session_id
         .as_ref()
         .and_then(|session| s.playback.session_start(session))
@@ -565,7 +565,7 @@ pub(crate) async fn create_playback_session(
         "session_id": session_id,
         "playlist_url": playlist_url,
         "hls_url": playlist_url,
-        "stream_url": format!("/api/v1/items/{id}/stream"),
+        "stream_url": s.url(&format!("/api/v1/items/{id}/stream")),
         "start_seconds": base,
         "encoded_seconds": encoded,
         "duration_seconds": duration,

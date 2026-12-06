@@ -88,6 +88,8 @@ fs4 = "1.1"
 ipnet = "2.12.3"
 if-addrs = "0.15.0"
 tikv-jemallocator = { version = "0.6", optional = true }
+# `oneshot` to hand a request with the `url_base` prefix stripped to the app router.
+tower = { version = "0.5", features = ["util"] }
 
 [dev-dependencies]
 tempfile = "3"

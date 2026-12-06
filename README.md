@@ -100,6 +100,32 @@ Listening beyond localhost requires an IP allow-list, basic auth, or both. Basic
 
 Connections from the machine itself are never blocked, so a wrong setting can be fixed locally. `[access]` in `config.toml` (see `config.example.toml`) only seeds a fresh install and is what **Reset** returns to. API: `GET/POST /api/v1/settings/access`.
 
+### Under a sub-path
+
+To serve at `https://host/onerarrt/` (common on seedboxes), set `url_base = "/onerarrt"` at the top of `config.toml` and restart. The proxy forwards the path unchanged; `/onerarrt` redirects to `/onerarrt/`. Turn response buffering off so live events and video stream through.
+
+nginx:
+
+```nginx
+location /onerarrt/ {
+    proxy_pass http://127.0.0.1:8096;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+lighttpd:
+
+```lighttpd
+server.modules += ("mod_proxy")
+server.stream-response-body = 2
+$HTTP["url"] =~ "^/onerarrt(/|$)" {
+    proxy.server = ("" => (("host" => "127.0.0.1", "port" => 8096)))
+}
+```
+
 ## Playback
 
 The web player chooses direct play when the browser supports the file container and codecs, and HLS when it does not.
