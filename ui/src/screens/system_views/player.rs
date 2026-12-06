@@ -831,15 +831,14 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 ),
         );
 
+    // ponytail: the <video> is an HTML element stacked over the canvas, so canvas-drawn controls
+    // cannot sit on the picture. They share the player frame instead, in a strip under it.
     let mut video = el()
         .key("video")
         .role("img")
         .label("Video surface")
         .w_full()
-        .aspect_ratio(16.0 / 9.0)
-        .radius(kit.radius.md)
-        .fill(kit.c.bg_deep)
-        .border(1.0, kit.c.border_muted)
+        .grow(1.0)
         .on_layout(|_: &mut State, rect: [f32; 4]| {
             crate::hls::set_video_rect(rect[0], rect[1], rect[2], rect[3]);
         });
@@ -1013,9 +1012,6 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .items_center()
         .px(16.0)
         .py(8.0)
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_muted)
         .child(play_pause)
         .child(back)
         .child(forward)
@@ -1101,12 +1097,17 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .color(kit.c.text_faint),
         );
 
-    let mut layout = col()
-        .w_full()
-        .gap(16.0)
-        .child(title_bar)
-        .child(video)
-        .child(controls);
+    let mut layout = col().w_full().gap(16.0).child(title_bar).child(
+        col()
+            .key("player-frame")
+            .w_full()
+            .aspect_ratio(16.0 / 9.0)
+            .radius(kit.radius.md)
+            .fill(kit.c.bg_deep)
+            .border(1.0, kit.c.border_muted)
+            .child(video)
+            .child(controls),
+    );
     if state.playback.settings_open {
         layout = layout.child(settings_panel(state, kit));
     }

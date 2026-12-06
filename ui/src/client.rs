@@ -50,6 +50,29 @@ pub fn spawn_post_json(
     });
 }
 
+/// Listen to `/api/v1/events`. The browser reconnects by itself after a restart, and each
+/// reconnect starts with a fresh `server` event, so no polling is needed.
+#[cfg(target_arch = "wasm32")]
+pub fn subscribe_events(on_event: fn(&mut crate::State, &str, &str)) {
+    use wasm_bindgen::JsCast;
+    let Ok(source) = web_sys::EventSource::new("/api/v1/events") else {
+        return;
+    };
+    for name in ["server", "library"] {
+        let handler = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
+            move |event: web_sys::MessageEvent| {
+                let data = event.data().as_string().unwrap_or_default();
+                crate::with_handle(move |s| on_event(s, name, &data));
+            },
+        );
+        let _ = source.add_event_listener_with_callback(name, handler.as_ref().unchecked_ref());
+        handler.forget();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn subscribe_events(_on_event: fn(&mut crate::State, &str, &str)) {}
+
 /// Reload the page so it picks up the new wasm and fresh data.
 #[cfg(target_arch = "wasm32")]
 pub fn reload_page() {

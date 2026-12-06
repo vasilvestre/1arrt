@@ -9,7 +9,7 @@ test("boots clean and fetches what the shell needs", async ({ page }) => {
   const seen: string[] = [];
   const { errors } = await boot(page, "?screen=Home", seen);
   expect(errors).toEqual([]);
-  for (const path of ["/api/v1/capabilities", "/api/v1/items", "/api/v1/version", "/api/v1/tasks", "/api/v1/settings/access"]) {
+  for (const path of ["/api/v1/capabilities", "/api/v1/items", "/api/v1/events", "/api/v1/tasks", "/api/v1/settings/access"]) {
     expect(seen.some((s) => s === `GET ${path}`), path).toBe(true);
   }
 });

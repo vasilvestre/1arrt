@@ -503,22 +503,32 @@ pub(crate) async fn rebuild_index(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// Server-sent events for the UI: `server` once on connect (who is answering, so a
+/// restart is noticed when the stream reconnects), `scan` while a scan runs, and
+/// `library` when it ends (or when events were missed), meaning "refetch the catalog".
 #[cfg(feature = "media")]
 pub(crate) async fn events(
     State(s): State<AppState>,
 ) -> axum::response::sse::Sse<
     impl tokio_stream::Stream<Item = Result<axum::response::sse::Event, axum::Error>>,
 > {
+    use axum::response::sse::Event;
     use tokio_stream::StreamExt;
-    let receiver = s.scan_progress.subscribe();
-    let stream =
-        tokio_stream::wrappers::BroadcastStream::new(receiver).filter_map(|result| match result {
-            Ok(progress) => serde_json::to_string(&progress)
-                .ok()
-                .map(|data| Ok(axum::response::sse::Event::default().data(data))),
-            Err(_) => Some(Ok(axum::response::sse::Event::default().data("lagged"))),
+    let hello = Event::default()
+        .event("server")
+        .data(json!({"instance": *INSTANCE}).to_string());
+    let live =
+        tokio_stream::wrappers::BroadcastStream::new(s.scan_progress.subscribe()).map(|result| {
+            Ok(match result {
+                Ok(progress) if progress.status != "done" => Event::default()
+                    .event("scan")
+                    .json_data(&progress)
+                    .unwrap_or_default(),
+                _ => Event::default().event("library").data("{}"),
+            })
         });
-    axum::response::sse::Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::default())
+    axum::response::sse::Sse::new(tokio_stream::once(Ok(hello)).chain(live))
+        .keep_alive(axum::response::sse::KeepAlive::default())
 }
 
 pub(crate) fn items_json(rows: &[sqlx::sqlite::SqliteRow]) -> serde_json::Value {
@@ -556,6 +566,26 @@ mod tests {
             first, second,
             "the id must not change while the process runs"
         );
+    }
+
+    #[cfg(feature = "media")]
+    #[tokio::test]
+    async fn events_stream_starts_with_the_server_instance() {
+        use tokio_stream::StreamExt;
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let first = response.into_body().into_data_stream().next().await;
+        let frame = String::from_utf8(first.unwrap().unwrap().to_vec()).unwrap();
+        assert!(frame.contains("event: server"), "{frame}");
+        assert!(frame.contains(&**INSTANCE), "{frame}");
     }
 
     async fn body_json(response: Response) -> serde_json::Value {

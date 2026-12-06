@@ -422,6 +422,22 @@ pub fn apply_version(state: &mut State, body: &str) {
     }
 }
 
+/// Handle one server event: `server` tells who answers (a new instance offers a reload) and
+/// `library` means a scan ended, so the catalog is refetched. `scan` progress is not shown yet.
+pub fn apply_event(state: &mut State, name: &str, body: &str) {
+    match name {
+        "server" => apply_version(state, body),
+        "library" => reload_library(),
+        _ => {}
+    }
+}
+
+/// Refetch the catalog lists.
+fn reload_library() {
+    crate::client::spawn_get("items?limit=500", |s, body| apply_items(s, &body));
+    crate::client::spawn_get("items/latest", |s, body| apply_latest(s, &body));
+}
+
 /// Fill the Remote access card from `GET /settings/access`.
 pub fn apply_access(state: &mut State, body: &str) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -1017,11 +1033,10 @@ pub struct State {
     pub access_pass: TextEdit,
     /// Read-only summary: where the settings come from and detected interfaces.
     pub access_info: String,
-    /// `instance` from the first `/version` answer; a different one later means
+    /// `instance` from the first `server` event; a different one later means
     /// the server restarted or was updated.
     pub server_instance: String,
     pub server_changed: bool,
-    pub version_next_check: f64,
     pub root_movies: TextEdit,
     pub root_tv: TextEdit,
     pub root_anime: TextEdit,
@@ -1143,7 +1158,6 @@ impl Default for State {
             access_info: String::new(),
             server_instance: String::new(),
             server_changed: false,
-            version_next_check: 0.0,
             root_movies: TextEdit::new(""),
             root_tv: TextEdit::new(""),
             root_anime: TextEdit::new(""),
@@ -1407,23 +1421,6 @@ fn disable_async_pipeline_warm() {
 
 /// Sample the web player's clock while it plays. The `<video>` element advances on its own, so
 /// without this the controls keep the position they had when the screen was last built.
-const VERSION_CHECK_SECONDS: f64 = 30.0;
-
-fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
-    check_server_version(state, clock, tx);
-    poll_player(state, clock, tx)
-}
-
-/// Ask the server who it is every 30 seconds, so a restart or an update shows a reload banner.
-fn check_server_version(state: &mut State, clock: f64, tx: &mut rune::Tx) {
-    if state.server_changed || clock < state.version_next_check {
-        return;
-    }
-    state.version_next_check = clock + VERSION_CHECK_SECONDS;
-    crate::client::spawn_get("version", |s, body| apply_version(s, &body));
-    tx.wake_after(std::time::Duration::from_secs_f64(VERSION_CHECK_SECONDS));
-}
-
 fn poll_player(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     if state.screen != Screen::Player || (!state.playback.surface && !state.playback.ended) {
         return false;
@@ -1606,11 +1603,12 @@ pub fn start() {
         }
     }
     let app = rune::App::new(rune::AppSpec {
-        poll: Some(poll),
+        poll: Some(poll_player),
         on_key: Some(shortcuts),
         ..rune::AppSpec::new("onerarrt", (1200.0, 800.0), State::default, view)
     });
     set_handle(app.handle());
+    crate::client::subscribe_events(apply_event);
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("player-settings?user=default", |s, body| {
         crate::apply_player_settings(s, &body);
@@ -1649,13 +1647,7 @@ pub fn start() {
         crate::apply_confirmations(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("items?limit=500", |s, body| {
-        crate::apply_items(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("items/latest", |s, body| {
-        crate::apply_latest(s, &body);
-    });
+    reload_library();
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("tasks", |s, body| {
         crate::apply_tasks(s, &body);

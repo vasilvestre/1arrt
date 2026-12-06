@@ -2,12 +2,12 @@ import { type Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 import { base, boot, playFirstFromHome, POSTER, video } from "./lib.ts";
 
-// Controls at 1200x1000 (the speed/quality rows sit below the 800px fold).
+// Controls at 1200x1000 .
 const C = {
-  pause: [318, 718], back10: [385, 718], fwd30: [447, 718], stop: [512, 718], mute: [1127, 718],
-  slider: (frac: number) => [550 + 360 * frac, 718],
-  speed: { "0.5": [339, 767], "1": [391, 767], "1.25": [439, 767], "1.5": [500, 767], "2": [559, 767] },
-  quality: { auto: [345, 807], source: [412, 807], "720p": [543, 807], "480p": [611, 807] },
+  pause: [318, 662], back10: [385, 662], fwd30: [447, 662], stop: [512, 662], mute: [1127, 662],
+  slider: (frac: number) => [550 + 360 * frac, 662],
+  speed: { "0.5": [339, 711], "1": [391, 711], "1.25": [439, 711], "1.5": [500, 711], "2": [559, 711] },
+  quality: { auto: [345, 751], source: [412, 751], "720p": [543, 751], "480p": [611, 751] },
   tab: { settings: [1115, 138], tracks: [1039, 138], queue: [967, 138] },
 } as const;
 const click = (page: Page, [x, y]: readonly number[]) => page.mouse.click(x, y);
@@ -102,7 +102,7 @@ test("player settings persist to the server", async ({ page, request, own }) => 
   await play(page, 0, seen);
   await click(page, C.tab.settings);
   await page.waitForTimeout(400);
-  await page.mouse.click(665, 807); // default quality: 480p (settings tab)
+  await page.mouse.click(665, 751); // default quality: 480p (settings tab)
   await expect.poll(() => seen.some((s) => s.startsWith("POST") && s.includes("player-settings")), { timeout: 5000 }).toBe(true);
   const saved = await (await request.get(`${own.base}/api/v1/player-settings?user=default`)).text();
   expect(saved).toContain("480");

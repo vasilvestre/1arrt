@@ -1,24 +1,18 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures.ts";
 import { boot, shot, stable } from "./lib.ts";
 
-// The UI polls /version every 30s, so this test is inherently ~30s. The fake
-// clock cannot skip it: rune schedules its wake-ups outside page timers.
-test("a new server instance offers a reload, and Reload reloads onto it", async ({ page }) => {
-  test.setTimeout(90_000);
-  let calls = 0;
-  await page.route("**/api/v1/version", async (route) => {
-    const real = await (await route.fetch()).json();
-    calls++;
-    await route.fulfill({ json: { ...real, instance: calls === 1 ? real.instance : "restarted-elsewhere" } });
-  });
+// A real restart: the event stream drops, the browser reconnects by itself, and the
+// first `server` event of the new connection carries a different instance id.
+test("a restarted server offers a reload, and Reload reloads onto it", async ({ page, own }) => {
   await boot(page, "?screen=Home");
   await page.mouse.move(900, 700);
   const before = await stable(page);
 
+  await own.restart();
+
   await expect
-    .poll(async () => !(await shot(page)).equals(before), { message: `banner appears (version polled ${calls}x)`, timeout: 45_000, intervals: [500] })
+    .poll(async () => !(await shot(page)).equals(before), { message: "banner appears", timeout: 30_000, intervals: [500] })
     .toBe(true);
-  expect(calls).toBeGreaterThanOrEqual(2);
 
   const loaded = page.waitForEvent("load");
   await page.mouse.click(849, 60); // Reload
