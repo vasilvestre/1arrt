@@ -236,11 +236,22 @@ pub(crate) async fn save_roots(
     Ok(Json(json!({"ok": true})))
 }
 
+/// Identifies this process: constant while it runs, different after a restart.
+/// The UI compares it to know when to offer a reload.
+static INSTANCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!("{nanos:x}-{}", std::process::id())
+});
+
 pub(crate) async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "name": "onerarrt",
         "version": env!("CARGO_PKG_VERSION"),
         "git_commit": option_env!("ONERARRT_GIT_COMMIT"),
+        "instance": *INSTANCE,
     }))
 }
 
@@ -535,6 +546,17 @@ mod tests {
     use axum::http::{Method, Request, header};
     use sqlx::sqlite::SqlitePoolOptions;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn version_reports_a_stable_instance_id() {
+        let first = version().await.0["instance"].clone();
+        let second = version().await.0["instance"].clone();
+        assert!(first.as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(
+            first, second,
+            "the id must not change while the process runs"
+        );
+    }
 
     async fn body_json(response: Response) -> serde_json::Value {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();

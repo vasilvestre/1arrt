@@ -1,8 +1,8 @@
 //! Shared presentation helpers for screen views.
 
 use crate::theme::tokens as t;
-use rune::{El, TextStyle, col, el, text};
-use rune_kit::Kit;
+use rune::{El, TextStyle, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 /// A page title with an optional subtitle, used at the top of every screen.
 pub fn page_header(kit: &Kit, title: impl Into<String>, subtitle: impl Into<String>) -> El {
@@ -57,4 +57,27 @@ pub fn divider(kit: &Kit) -> El {
 /// as indexers and download clients in a `media` build.
 pub fn if_cap(show: bool, el: El) -> El {
     if show { el } else { col() }
+}
+
+/// A full-width notice offering a page reload, shown when the server restarted
+/// or was updated underneath the open UI.
+pub fn reload_banner<S: 'static>(kit: &Kit, on_reload: impl Fn(&mut S) + 'static) -> El {
+    let reload = Button::new("Reload")
+        .variant(ButtonVariant::Submit)
+        .on_press(on_reload)
+        .build(kit);
+    row()
+        .w_full()
+        .gap(12.0)
+        .padding(t::SPACE_2)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_02)
+        .border(1.0, kit.c.border_base)
+        .role("status")
+        .child(
+            text("The server was restarted or updated. Reload to get the latest version and data.")
+                .font(kit.ty.body)
+                .color(kit.c.text_base),
+        )
+        .child(reload)
 }

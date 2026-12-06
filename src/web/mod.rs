@@ -144,8 +144,22 @@ async fn rate_limit(State(limiter): State<RateLimiter>, request: Request, next: 
     if cfg!(debug_assertions) {
         return next.run(request).await;
     }
-    if let Some(ConnectInfo(addr)) = request.extensions().get::<ConnectInfo<SocketAddr>>()
-        && !limiter.allow(addr.ip())
+    // Limit the resolved client (the real address behind a trusted proxy), not
+    // the proxy itself. Loopback is the local user and is never throttled: one
+    // UI load makes ~30 requests, so a few reloads would otherwise lock them out.
+    let ip = request
+        .extensions()
+        .get::<access::Client>()
+        .and_then(|client| client.ip)
+        .or_else(|| {
+            request
+                .extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(addr)| addr.ip())
+        });
+    if let Some(ip) = ip
+        && !ip.is_loopback()
+        && !limiter.allow(ip)
     {
         return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
     }

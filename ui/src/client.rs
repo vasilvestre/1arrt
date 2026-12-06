@@ -50,6 +50,17 @@ pub fn spawn_post_json(
     });
 }
 
+/// Reload the page so it picks up the new wasm and fresh data.
+#[cfg(target_arch = "wasm32")]
+pub fn reload_page() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().reload();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn reload_page() {}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_get(_path: &str, _done: impl FnOnce(&mut crate::State, String) + Send + 'static) {}
 

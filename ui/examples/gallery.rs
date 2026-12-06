@@ -150,6 +150,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         "This is what an empty list looks like.",
     );
 
+    let banner = components::reload_banner(&kit, |_: &mut State| {});
+
     let content = col()
         .w_full()
         .max_w(tokens::CONTENT_MAX_W)
@@ -169,6 +171,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .child(story(&kit, "Cards", cards))
         .child(story(&kit, "Stat", stats))
         .child(story(&kit, "Empty state", empty))
+        .child(story(&kit, "Reload banner", banner))
         .child(story(&kit, "Divider", Divider::horizontal().build(&kit)));
 
     let page = col()
