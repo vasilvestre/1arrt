@@ -38,6 +38,8 @@ for feat in "" "media" "media,platform"; do
         cargo check --quiet --no-default-features --features "$feat"
 done
 # rune pin check: every rune git dependency uses the same rev
-rev=$(grep -o 'rev = "054f0738a4a46f179e63f0c6e80765fa6c5fc0a0"' Cargo.toml | sort -u | wc -l)
-if [ "$rev" -lt 1 ]; then echo "rune rev missing"; exit 1; fi
+revs=$(grep -o 'anomalyco/rune", rev = "[0-9a-f]*"' Cargo.toml | sort -u | wc -l)
+if [ "$revs" -ne 1 ]; then echo "rune git dependencies must share one rev"; exit 1; fi
+# The player's JS bridge (VTT parsing) has its own small test.
+if command -v node >/dev/null; then node --test ui/src/hls.test.mjs; fi
 echo "check.sh OK"

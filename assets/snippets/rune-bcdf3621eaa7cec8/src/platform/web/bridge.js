@@ -379,6 +379,7 @@ export function mount(canvas, callback, embedded, fitHeight, page, testIdAttr = 
         selection: null, copyText: '', composing: false, composition: '', shift: false, modBits: 0, listeners: [], syncing: false, disposed: false,
         embedded, fitHeight, page, focused: false, presented: false, swapped: false, touchDown: false,
         keepAwakeWanted: false, wakeLockSentinel: null, wakeLockPending: false, wakeLockGen: 0,
+        fullScreen: false,
         touchTimestamps: [], touchHoldConfirm: null, activeTouchId: null, a11yTouchId: null,
         hoverLink: null, hoverLinkLeave: null, hoverLinkBefore: null, hoverClientX: NaN, hoverClientY: NaN,
         forwarding: false, pendingLinkDrag: null, suppressLinkClickUntil: 0,
@@ -665,6 +666,20 @@ export function mount(canvas, callback, embedded, fitHeight, page, testIdAttr = 
         h.pointerLockPending = false;
         send({ kind: 'pointer_lock', locked: false, refused: true });
     });
+    const onFullScreenChange = () => {
+        if (h.disposed) return;
+        const active = isHandleFullScreen(h);
+        if (active === h.fullScreen) return;
+        h.fullScreen = active;
+        send({ kind: 'fullscreen', active });
+    };
+    listen(document, 'fullscreenchange', onFullScreenChange);
+    listen(document, 'webkitfullscreenchange', onFullScreenChange);
+    if (isHandleFullScreen(h)) {
+        queueMicrotask(() => {
+            if (!h.disposed) onFullScreenChange();
+        });
+    }
     listen(document, 'pointermove', event => {
         if (!h.pointerLocked || document.pointerLockElement !== canvas) return;
         if (event.pointerType && event.pointerType !== 'mouse') return;
@@ -875,17 +890,17 @@ export function mount(canvas, callback, embedded, fitHeight, page, testIdAttr = 
     // Rune `El::on_drop_file_handles` targets (with hover/move/feedback), falling back to
     // focused text-field paste (#2157) only when no Rune drop target claims the drop.
     // Elsewhere preventDefault keeps the browser from navigating away to open the file.
-    const hasDraggedFiles = event => {
-        const dt = event.dataTransfer;
-        if (!dt) return false;
-        const types = dt.types;
-        if (types) {
-            if (typeof types.includes === 'function' && types.includes('Files')) return true;
-            if (typeof types.contains === 'function' && types.contains('Files')) return true;
-            if (typeof types[Symbol.iterator] === 'function' && Array.from(types).includes('Files')) return true;
-        }
-        return (dt.files?.length ?? 0) > 0;
+    const hasDragType = (dt, kind) => {
+        const types = dt?.types;
+        if (!types) return false;
+        if (typeof types.includes === 'function' && types.includes(kind)) return true;
+        if (typeof types.contains === 'function' && types.contains(kind)) return true;
+        if (typeof types[Symbol.iterator] === 'function' && Array.from(types).includes(kind)) return true;
+        return false;
     };
+    const hasDraggedFiles = event =>
+        hasDragType(event.dataTransfer, 'Files') || (event.dataTransfer?.files?.length ?? 0) > 0;
+    const hasDraggedText = event => hasDragType(event.dataTransfer, 'text/plain');
     const dragPoint = event => {
         if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return null;
         if (page) return { x: event.clientX, y: event.clientY };
@@ -902,20 +917,35 @@ export function mount(canvas, callback, embedded, fitHeight, page, testIdAttr = 
     const isDropSurface = target =>
         target === canvas || target === a11y || (typeof Node !== 'undefined' && target instanceof Node && a11y.contains(target));
     const onFileDragOver = event => {
-        if (!hasDraggedFiles(event)) return;
-        event.preventDefault();
+        if (hasDraggedFiles(event)) {
+            event.preventDefault();
+            h.fileDragActive = true;
+            h.dropEffect = '';
+            const pt = dragPoint(event);
+            const payload = { kind: 'file_drag_over', ...dragMeta(event) };
+            if (pt) { payload.x = pt.x; payload.y = pt.y; }
+            send(payload);
+            const effect = h.dropEffect;
+            h.dropEffect = '';
+            if (effect && effect !== 'none') {
+                event.dataTransfer.dropEffect = effect;
+            } else {
+                event.dataTransfer.dropEffect = h.key ? 'copy' : 'none';
+            }
+            return;
+        }
+        if (!hasDraggedText(event)) return;
         h.fileDragActive = true;
         h.dropEffect = '';
         const pt = dragPoint(event);
-        const payload = { kind: 'file_drag_over', ...dragMeta(event) };
+        const payload = { kind: 'text_drag_over', ...dragMeta(event) };
         if (pt) { payload.x = pt.x; payload.y = pt.y; }
         send(payload);
         const effect = h.dropEffect;
         h.dropEffect = '';
         if (effect && effect !== 'none') {
+            event.preventDefault();
             event.dataTransfer.dropEffect = effect;
-        } else {
-            event.dataTransfer.dropEffect = h.key ? 'copy' : 'none';
         }
     };
     const onFileDragLeave = event => {
@@ -927,6 +957,23 @@ export function mount(canvas, callback, embedded, fitHeight, page, testIdAttr = 
         const fileList = event.dataTransfer?.files;
         const file = fileList?.[0];
         if (!file) {
+            if (hasDraggedText(event)) {
+                const droppedText = event.dataTransfer?.getData?.('text/plain') ?? '';
+                h.fileDragActive = false;
+                if (!droppedText) {
+                    send({ kind: 'file_drag_leave' });
+                    return;
+                }
+                h.dropClaimed = false;
+                const pt = dragPoint(event);
+                const payload = { kind: 'text_drop', text: droppedText, ...dragMeta(event) };
+                if (pt) { payload.x = pt.x; payload.y = pt.y; }
+                send(payload);
+                const claimed = h.dropClaimed;
+                h.dropClaimed = false;
+                if (claimed) event.preventDefault();
+                return;
+            }
             if (h.fileDragActive) {
                 h.fileDragActive = false;
                 send({ kind: 'file_drag_leave' });
@@ -1532,7 +1579,8 @@ export function syncCopy(h, text) {
 }
 
 // What the right-click Rune just heard is on: 'app' (an element's menu, which Rune draws),
-// 'field', 'text' or '' (`Runtime::secondary_claim`).
+// 'primary' (macOS Ctrl+click kept primary by `El::control_click_presses`), 'field', 'text' or ''
+// (`Runtime::secondary_claim`).
 export function syncSecondary(h, claim) {
     h.secondary = claim;
 }
@@ -1693,6 +1741,61 @@ export function exitPointerLock(h) {
         catch {}
         finally { h.syncing = false; }
     }
+}
+
+function currentFullScreenElement() {
+    if (typeof document === 'undefined' || !document) return null;
+    return document.fullscreenElement ?? document.webkitFullscreenElement ?? null;
+}
+
+function fullScreenTarget(h) {
+    if (h.embedded) return h.canvas?.parentElement || h.canvas || null;
+    return (typeof document !== 'undefined' && document?.documentElement) || h.canvas || null;
+}
+
+function isHandleFullScreen(h) {
+    const fs = currentFullScreenElement();
+    if (!fs) return false;
+    const target = fullScreenTarget(h);
+    return fs === target || fs === h.canvas || (!h.embedded && fs === document.body);
+}
+
+// Enters (`active = true`) or exits (`active = false`) browser fullscreen synchronously inside
+// the active user gesture. Full-window pages target `document.documentElement` so IME, a11y,
+// popup mirrors, and the CPU-first handover canvas stay inside the fullscreen subtree; inline
+// `App::canvas_id` embeds target the canvas container (`canvas.parentElement`, falling back to
+// `canvas`). Never updates `h.fullScreen` optimistically: state updates strictly from
+// `fullscreenchange`. Missing APIs and rejected promises are ignored cleanly.
+export function setFullScreen(h, active) {
+    if (!h || h.disposed || typeof document === 'undefined' || !document) return;
+    const want = !!active;
+    if (want === isHandleFullScreen(h)) return;
+    if (want) {
+        if (document.fullscreenEnabled === false && !document.webkitFullscreenEnabled) return;
+        const target = fullScreenTarget(h);
+        const req = target?.requestFullscreen || target?.webkitRequestFullscreen;
+        if (typeof req !== 'function') return;
+        h.syncing = true;
+        try {
+            const res = req.call(target);
+            if (res && typeof res.then === 'function') res.then(() => {}, () => {});
+        } catch {}
+        finally { h.syncing = false; }
+        return;
+    }
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (typeof exit !== 'function') return;
+    h.syncing = true;
+    try {
+        const res = exit.call(document);
+        if (res && typeof res.then === 'function') res.then(() => {}, () => {});
+    } catch {}
+    finally { h.syncing = false; }
+}
+
+export function toggleFullScreen(h) {
+    if (!h || h.disposed) return;
+    setFullScreen(h, !isHandleFullScreen(h));
 }
 
 // The sans and mono slots' families (CSS lists): the mirror's text sets in them (`family`).
@@ -2209,6 +2312,7 @@ function syncHoverLink(h) {
 // the browser's will open.
 function armMenu(h, x, y, browser) {
     disarmMenu(h);
+    if (h.secondary === 'primary') { h.secondary = ''; h.menu = 'rune'; return false; }
     const claim = h.secondary === 'app' && browser ? 'text' : h.secondary;
     h.secondary = '';
     if (claim === 'app') { h.menu = 'rune'; return false; }

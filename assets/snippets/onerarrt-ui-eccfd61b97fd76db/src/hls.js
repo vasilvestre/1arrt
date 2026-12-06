@@ -1,6 +1,6 @@
 // Minimal Media Source player for the server's fMP4 HLS playlists.
 //
-// Rune owns a hidden <video>; this module feeds it a MediaSource object URL and appends only
+// Rune's Player owns the <video>; this module feeds it a MediaSource object URL and appends only
 // complete fMP4 segments. The Rust side gives us the player clock so we can keep a bounded
 // lead and drop old buffered ranges.
 
@@ -273,141 +273,87 @@ function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export function hlsSourceError(url) {
+    const state = sources.get(url);
+    return state ? state.lastError : "";
+}
+
 export function hlsBuffered(url) {
     const state = sources.get(url);
     return state ? state.fetchedEnd : 0;
 }
 
-// ---- app-owned video surface -------------------------------------------------
+// ---- player extras -----------------------------------------------------------
+// Rune's Player draws the picture into its own surface. What it does not cover lives here:
+// subtitle cues (drawn by the app in Rune), Picture-in-Picture and Media Session.
 
-let videoEl = null;
-let surfaceSource = null;
-let subtitleTrack = null;
-let lastRect = [0, 0, 0, 0];
+let cues = [];
+let cueUrl = "";
 
-// Cues render over the app-owned video, so keep them readable on any picture.
-if (typeof document !== "undefined") {
-    const style = document.createElement("style");
-    style.textContent =
-        "video::cue{background:rgba(0,0,0,.75);color:#fff;font-size:24px;font-family:sans-serif;line-height:1.35}";
-    document.head.appendChild(style);
+// Fetch and parse a WebVTT file. Cue times are absolute movie seconds.
+export function loadSubtitles(url) {
+    cueUrl = url || "";
+    cues = [];
+    if (!cueUrl) return;
+    const wanted = cueUrl;
+    fetch(new URL(wanted, window.location.href).href)
+        .then((response) => (response.ok ? response.text() : ""))
+        .then((text) => { if (cueUrl === wanted) cues = parseVtt(text); })
+        .catch(() => {});
 }
 
-export function mountVideo(playlistUrl, duration, direct, title) {
-    unmountVideo();
-    videoEl = document.createElement("video");
-    videoEl.muted = true;
-    videoEl.playsInline = true;
-    videoEl.preload = "auto";
-    videoEl.style.cssText =
-        "position:fixed;left:0;top:0;width:1px;height:1px;display:none;background:#000;z-index:20;pointer-events:none;opacity:0";
-    videoEl.addEventListener("playing", () => {
-        if (videoEl) videoEl.style.opacity = "1";
-    });
-    document.body.appendChild(videoEl);
-    setVideoRect(...lastRect);
-    if (direct) {
-        videoEl.src = playlistUrl;
-    } else {
-        surfaceSource = createHlsSource(playlistUrl, duration);
-        videoEl.src = surfaceSource;
+export function subtitleAt(seconds) {
+    // ponytail: linear scan, a binary search if cue counts ever hurt.
+    return cues
+        .filter((cue) => cue.start <= seconds && seconds < cue.end)
+        .map((cue) => cue.text)
+        .join("\n");
+}
+
+export function parseVtt(text) {
+    const out = [];
+    for (const block of text.replace(/\r/g, "").split(/\n\n+/)) {
+        const lines = block.split("\n");
+        const at = lines.findIndex((line) => line.includes("-->"));
+        if (at < 0) continue;
+        const [from, to] = lines[at].split("-->").map((part) => vttTime(part.trim().split(/\s+/)[0]));
+        const body = lines.slice(at + 1).join("\n").replace(/<[^>]+>/g, "").trim();
+        if (body && Number.isFinite(from) && Number.isFinite(to)) out.push({ start: from, end: to, text: body });
     }
-    videoEl.addEventListener("fullscreenchange", () => {
-        if (videoEl) videoEl.controls = document.fullscreenElement === videoEl;
-    });
-    videoEl.play().catch(() => {});
-    setMediaSession(title);
-    return true;
+    return out;
 }
 
-export function unmountVideo() {
-    subtitleTrack = null;
-    if (videoEl) {
-        videoEl.pause();
-        videoEl.removeAttribute("src");
-        videoEl.load();
-        videoEl.remove();
-        videoEl = null;
-    }
-    if (surfaceSource) {
-        disposeHlsSource(surfaceSource);
-        surfaceSource = null;
-    }
+function vttTime(value) {
+    const parts = (value || "").split(":").map(Number);
+    return parts.reduce((total, part) => total * 60 + part, 0);
 }
 
-export function setVideoRect(x, y, w, h) {
-    // Hiding the surface keeps the last real rectangle so the next mounted video
-    // appears in the same place without waiting for another layout pass.
-    if (w > 0 && h > 0) lastRect = [x, y, w, h];
-    if (!videoEl) return;
-    videoEl.style.left = `${x}px`;
-    videoEl.style.top = `${y}px`;
-    videoEl.style.width = `${Math.max(0, w)}px`;
-    videoEl.style.height = `${Math.max(0, h)}px`;
-    videoEl.style.display = w > 0 && h > 0 ? "block" : "none";
+export function requestPictureInPicture(element) {
+    element?.requestPictureInPicture?.().catch((error) => console.warn("rune pip:", error));
 }
 
-export function videoPlay() { videoEl?.play().catch(() => {}); }
-export function videoPause() { videoEl?.pause(); }
-export function videoSeek(seconds) { if (videoEl) videoEl.currentTime = Math.max(0, seconds); }
-export function videoTime() { return videoEl ? videoEl.currentTime : 0; }
-export function videoIsPlaying() { return !!videoEl && !videoEl.paused && !videoEl.ended; }
-export function videoSetVolume(value) { if (videoEl) videoEl.volume = Math.min(1, Math.max(0, value)); }
-export function videoSetMuted(muted) { if (videoEl) videoEl.muted = !!muted; }
-export function videoSetRate(rate) { if (videoEl) videoEl.playbackRate = rate; }
-export function videoSetSubtitle(url) {
-    if (!videoEl) return;
-    if (subtitleTrack) {
-        subtitleTrack.remove();
-        subtitleTrack = null;
-    }
-    if (!url) return;
-    const track = document.createElement("track");
-    track.kind = "subtitles";
-    track.label = "Subtitles";
-    track.srclang = "und";
-    track.src = url;
-    track.default = true;
-    track.addEventListener("load", () => {
-        if (track.track) track.track.mode = "showing";
-    });
-    videoEl.appendChild(track);
-    subtitleTrack = track;
-}
-export function videoBuffered() {
-    if (!videoEl || !videoEl.buffered.length) return 0;
-    return videoEl.buffered.end(videoEl.buffered.length - 1);
-}
-export function videoSourceError() {
-    const state = surfaceSource ? sources.get(surfaceSource) : null;
-    return state ? state.lastError : "";
+// Rune keeps its <video> out of the DOM; the e2e tests and devtools read it from here.
+export function exposeVideo(element) {
+    window.__onerarrtVideo = element;
 }
 
-export function videoState() {
-    if (!videoEl) return "idle";
-    if (videoEl.error) return `failed:${videoEl.error.message}`;
-    if (videoEl.ended) return "ended";
-    if (!videoEl.paused) return "playing";
-    return videoEl.readyState >= 2 ? "ready" : "loading";
-}
-export function videoSetPlayhead(seconds) {
-    if (surfaceSource) setHlsPlayhead(surfaceSource, seconds);
-}
-export function videoRequestFullscreen() {
-    videoEl?.requestFullscreen?.().catch(() => {});
-}
-export function videoRequestPictureInPicture() {
-    videoEl?.requestPictureInPicture?.().catch(() => {});
-}
+let mediaAction = "";
 
-function setMediaSession(title) {
+// Media keys and OS media controls queue one action; Rust drains it in `poll`.
+export function setMediaSession(title) {
     if (!("mediaSession" in navigator)) return;
     try {
         navigator.mediaSession.metadata = new MediaMetadata({ title: title || "onerarrt" });
-        navigator.mediaSession.setActionHandler("play", () => videoPlay());
-        navigator.mediaSession.setActionHandler("pause", () => videoPause());
-        navigator.mediaSession.setActionHandler("seekbackward", (details) => videoSeek(videoTime() - (details.seekOffset || 10)));
-        navigator.mediaSession.setActionHandler("seekforward", (details) => videoSeek(videoTime() + (details.seekOffset || 30)));
-        navigator.mediaSession.setActionHandler("seekto", (details) => { if (details.seekTime != null) videoSeek(details.seekTime); });
+        navigator.mediaSession.setActionHandler("play", () => { mediaAction = "play"; });
+        navigator.mediaSession.setActionHandler("pause", () => { mediaAction = "pause"; });
+        navigator.mediaSession.setActionHandler("seekbackward", (d) => { mediaAction = `skip:${-(d.seekOffset || 10)}`; });
+        navigator.mediaSession.setActionHandler("seekforward", (d) => { mediaAction = `skip:${d.seekOffset || 30}`; });
+        navigator.mediaSession.setActionHandler("seekto", (d) => { if (d.seekTime != null) mediaAction = `seek:${d.seekTime}`; });
     } catch {}
+}
+
+export function takeMediaAction() {
+    const action = mediaAction;
+    mediaAction = "";
+    return action;
 }

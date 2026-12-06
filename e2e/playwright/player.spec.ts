@@ -2,15 +2,25 @@ import { type Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 import { base, boot, playFirstFromHome, POSTER, video } from "./lib.ts";
 
-// Controls at 1200x1000 .
+// Controls at 1200x1000, drawn over the bottom of the picture.
 const C = {
-  pause: [318, 662], back10: [385, 662], fwd30: [447, 662], stop: [512, 662], mute: [1127, 662],
-  slider: (frac: number) => [550 + 360 * frac, 662],
-  speed: { "0.5": [339, 711], "1": [391, 711], "1.25": [439, 711], "1.5": [500, 711], "2": [559, 711] },
-  quality: { auto: [345, 751], source: [412, 751], "720p": [543, 751], "480p": [611, 751] },
+  pause: [302, 661], back10: [352, 661], fwd30: [415, 661], stop: [468, 661], mute: [886, 661],
+  gear: [1058, 661], pip: [1098, 661], fullscreen: [1138, 661],
+  slider: (frac: number) => [296 + 848 * frac, 631],
+  // Gear menu rows, then the items of the submenu each row opens to its left.
+  menu: { speed: [930, 569], quality: [930, 597] },
+  speed: { "0.5": [770, 455], "1": [770, 483], "1.25": [770, 511], "1.5": [770, 539], "2": [770, 567] },
+  quality: { auto: [770, 455], source: [770, 483], "720p": [770, 539], "480p": [770, 567] },
   tab: { settings: [1115, 138], tracks: [1039, 138], queue: [967, 138] },
 } as const;
 const click = (page: Page, [x, y]: readonly number[]) => page.mouse.click(x, y);
+/** Opens the gear menu, rests on `row` until its submenu opens, then picks `item`. */
+async function pick(page: Page, row: readonly number[], item: readonly number[]) {
+  await click(page, C.gear);
+  await page.mouse.move(row[0], row[1]);
+  await page.waitForTimeout(400);
+  await click(page, item);
+}
 const time = async (page: Page) => (await video(page))?.t ?? -1;
 
 test.use({ viewport: { width: 1200, height: 1000 } });
@@ -21,7 +31,7 @@ async function play(page: Page, which = 0, seen: string[] = []) {
   await page.mouse.click(POSTER[which].x, POSTER[which].y);
   await page.waitForTimeout(500);
   await page.mouse.click(524, 311);
-  await expect.poll(() => page.evaluate(() => !!document.querySelector("video"))).toBe(true);
+  await expect.poll(() => page.evaluate(() => !!(window as any).__onerarrtVideo)).toBe(true);
 }
 
 test("movie direct-plays: video advances and the session is announced", async ({ page }) => {
@@ -48,10 +58,10 @@ test("pause and resume drive the video element", async ({ page }) => {
   await expect.poll(() => time(page)).toBeGreaterThan(frozen + 0.4);
 });
 
-test("speed buttons set the playback rate", async ({ page }) => {
+test("the gear menu sets the playback rate", async ({ page }) => {
   await play(page);
   for (const [label, rate] of [["2", 2], ["0.5", 0.5], ["1.25", 1.25], ["1.5", 1.5], ["1", 1]] as const) {
-    await click(page, C.speed[label]);
+    await pick(page, C.menu.speed, C.speed[label]);
     await expect.poll(async () => (await video(page))!.rate, { message: `${label}x` }).toBe(rate);
   }
 });
@@ -90,7 +100,7 @@ test("forcing 480p transcodes through HLS and still plays", async ({ page }) => 
   const seen: string[] = [];
   await play(page, 0, seen);
   await expect.poll(() => time(page)).toBeGreaterThan(0.5);
-  await click(page, C.quality["480p"]);
+  await pick(page, C.menu.quality, C.quality["480p"]);
   await expect
     .poll(() => seen.some((s) => s.includes("master.m3u8") || s.includes(".m3u8")), { timeout: 20_000 })
     .toBe(true);
@@ -106,4 +116,19 @@ test("player settings persist to the server", async ({ page, request, own }) => 
   await expect.poll(() => seen.some((s) => s.startsWith("POST") && s.includes("player-settings")), { timeout: 5000 }).toBe(true);
   const saved = await (await request.get(`${own.base}/api/v1/player-settings?user=default`)).text();
   expect(saved).toContain("480");
+});
+
+test("fullscreen and Picture-in-Picture work from the controls drawn over the picture", async ({ page }) => {
+  await play(page);
+  await expect.poll(() => time(page)).toBeGreaterThan(0.5);
+  await click(page, C.fullscreen);
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.tagName)).toBe("HTML");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => document.exitFullscreen().catch(() => {}));
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBe(null);
+  await page.waitForTimeout(300);
+  await click(page, C.pip);
+  await expect
+    .poll(() => page.evaluate(() => document.pictureInPictureElement === (window as any).__onerarrtVideo))
+    .toBe(true);
 });

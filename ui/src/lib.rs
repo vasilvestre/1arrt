@@ -4,6 +4,7 @@ pub mod client;
 pub mod components;
 pub mod hls;
 pub mod i18n;
+pub mod icons;
 pub mod screens;
 pub mod theme;
 
@@ -289,10 +290,13 @@ pub struct PlaybackState {
     pub next_tick: f64,
     /// Seconds of the current session the browser has appended to its SourceBuffer.
     pub client_buffered: f64,
-    /// Relative seek to apply once the video element has metadata.
-    pub pending_seek: f64,
-    /// True while the app-owned video element is mounted.
-    pub surface: bool,
+    /// The gear menu over the picture, and which of its submenus is open.
+    pub gear_open: bool,
+    pub gear_sub: crate::screens::player::GearSub,
+    /// Rune's player for the current stream; it draws the picture into the video box.
+    pub player: Option<rune::Player>,
+    /// MediaSource object URL feeding the player, disposed with the session.
+    pub hls_source: Option<String>,
     pub volume: f64,
     pub muted: bool,
     pub rate: f64,
@@ -1192,6 +1196,10 @@ impl State {
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let _ = cx.system_dark();
     let kit: Kit = theme::kit(true);
+    // Fullscreen on the player shows the picture alone, edge to edge.
+    if state.screen == Screen::Player && cx.is_full_screen() {
+        return col().w_full().h_full().child(player::view(state, cx, &kit));
+    }
 
     let brand = col()
         .gap(2.0)
@@ -1422,38 +1430,42 @@ fn disable_async_pipeline_warm() {
 /// Sample the web player's clock while it plays. The `<video>` element advances on its own, so
 /// without this the controls keep the position they had when the screen was last built.
 fn poll_player(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
-    if state.screen != Screen::Player || (!state.playback.surface && !state.playback.ended) {
+    let Some(player) = state.playback.player.clone() else {
+        return state.screen == Screen::Player && poll_end_card(state, clock, tx);
+    };
+    if state.screen != Screen::Player {
+        // Leaving the screen stops drawing the picture; stop the sound with it.
+        if player.is_playing() {
+            player.pause();
+        }
         return false;
     }
-    let video_state = crate::hls::video_state();
+    if apply_media_action(state, &player) {
+        return true;
+    }
     if state.playback.loading {
-        if state.playback.pending_seek > 0.5 && matches!(video_state.as_str(), "playing" | "ready")
-        {
-            crate::hls::video_seek(state.playback.pending_seek);
-            state.playback.position = state.playback.base + state.playback.pending_seek;
-            state.playback.pending_seek = 0.0;
-            return true;
-        }
-        if video_state == "playing" {
-            state.playback.loading = false;
-            state.playback.next_tick = clock + 0.2;
-            return true;
-        }
-        if let Some(error) = video_state.strip_prefix("failed:") {
-            state.playback.loading = false;
-            state.playback.error = Some(error.to_string());
-            state.playback.surface = false;
-            crate::hls::set_video_rect(0.0, 0.0, 0.0, 0.0);
-            crate::hls::unmount_video();
-            return true;
-        }
-        tx.wake_after(std::time::Duration::from_millis(100));
-        return false;
+        return match player.state() {
+            rune::PlayerState::Playing => {
+                crate::hls::expose_player(&player);
+                state.playback.loading = false;
+                state.playback.next_tick = clock + 0.2;
+                true
+            }
+            rune::PlayerState::Failed(error) => {
+                state.playback.loading = false;
+                state.playback.error = Some(error);
+                crate::screens::player::drop_player(state);
+                true
+            }
+            _ => {
+                tx.wake_after(std::time::Duration::from_millis(100));
+                false
+            }
+        };
     }
-    if video_state == "ended" && !state.playback.ended {
+    if player.state() == rune::PlayerState::Ended && !state.playback.ended {
         state.playback.ended = true;
-        state.playback.surface = false;
-        crate::hls::set_video_rect(0.0, 0.0, 0.0, 0.0);
+        crate::screens::player::drop_player(state);
         if state.player_settings.autoplay_next && state.playback.next_episode.is_some() {
             state.playback.countdown_until = clock + 10.0;
             state.playback.countdown_seconds = 10.0;
@@ -1461,21 +1473,12 @@ fn poll_player(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
         }
         return true;
     }
-    if state.playback.ended {
-        if state.playback.countdown_until > 0.0 {
-            state.playback.countdown_seconds = (state.playback.countdown_until - clock).max(0.0);
-            if clock >= state.playback.countdown_until {
-                if let Some(next) = state.playback.next_episode.clone() {
-                    crate::screens::player::open_episode(state, &next);
-                    return true;
-                }
-            }
-            tx.wake_after(std::time::Duration::from_millis(200));
-            return true;
-        }
-        return false;
-    }
-    let source_error = crate::hls::video_source_error();
+    let source_error = state
+        .playback
+        .hls_source
+        .as_deref()
+        .map(crate::hls::hls_source_error)
+        .unwrap_or_default();
     if !source_error.is_empty() && clock >= state.playback.recover_at {
         // The server restarted or the session expired. Start a new session where the
         // viewer is, instead of leaving a dead picture on screen.
@@ -1490,7 +1493,7 @@ fn poll_player(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
         crate::screens::player::load(state);
         return true;
     }
-    let relative = crate::hls::video_time();
+    let relative = player.time();
     let position = state.playback.base + relative;
     let mut changed = false;
     if clock >= state.playback.status_tick {
@@ -1507,21 +1510,57 @@ fn poll_player(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
             );
         }
     }
-    crate::hls::video_set_playhead(relative);
-    let client_buffered = crate::hls::video_buffered();
-    if (client_buffered - state.playback.client_buffered).abs() > 0.5 {
-        state.playback.client_buffered = client_buffered;
-        changed = true;
+    if let Some(source) = &state.playback.hls_source {
+        crate::hls::set_hls_playhead(source, relative);
+        let client_buffered = crate::hls::hls_buffered(source);
+        if (client_buffered - state.playback.client_buffered).abs() > 0.5 {
+            state.playback.client_buffered = client_buffered;
+            changed = true;
+        }
     }
     if (position - state.playback.position).abs() > 0.05 {
         state.playback.position = position;
         changed = true;
     }
-    if crate::hls::video_is_playing() && clock >= state.playback.next_tick {
+    if player.is_playing() && clock >= state.playback.next_tick {
         state.playback.next_tick = clock + 0.2;
         tx.wake_after(std::time::Duration::from_millis(200));
     }
     changed
+}
+
+/// Count down to the next episode while the end card shows.
+fn poll_end_card(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+    if !state.playback.ended || state.playback.countdown_until <= 0.0 {
+        return false;
+    }
+    state.playback.countdown_seconds = (state.playback.countdown_until - clock).max(0.0);
+    if clock >= state.playback.countdown_until {
+        if let Some(next) = state.playback.next_episode.clone() {
+            crate::screens::player::open_episode(state, &next);
+            return true;
+        }
+    }
+    tx.wake_after(std::time::Duration::from_millis(200));
+    true
+}
+
+/// Apply one action from the OS media controls (media keys, lock screen).
+fn apply_media_action(state: &mut State, player: &rune::Player) -> bool {
+    let action = crate::hls::take_media_action();
+    let (verb, value) = action.split_once(':').unwrap_or((action.as_str(), ""));
+    let value = value.parse::<f64>().unwrap_or(0.0);
+    match verb {
+        "play" => player.play(),
+        "pause" => {
+            player.pause();
+            crate::screens::player::save(state);
+        }
+        "skip" => crate::screens::player::seek_to(state, state.playback.position + value),
+        "seek" => crate::screens::player::seek_to(state, value),
+        _ => return false,
+    }
+    true
 }
 
 /// Global keyboard shortcuts. Command/Ctrl chords avoid colliding with typing.

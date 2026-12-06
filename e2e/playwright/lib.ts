@@ -93,12 +93,13 @@ export async function playFirstFromHome(page: Page) {
   await page.mouse.click(POSTER[0].x, POSTER[0].y);
   await page.waitForTimeout(500);
   await page.mouse.click(524, 311);
-  await expect.poll(() => page.evaluate(() => !!document.querySelector("video"))).toBe(true);
+  await expect.poll(() => page.evaluate(() => !!(window as any).__onerarrtVideo)).toBe(true);
 }
 
 export const video = (page: Page) =>
   page.evaluate(() => {
-    const v = document.querySelector("video");
+    // Rune's Player keeps its <video> out of the DOM; the app publishes it here.
+    const v = (window as any).__onerarrtVideo as HTMLVideoElement | undefined;
     return v && { t: v.currentTime, paused: v.paused, d: v.duration, rate: v.playbackRate, rs: v.readyState, ended: v.ended, src: v.currentSrc };
   });
 

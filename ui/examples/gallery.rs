@@ -6,17 +6,20 @@
 //! Keep this in sync by hand: AGENTS.md requires any new shared component, or any visual
 //! change to an existing one, to be reflected here too.
 
-use onerarrt_ui::components;
 use onerarrt_ui::theme::{self, tokens};
+use onerarrt_ui::{components, icons};
 use rune::{Cx, El, ScrollSpec, TextEdit, col, row};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Card, Divider, Field, Kit, Progress,
-    SegmentedControl, Select, SelectAppearance, Slider, TextInput, root,
+    Badge, BadgeVariant, Button, ButtonVariant, Card, ControlSize, Divider, Field, IconButton,
+    IconButtonVariant, Kit, Menu, MenuEntry, MenuItem, Placement, Progress, SegmentedControl,
+    Select, SelectAppearance, Slider, TextInput, root,
 };
 
 struct State {
     name: TextEdit,
     view_mode: usize,
+    menu_open: bool,
+    submenu_open: bool,
 }
 
 impl Default for State {
@@ -24,6 +27,8 @@ impl Default for State {
         Self {
             name: TextEdit::new(""),
             view_mode: 0,
+            menu_open: false,
+            submenu_open: false,
         }
     }
 }
@@ -75,6 +80,61 @@ fn badge_row(kit: &Kit) -> El {
                 .variant(BadgeVariant::Subtle)
                 .build(kit),
         )
+}
+
+/// The player's icon buttons, as they sit on the picture.
+fn player_icons(kit: &Kit) -> El {
+    let mut group = row()
+        .gap(8.0)
+        .padding(8.0)
+        .fill(rune::Color::BLACK.alpha(0.6));
+    for (icon, label) in [
+        (&icons::PLAY, "Play"),
+        (&icons::PAUSE, "Pause"),
+        (&icons::STOP, "Stop"),
+        (&icons::VOLUME, "Mute"),
+        (&icons::MUTED, "Unmute"),
+        (&icons::GEAR, "Options"),
+        (&icons::PIP, "Picture-in-Picture"),
+        (&icons::FULLSCREEN, "Fullscreen"),
+        (&icons::EXIT_FULLSCREEN, "Exit fullscreen"),
+    ] {
+        group = group.child(
+            IconButton::new(icon)
+                .variant(IconButtonVariant::Ghost)
+                .control_size(ControlSize::Large)
+                .label(label)
+                .on_press(|_: &mut State| {})
+                .build(kit),
+        );
+    }
+    group
+}
+
+/// An icon button opening a menu of checked choices in a submenu, as the player's gear does.
+fn gear_menu(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
+    let choices = ["auto", "1080p", "720p"]
+        .into_iter()
+        .map(|choice| MenuEntry::item(MenuItem::new(choice).checked(choice == "auto")))
+        .collect();
+    Menu::new("demo-gear")
+        .trigger(
+            IconButton::new(&icons::GEAR)
+                .label("Options")
+                .expanded(state.menu_open)
+                .on_press(|s: &mut State| s.menu_open = !s.menu_open)
+                .build(kit),
+        )
+        .placement(Placement::BottomStart)
+        .item(
+            MenuItem::new("Quality")
+                .badge("auto")
+                .submenu(choices, state.submenu_open)
+                .on_submenu(|s: &mut State, open| s.submenu_open = open),
+        )
+        .open(state.menu_open)
+        .on_close(|s: &mut State| s.menu_open = false)
+        .build(kit, layer)
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -163,6 +223,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         ))
         .child(story(&kit, "Buttons", button_row(&kit)))
         .child(story(&kit, "Badges", badge_row(&kit)))
+        .child(story(&kit, "Player icons", player_icons(&kit)))
+        .child(story(&kit, "Gear menu", gear_menu(state, &kit, &mut layer)))
         .child(story(&kit, "Fields", fields))
         .child(story(&kit, "Progress", progress))
         .child(story(&kit, "Segmented control", segmented))
