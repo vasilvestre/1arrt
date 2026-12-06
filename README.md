@@ -83,6 +83,7 @@ onerarrt mcp serve
 - JSON: `/api/v1/*` (indexers, search, downloads, requests, metadata, confirmations, profiles).
 - Jellyfin-compatible: `/System/Info`, `/Users/AuthenticateByName`, `/Items`, `/Videos/{id}/master.m3u8`, and the rest under `/`.
 - Health: `/healthz`, `/readyz`. Metrics: `/metrics`.
+- Events: `GET /api/v1/events` is a Server-Sent Events stream (the web UI uses it; `curl -N` works too). Each connection starts with `event: server` and `{"instance": "..."}`, an id that changes whenever the process restarts, so clients notice a restart when they reconnect. `event: scan` carries scan progress (`files_seen`, `files_changed`, `status`, `message`). `event: library` means a scan ended or events were missed: refetch `/api/v1/items`. Needs the `media` feature.
 
 ## Remote access
 

@@ -65,6 +65,7 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 
 - REST endpoints: `/System/Info`, `/Users/AuthenticateByName`, `/Items`, `/Videos/{id}/master.m3u8`, images, sessions, playback reporting. `/System/Info` reports `12.4.0` so clients do not show an update alert; override with `ONERARRT_JELLYFIN_VERSION`.
 - WebSocket: `/socket` for session and library events.
+- SSE: `/api/v1/events` for the web UI (`server`, `scan`, `library` events; see README, API section).
 - Emby-compatible subset for Emby clients.
 - Goal: Jellyfin/Emby clients (web, mobile, TV) work unchanged. Status: the adapter contract is tested. No real client has been run yet, so the client matrix is blocked.
 
