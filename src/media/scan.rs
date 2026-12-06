@@ -135,7 +135,7 @@ pub async fn run_with_progress(
                  ON CONFLICT(path) DO UPDATE SET
                    id=excluded.id, kind=excluded.kind, title=excluded.title, year=excluded.year,
                    size=excluded.size, mtime=excluded.mtime, content_hash=excluded.content_hash,
-                   metadata_json=excluded.metadata_json, updated_at=datetime('now')",
+                   metadata_json=COALESCE(excluded.metadata_json, media_items.metadata_json), updated_at=datetime('now')",
             )
             .bind(item.id.to_string())
             .bind(format!("{:?}", item.kind))

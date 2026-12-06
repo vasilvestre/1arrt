@@ -1,7 +1,7 @@
 //! The series page: every episode on disk, by season, with what was watched.
 
 use crate::catalog::{self, Series};
-use crate::screens::detail::{back_button, mark_watched, play_buttons};
+use crate::screens::detail::{back_button, mark_watched, play_buttons, poster};
 use crate::{LibraryItem, State, components, format_time};
 use rune::{Cx, El, TextStyle, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -46,10 +46,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .build(kit),
     );
 
-    let mut page = col()
-        .w_full()
-        .gap(24.0)
-        .child(back_button(state, kit))
+    let header = col()
+        .grow(1.0)
+        .gap(20.0)
         .child(
             col()
                 .gap(4.0)
@@ -65,6 +64,17 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 ),
         )
         .child(actions);
+    let mut page = col()
+        .w_full()
+        .gap(24.0)
+        .child(back_button(state, kit))
+        .child(
+            row()
+                .w_full()
+                .gap(32.0)
+                .child(poster(kit, &series.name, state.poster(series.episodes[0])))
+                .child(header),
+        );
     for season in series.seasons() {
         page = page.child(season_block(state, kit, &series, season));
     }

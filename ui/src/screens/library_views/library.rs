@@ -1,8 +1,9 @@
 use crate::catalog::{self, Entry};
 use crate::screens::home::entry_card;
-use crate::{State, components};
-use rune::{Cx, El, col, row, text};
+use crate::{MetadataRow, State, components};
+use rune::{Cx, El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
+use std::time::Duration;
 
 const FILTERS: [&str; 5] = ["All", "Movies", "Series", "Anime", "Music"];
 const MODES: [&str; 5] = ["all", "future", "first", "latest", "none"];
@@ -28,6 +29,10 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
 
     let search = TextInput::new(&state.library_query)
         .on_edit(|s: &mut State| &mut s.library_query)
+        .on_change(|s: &mut State, tx: &mut Tx| {
+            s.remote_dirty = true;
+            tx.wake_after(Duration::ZERO);
+        })
         .placeholder("Search the library")
         .label("Search the library")
         .width(Some(280.0))
@@ -81,7 +86,11 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         body = body.child(bulk_bar(state, kit));
     }
 
+    let remote = remote_section(state, kit, &entries);
     if entries.is_empty() {
+        if let Some(remote) = remote {
+            return body.child(remote);
+        }
         let (title, message) = if state.library.is_empty() {
             (
                 "No media yet",
@@ -97,9 +106,198 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             Entry::Item(item) => &item.id,
             Entry::Series(series) => &series.episodes[0].id,
         };
-        entry_card(kit, entry, state.selected_items.contains(first))
+        entry_card(state, kit, entry, state.selected_items.contains(first))
     });
-    body.child(row().w_full().flex_wrap().gap(16.0).children(cards))
+    body = body.child(row().w_full().flex_wrap().gap(16.0).children(cards));
+    match remote {
+        Some(remote) => body.child(remote),
+        None => body,
+    }
+}
+
+/// How long typing must pause before the Library search also asks TMDB.
+const REMOTE_DELAY: f64 = 0.4;
+
+/// Run the TMDB search once typing in the Library search has paused. Called from `poll`.
+pub fn poll_remote_search(state: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    if std::mem::take(&mut state.remote_dirty) {
+        state.remote_due = Some(clock + REMOTE_DELAY);
+    }
+    let Some(due) = state.remote_due else {
+        return false;
+    };
+    if clock < due {
+        tx.wake_after(Duration::from_secs_f64(due - clock));
+        return false;
+    }
+    state.remote_due = None;
+    remote_search(state);
+    true
+}
+
+/// Search TMDB movies and series for the Library query. Answers to an older query are
+/// dropped.
+fn remote_search(state: &mut State) {
+    let query = state.library_query.text.trim().to_string();
+    if query == state.remote_query {
+        return;
+    }
+    state.remote_results.clear();
+    state.remote_query = query.clone();
+    if query.chars().count() < 2 || !state.caps.tmdb {
+        return;
+    }
+    for kind in ["movie", "series"] {
+        let asked = query.clone();
+        crate::client::spawn_get(
+            &format!("metadata/{kind}/search?q={}", urlencode(&query)),
+            move |s, body| {
+                if s.remote_query != asked {
+                    return;
+                }
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+                    return;
+                };
+                let Some(items) = value.as_array() else {
+                    return;
+                };
+                s.remote_results
+                    .extend(crate::parse_metadata(&items[..items.len().min(12)], kind));
+            },
+        );
+    }
+}
+
+/// TMDB titles matching the search that the library does not have, Seerr style: poster,
+/// year, and a Request button that asks the download pipeline for it.
+fn remote_section(state: &State, kit: &Kit, found: &[Entry]) -> Option<El> {
+    if !state.caps.tmdb || !matches!(state.library_filter.as_str(), "All" | "Movies" | "Series") {
+        return None;
+    }
+    let owned = |row: &MetadataRow| {
+        found
+            .iter()
+            .any(|entry| entry.title().eq_ignore_ascii_case(&row.title))
+    };
+    let cards: Vec<El> = state
+        .remote_results
+        .iter()
+        .filter(|row| match state.library_filter.as_str() {
+            "Movies" => row.kind == "movie",
+            "Series" => row.kind == "series",
+            _ => true,
+        })
+        .filter(|row| !owned(row))
+        .map(|row| remote_card(state, kit, row))
+        .collect();
+    if cards.is_empty() {
+        return None;
+    }
+    Some(
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(components::section_title(kit, "Not in your library"))
+            .child(row().w_full().flex_wrap().gap(16.0).children(cards)),
+    )
+}
+
+fn remote_card(state: &State, kit: &Kit, item: &MetadataRow) -> El {
+    let caption = match item.year {
+        Some(year) => format!("{year} · {}", kind_label(&item.kind)),
+        None => kind_label(&item.kind).to_string(),
+    };
+    let status = state
+        .requests
+        .iter()
+        .find(|r| r.title.eq_ignore_ascii_case(&item.title) && r.year == item.year)
+        .map(|r| r.status.clone());
+    let card = components::media_card(
+        kit,
+        &item.title,
+        caption,
+        false,
+        item.poster_url.as_deref(),
+        |_: &mut State| {},
+    );
+    // Requests go through the *arr pipeline; a media-only build only shows what exists.
+    if !state.caps.arr {
+        return card;
+    }
+    let action = match status {
+        Some(status) => text(request_label(&status))
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
+        None => {
+            let body = serde_json::json!({
+                "title": item.title,
+                "year": item.year,
+                "kind": item.kind,
+            })
+            .to_string();
+            Button::new("Request")
+                .variant(ButtonVariant::Submit)
+                .on_press(move |_: &mut State| request(body.clone()))
+                .build(kit)
+        }
+    };
+    col()
+        .w(components::CARD_W)
+        .gap(8.0)
+        .child(card)
+        .child(action)
+}
+
+/// Create a request and approve it straight away: the person searching is the one who
+/// decides here, so the pipeline starts looking for a release at once.
+fn request(body: String) {
+    crate::client::spawn_post_json("requests", body, |s, resp| {
+        let id = serde_json::from_str::<serde_json::Value>(&resp)
+            .ok()
+            .and_then(|value| value["id"].as_i64());
+        let Some(id) = id else {
+            s.status = format!("request failed: {resp}");
+            return;
+        };
+        crate::client::spawn_get("requests", |s, body| crate::apply_requests(s, &body));
+        crate::client::spawn_post_json(
+            &format!("requests/{id}/approve"),
+            "{}".to_string(),
+            |_, _| {
+                crate::client::spawn_get("requests", |s, body| crate::apply_requests(s, &body));
+            },
+        );
+    });
+}
+
+fn kind_label(kind: &str) -> &'static str {
+    if kind == "series" { "Series" } else { "Movie" }
+}
+
+fn request_label(status: &str) -> String {
+    match status {
+        "pending" => "Requested".to_string(),
+        "approved" => "Searching for a release".to_string(),
+        "available" => "Downloading".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn urlencode(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_string()
+            } else {
+                let mut buf = [0u8; 4];
+                c.encode_utf8(&mut buf)
+                    .bytes()
+                    .map(|b| format!("%{b:02X}"))
+                    .collect()
+            }
+        })
+        .collect()
 }
 
 /// Monitor mode buttons for the selected items.

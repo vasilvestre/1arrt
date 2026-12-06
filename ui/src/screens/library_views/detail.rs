@@ -1,5 +1,5 @@
 use crate::{LibraryItem, State, components, format_time};
-use rune::{Cx, El, TextStyle, col, el, row, text};
+use rune::{Cx, El, SurfaceFit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 const MODES: [&str; 5] = ["all", "future", "first", "latest", "none"];
@@ -124,7 +124,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             row()
                 .w_full()
                 .gap(32.0)
-                .child(poster(kit, item))
+                .child(poster(kit, &item.title, state.poster(item)))
                 .child(info),
         );
     if state.caps.arr {
@@ -182,14 +182,15 @@ fn manage_section(kit: &Kit, item: &LibraryItem) -> El {
         .child(modes)
 }
 
-fn poster(kit: &Kit, item: &LibraryItem) -> El {
-    let initial = item
-        .title
+/// A large poster, over the initial while it loads or when there is none.
+pub fn poster(kit: &Kit, title: &str, url: Option<String>) -> El {
+    let initial = title
         .chars()
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_default();
-    el().w(200.0)
+    let picture = el()
+        .w(200.0)
         .h(300.0)
         .radius(kit.radius.lg)
         .fill(kit.c.layer_02)
@@ -200,5 +201,9 @@ fn poster(kit: &Kit, item: &LibraryItem) -> El {
             text(initial)
                 .font(TextStyle::new(56.0, 700.0))
                 .color(kit.c.text_faint),
-        )
+        );
+    match url {
+        Some(url) => picture.web_image_fit(url, SurfaceFit::Fill),
+        None => picture,
+    }
 }

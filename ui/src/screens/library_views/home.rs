@@ -25,13 +25,13 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 Some(episode) => format!("S{} E{episode} · {at}", item.season_number()),
                 None => at,
             };
-            play_card(kit, item, caption)
+            play_card(state, kit, item, caption)
         })
         .collect();
     let next: Vec<El> = catalog::next_up(&state.library)
         .into_iter()
         .take(12)
-        .map(|item| play_card(kit, item, item.episode_label()))
+        .map(|item| play_card(state, kit, item, item.episode_label()))
         .collect();
 
     // Recently added files, with a series shown once however many episodes arrived.
@@ -53,6 +53,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             &title,
             caption,
             false,
+            state.poster(item).as_deref(),
             move |s: &mut State| s.open_item(id.clone()),
         ));
     }
@@ -75,7 +76,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         let all: Vec<El> = catalog::entries(&state.library)
             .iter()
             .take(18)
-            .map(|entry| entry_card(kit, entry, false))
+            .map(|entry| entry_card(state, kit, entry, false))
             .collect();
         body = body.child(shelf(kit, &t("Library"), all));
     }
@@ -83,16 +84,22 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
 }
 
 /// A card that starts playback of `item` when pressed.
-fn play_card(kit: &Kit, item: &LibraryItem, caption: String) -> El {
+fn play_card(state: &State, kit: &Kit, item: &LibraryItem, caption: String) -> El {
     let title = item.series_name().unwrap_or_else(|| item.title.clone());
     let id = item.id.clone();
-    media_card(kit, &title, caption, false, move |s: &mut State| {
-        crate::screens::player::open(s, id.clone())
-    })
+    let poster = state.poster(item);
+    media_card(
+        kit,
+        &title,
+        caption,
+        false,
+        poster.as_deref(),
+        move |s: &mut State| crate::screens::player::open(s, id.clone()),
+    )
 }
 
 /// The card for a library entry: a movie opens its page, a series its episode list.
-pub fn entry_card(kit: &Kit, entry: &Entry, selected: bool) -> El {
+pub fn entry_card(state: &State, kit: &Kit, entry: &Entry, selected: bool) -> El {
     let (id, caption) = match entry {
         Entry::Item(item) => (item.id.clone(), item.caption()),
         Entry::Series(series) => {
@@ -117,6 +124,7 @@ pub fn entry_card(kit: &Kit, entry: &Entry, selected: bool) -> El {
         entry.title(),
         caption,
         selected,
+        state.poster(entry.first()).as_deref(),
         move |s: &mut State| {
             if s.library_selecting {
                 crate::screens::library::toggle_selection(s, &id);

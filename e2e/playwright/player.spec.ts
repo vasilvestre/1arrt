@@ -32,7 +32,7 @@ async function play(page: Page, which = 0, seen: string[] = []) {
   if (which === 0) return playMovie(page, seen);
   const pilot = (await items()).find((i) => i.title.includes("S01E01"))!;
   await boot(page, `?screen=Seasons&item=${pilot.id}`, seen);
-  await page.mouse.click(600, which === 1 ? 277 : 337);
+  await page.mouse.click(600, which === 1 ? 468 : 528);
   await expect.poll(() => page.evaluate(() => !!(window as any).__onerarrtVideo)).toBe(true);
 }
 

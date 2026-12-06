@@ -374,3 +374,53 @@ async fn tvdb_search_provider() {
         std::env::remove_var("ONERARRT_TVDB_BASE_URL");
     }
 }
+
+#[tokio::test]
+async fn item_poster_is_looked_up_once_then_served_from_the_saved_match() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(SEARCH_MOVIE_JSON, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/w342/poster.jpg"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("JPEG", "image/jpeg"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
+         VALUES ('m1', 'Movie', 'The Matrix (1999)', NULL, '/movies/The Matrix (1999)/The Matrix (1999).mkv', 1, '2024-01-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_image_base(server.uri());
+    state.tmdb = Some(Arc::new(provider));
+    let app = router_with_state(state);
+
+    for _ in 0..2 {
+        let response = app
+            .clone()
+            .oneshot(get("/api/v1/items/m1/poster"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&bytes[..], b"JPEG");
+    }
+    let saved: String = sqlx::query_scalar("SELECT metadata_json FROM media_items WHERE id = 'm1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["tmdb_id"], 603);
+}

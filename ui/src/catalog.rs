@@ -16,6 +16,21 @@ impl Entry<'_> {
             Entry::Series(series) => &series.name,
         }
     }
+
+    /// The file that stands for this tile: the movie, or the first episode.
+    pub fn first(&self) -> &LibraryItem {
+        match self {
+            Entry::Item(item) => item,
+            Entry::Series(series) => series.episodes[0],
+        }
+    }
+}
+
+/// The poster the server finds for `item`. Episodes of one series share it, so it is asked
+/// through the series' first episode and the series is looked up once.
+pub fn poster_of(items: &[LibraryItem], item: &LibraryItem) -> String {
+    let id = series_of(items, &item.id).map_or(&item.id, |series| &series.episodes[0].id);
+    format!("/api/v1/items/{id}/poster")
 }
 
 /// The episodes of one series, in season and episode order.

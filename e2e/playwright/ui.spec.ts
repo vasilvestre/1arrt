@@ -84,6 +84,39 @@ test("library filters and search narrow the grid", async ({ page, own: _ }) => {
   await expect.poll(async () => (await filled(0)) && !(await filled(1)), { message: "search keeps the series" }).toBe(true);
 });
 
+// TMDB is faked in the page: the test server has no API key.
+const RED_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64");
+
+test("library cards show posters and a search offers TMDB titles to request", async ({ page, own: _ }) => {
+  await page.route("**/fake-poster.png", (r) => r.fulfill({ contentType: "image/png", body: RED_PNG }));
+  await page.route("**/api/v1/metadata/movie/search*", (r) =>
+    r.fulfill({ json: [{ title: "Dune", year: 2021, overview: "", poster: { url: "/fake-poster.png" }, ids: { tmdb: 1 } }] }),
+  );
+  await page.route("**/api/v1/metadata/series/search*", (r) => r.fulfill({ json: [] }));
+  await page.route("**/api/v1/items/*/poster", (r) => r.fulfill({ contentType: "image/png", body: RED_PNG }));
+  await page.route("**/api/v1/capabilities", async (r) => {
+    const json = await (await r.fetch()).json();
+    await r.fulfill({ json: { ...json, tmdb_configured: true } });
+  });
+  const seen: string[] = [];
+  await boot(page, "?screen=Library", seen);
+  // Library cards carry their poster too.
+  await expect.poll(() => page.locator('img[data-rune-web-image][src*="/poster"]').count()).toBe(2);
+  await page.mouse.click(400, 127); // search field
+  await page.keyboard.type("dune");
+  await away(page);
+  // The poster loads over the result card.
+  const poster = page.locator('img[data-rune-web-image][src$="/fake-poster.png"]');
+  await expect.poll(() => poster.evaluate((img: HTMLImageElement) => img.naturalWidth).catch(() => 0), { message: "TMDB poster shown" }).toBe(1);
+  const before = await stable(page);
+  await page.mouse.click(342, 479); // Request
+  await expect.poll(() => seen.filter((s) => /POST \/api\/v1\/requests(\/\d+\/approve)?$/.test(s)).length).toBe(2);
+  const requests = await (await fetch(`${base()}/api/v1/requests`)).json();
+  expect(requests.map((r: { title: string; kind: string }) => [r.title, r.kind])).toContainEqual(["Dune", "movie"]);
+  await away(page);
+  await changed(page, before, "the button turns into the request status");
+});
+
 // A private server: other tests play media, which changes Home and the card captions.
 test("Select mode shows the bulk actions and clearing hides them", async ({ page, own: _ }) => {
   await boot(page, "?screen=Library");
@@ -125,9 +158,9 @@ test("a series opens its episode list; watching marks the episode on the server"
   const pilot = (await items()).find((i) => i.title.includes("S01E01"))!;
   await page.mouse.click(POSTER[1].x, POSTER[1].y);
   await expect.poll(() => page.url()).toContain("screen=Seasons");
-  await page.mouse.click(1096, 277); // Mark watched, on the pilot row
+  await page.mouse.click(1096, 468); // Mark watched, on the pilot row
   await expect.poll(async () => (await items()).find((i: any) => i.id === pilot.id) as any).toMatchObject({ watched: true });
-  await page.mouse.click(1096, 277); // Mark unwatched
+  await page.mouse.click(1096, 468); // Mark unwatched
   await expect.poll(async () => (await items()).find((i: any) => i.id === pilot.id) as any).toMatchObject({ watched: false });
 });
 

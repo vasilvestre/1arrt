@@ -246,6 +246,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         "Test Movie",
                         "Resume at 12:04",
                         false,
+                        None,
                         |_: &mut State| {},
                     ),
                     components::media_card(
@@ -253,6 +254,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         "Test Show",
                         "3 / 8 watched",
                         false,
+                        None,
                         |_: &mut State| {},
                     ),
                     components::media_card(
@@ -260,6 +262,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         "Selected",
                         "Bulk selection",
                         true,
+                        None,
                         |_: &mut State| {},
                     ),
                 ],

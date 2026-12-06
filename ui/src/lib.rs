@@ -91,6 +91,8 @@ pub struct Caps {
     pub arr: bool,
     pub platform: bool,
     pub rrffmpeg: bool,
+    /// A TMDB key is set: posters and title searches can be asked for.
+    pub tmdb: bool,
 }
 
 impl Default for Caps {
@@ -102,6 +104,8 @@ impl Default for Caps {
             arr: true,
             platform: true,
             rrffmpeg: true,
+            // Off until the server says so: posters would only answer errors.
+            tmdb: false,
         }
     }
 }
@@ -139,6 +143,8 @@ pub struct MetadataRow {
     pub overview: String,
     pub poster_url: Option<String>,
     pub tmdb_id: Option<i64>,
+    /// `movie` or `series`, as `/requests` takes it.
+    pub kind: String,
 }
 
 /// One filename match waiting for a human decision.
@@ -656,6 +662,7 @@ pub fn apply_capabilities(state: &mut State, body: &str) {
         arr: flag("arr"),
         platform: flag("platform"),
         rrffmpeg: flag("rrffmpeg"),
+        tmdb: value["tmdb_configured"].as_bool().unwrap_or(false),
     };
     if !state.available(state.screen) {
         state.screen = Screen::Home;
@@ -691,7 +698,13 @@ pub fn apply_metadata_results(state: &mut State, body: &str) {
             .to_string();
         return;
     };
-    state.discover_results = items
+    state.discover_results = parse_metadata(items, &state.discover_kind);
+    state.status = format!("{} metadata results", state.discover_results.len());
+}
+
+/// Rows of a `/metadata/{kind}/search` answer.
+pub fn parse_metadata(items: &[serde_json::Value], kind: &str) -> Vec<MetadataRow> {
+    items
         .iter()
         .map(|item| MetadataRow {
             title: item["title"].as_str().unwrap_or("Untitled").to_string(),
@@ -699,9 +712,9 @@ pub fn apply_metadata_results(state: &mut State, body: &str) {
             overview: item["overview"].as_str().unwrap_or_default().to_string(),
             poster_url: item["poster"]["url"].as_str().map(str::to_string),
             tmdb_id: item["ids"]["tmdb"].as_i64(),
+            kind: kind.to_string(),
         })
-        .collect();
-    state.status = format!("{} metadata results", state.discover_results.len());
+        .collect()
 }
 
 /// Fill the confirmation list from `/api/v1/confirmations`.
@@ -1099,6 +1112,14 @@ pub struct State {
     pub search_query: String,
     pub search_results: Vec<ReleaseRow>,
     pub discover_results: Vec<MetadataRow>,
+    /// TMDB titles matching the Library search, offered to request.
+    pub remote_results: Vec<MetadataRow>,
+    /// The query `remote_results` answers.
+    pub remote_query: String,
+    /// Set by each keystroke in the Library search; `poll` turns it into `remote_due`.
+    pub remote_dirty: bool,
+    /// Clock time at which the TMDB search runs, once typing has paused.
+    pub remote_due: Option<f64>,
     pub discover_kind: String,
     pub confirmations: Vec<ConfirmationRow>,
     pub requests: Vec<RequestRow>,
@@ -1201,6 +1222,10 @@ impl Default for State {
             search_query: String::new(),
             search_results: Vec::new(),
             discover_results: Vec::new(),
+            remote_results: Vec::new(),
+            remote_query: String::new(),
+            remote_dirty: false,
+            remote_due: None,
             discover_kind: "movie".to_string(),
             confirmations: Vec::new(),
             requests: Vec::new(),
@@ -1293,6 +1318,13 @@ impl Default for State {
 
 impl State {
     /// Open a movie's page, or its series page for an episode.
+    /// The poster for a library item, when TMDB can provide one.
+    pub fn poster(&self, item: &LibraryItem) -> Option<String> {
+        self.caps
+            .tmdb
+            .then(|| crate::catalog::poster_of(&self.library, item))
+    }
+
     pub fn open_item(&mut self, id: String) {
         let episode = self
             .library
@@ -1562,6 +1594,11 @@ fn disable_async_pipeline_warm() {
         &"createRenderPipelineAsync".into(),
         &wasm_bindgen::JsValue::UNDEFINED,
     );
+}
+
+fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+    let searched = crate::screens::library::poll_remote_search(state, clock, tx);
+    poll_player(state, clock, tx) || searched
 }
 
 /// Sample the web player's clock while it plays. The `<video>` element advances on its own, so
@@ -1844,7 +1881,7 @@ pub fn start() {
         }
     }
     let app = rune::App::new(rune::AppSpec {
-        poll: Some(poll_player),
+        poll: Some(poll),
         on_key: Some(shortcuts),
         ..rune::AppSpec::new("onerarrt", (1200.0, 800.0), State::default, view)
     });

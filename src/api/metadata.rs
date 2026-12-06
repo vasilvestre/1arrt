@@ -334,6 +334,11 @@ pub(crate) async fn image_proxy(
     if !allowed.clone().any(|prefix| url.starts_with(prefix)) {
         return Err(ApiError::bad_request("image url is not allowed"));
     }
+    fetch_image(url).await
+}
+
+/// Fetch an image and serve it with a long cache lifetime: TMDB image URLs never change.
+async fn fetch_image(url: &str) -> Result<Response, ApiError> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|e| ApiError::bad_request(format!("invalid image url: {e}")))?;
     let resp = reqwest::get(parsed)
@@ -366,6 +371,76 @@ pub(crate) async fn image_proxy(
         bytes,
     )
         .into_response())
+}
+
+/// The series folder of an episode file: its parent, or the one above a `Season 01`,
+/// `S01` or `Specials` folder. Same rule as the web UI's grouping.
+#[cfg(feature = "media")]
+fn series_folder(path: &str) -> Option<String> {
+    let mut folders = std::path::Path::new(path)
+        .ancestors()
+        .skip(1)
+        .filter_map(|dir| dir.file_name())
+        .map(|name| name.to_string_lossy().to_string());
+    let parent = folders.next()?;
+    let lower = parent.to_lowercase();
+    let season = lower.starts_with("season")
+        || lower == "specials"
+        || (lower.starts_with('s') && lower[1..].chars().all(|c| c.is_ascii_digit()));
+    if season { folders.next() } else { Some(parent) }
+}
+
+/// `GET /api/v1/items/{id}/poster`: the item's TMDB poster. The first request looks the
+/// title up (the series folder for an episode) and remembers the match in
+/// `metadata_json`, including "no poster", so TMDB is asked once per item.
+#[cfg(feature = "media")]
+pub(crate) async fn item_poster(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let pool = db_pool(&state)?;
+    let row = sqlx::query("SELECT kind, title, path, metadata_json FROM media_items WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+        .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
+    let mut meta: serde_json::Value = row
+        .try_get::<String, _>("metadata_json")
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if meta.get("poster_url").is_none() {
+        let client = tmdb(&state)?;
+        let kind: String = row.get("kind");
+        let series = kind.eq_ignore_ascii_case("series") || kind.eq_ignore_ascii_case("anime");
+        let name = if series {
+            series_folder(&row.get::<String, _>("path"))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| row.get("title"));
+        let query = MatchQuery::parse(&name);
+        let found = if series {
+            client.search_series(&query.title, query.year).await?
+        } else {
+            client.search_movie(&query.title, query.year).await?
+        };
+        let best = found.into_iter().next();
+        meta["tmdb_id"] = json!(best.as_ref().and_then(|c| c.ids.tmdb));
+        meta["poster_url"] = json!(best.and_then(|c| c.poster).and_then(|p| p.url));
+        sqlx::query("UPDATE media_items SET metadata_json = ? WHERE id = ?")
+            .bind(meta.to_string())
+            .bind(&id)
+            .execute(pool)
+            .await
+            .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    }
+    match meta["poster_url"].as_str() {
+        Some(url) => fetch_image(url).await,
+        None => Err(ApiError::not_found("no poster for this item")),
+    }
 }
 
 #[derive(Deserialize)]

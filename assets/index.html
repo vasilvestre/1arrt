@@ -5,13 +5,24 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Rune</title>
-<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none}#status{font:16px system-ui;padding:24px}</style>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none}#status{font:16px system-ui;padding:24px}[data-rune-web-image][data-failed]{visibility:hidden}</style>
 <div id="status">Loading…</div>
 
+<script>
+// A picture that fails to load (no poster found) is hidden, so what the canvas draws
+// beneath it shows instead of the browser's broken-image icon.
+for (const [type, failed] of [['error', true], ['load', false]]) {
+    addEventListener(type, (event) => {
+        if (event.target instanceof HTMLImageElement && event.target.hasAttribute('data-rune-web-image')) {
+            event.target.toggleAttribute('data-failed', failed);
+        }
+    }, true);
+}
+</script>
 <script type="module">
-import init from './app.js?v=1796569368';
+import init from './app.js?v=1796572041';
 try {
-    await init({ module_or_path: './app_bg.wasm?v=1796569368' });
+    await init({ module_or_path: './app_bg.wasm?v=1796572041' });
     document.querySelector('#status').remove();
 } catch (error) {
     document.querySelector('#status').textContent = String(error);

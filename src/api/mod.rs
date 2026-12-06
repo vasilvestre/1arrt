@@ -655,6 +655,7 @@ pub fn router_with_state(state: AppState) -> Router {
                 get(metadata_season),
             )
             .route("/api/v1/metadata/match", post(metadata_match))
+            .route("/api/v1/items/{id}/poster", get(item_poster))
             .route("/api/v1/metadata/find", get(metadata_find))
             .route("/api/v1/metadata/tvdb/search", get(tvdb_search))
             .route("/api/v1/images", get(image_proxy))

@@ -106,6 +106,7 @@ Last updated: 2026-12-06.
 |---|---|---|
 | TMDB/TVDB/IMDb providers | Done | TMDB + TVDB search + `/metadata/find` + tests |
 | Images (poster/backdrop/logo) | Done | TMDB image proxy with allowlist + cache headers + test |
+| Library posters | Done | `GET /items/{id}/poster` matches the file on TMDB once, saves the match, serves the picture; series share their first episode's lookup + test |
 | Collections/playlists/genres/people | Done | collections/playlists + genre/person tables, Jellyfin items endpoints, tests |
 | Scan incremental/real-time watch | Done | polling watcher + `/api/v1/watch` + test |
 | Identify/manual match | Done | `/items/{id}/identify` + test |
@@ -152,6 +153,7 @@ Last updated: 2026-12-06.
 |---|---|---|
 | Request movie/series/season/episode | Done | season/episode fields + API + Seerr + test |
 | Approval workflow | Done | approve/decline + Seerr + tests |
+| Request from the library search | Done | Library search also asks TMDB once typing pauses; titles not on disk show their poster and a Request button (request + approve) + e2e |
 | Quotas | Done | table + API + enforcement + test |
 | Discovery (trending/popular) | Done | `/api/v1/discover` trending/popular + test |
 | Availability status | Done | Seerr `/media` status codes + test |

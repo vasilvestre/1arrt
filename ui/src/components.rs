@@ -1,7 +1,7 @@
 //! Shared presentation helpers for screen views.
 
 use crate::theme::tokens as t;
-use rune::{El, TextStyle, col, el, row, text};
+use rune::{El, SurfaceFit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 /// A page title with an optional subtitle, used at the top of every screen.
@@ -85,14 +85,15 @@ pub fn reload_banner<S: 'static>(kit: &Kit, on_reload: impl Fn(&mut S) + 'static
 /// Width of a poster tile on Home and Library; the picture is 2:3.
 pub const CARD_W: f32 = 140.0;
 
-/// A poster tile: a placeholder picture showing the title's initial, the title, and a
-/// caption such as the year or where to resume. Pressing it runs `on_press`. A
+/// A poster tile: the `poster` picture over a placeholder showing the title's initial,
+/// the title, and a caption such as the year or where to resume. Pressing it runs `on_press`. A
 /// `selected` tile gets an accent border, for bulk selection.
 pub fn media_card<S: 'static>(
     kit: &Kit,
     title: &str,
     caption: impl Into<String>,
     selected: bool,
+    poster: Option<&str>,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
     let initial = title
@@ -100,33 +101,37 @@ pub fn media_card<S: 'static>(
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_default();
+    let mut picture = el()
+        .w(CARD_W)
+        .h(CARD_W * 1.5)
+        .radius(kit.radius.lg)
+        .fill(kit.c.layer_03)
+        .border(
+            2.0,
+            if selected {
+                kit.c.bg_accent
+            } else {
+                kit.c.border_muted
+            },
+        )
+        .items_center()
+        .justify_center()
+        .child(
+            text(initial)
+                .font(TextStyle::new(40.0, 700.0))
+                .color(kit.c.text_faint),
+        );
+    // The picture sits above the letter, which shows while it loads or when there is none.
+    if let Some(url) = poster {
+        picture = picture.web_image_fit(url, SurfaceFit::Fill);
+    }
     col()
         .w(CARD_W)
         .gap(6.0)
         .role("button")
         .label(title.to_string())
         .on_press(on_press)
-        .child(
-            el().w(CARD_W)
-                .h(CARD_W * 1.5)
-                .radius(kit.radius.lg)
-                .fill(kit.c.layer_03)
-                .border(
-                    2.0,
-                    if selected {
-                        kit.c.bg_accent
-                    } else {
-                        kit.c.border_muted
-                    },
-                )
-                .items_center()
-                .justify_center()
-                .child(
-                    text(initial)
-                        .font(TextStyle::new(40.0, 700.0))
-                        .color(kit.c.text_faint),
-                ),
-        )
+        .child(picture)
         .child(
             text(title.to_string())
                 .font(kit.ty.text_small_medium)
