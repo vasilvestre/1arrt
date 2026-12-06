@@ -808,6 +808,8 @@ impl TranscodeSession {
         self.speed = speed;
         self.start_seconds = start.max(0.0);
         self.touch();
+        // Absolute outputs: a remote ffmpeg (rrffmpeg) maps paths but not the working dir.
+        let dir = std::path::absolute(&self.work_dir).unwrap_or_else(|_| self.work_dir.clone());
         let mut command = Command::new(ffmpeg::program());
         command
             .current_dir(&self.work_dir)
@@ -863,9 +865,9 @@ impl TranscodeSession {
                 // MSE player appends; native HLS support is no longer required.
                 "independent_segments+temp_file",
                 "-hls_segment_filename",
-                "seg_%05d.m4s",
-                "master.m3u8",
             ])
+            .arg(dir.join("seg_%05d.m4s"))
+            .arg(dir.join("master.m3u8"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1419,7 +1421,8 @@ impl PlaybackService {
 
     /// Wait for a session's first complete segment, then return its playlist path.
     pub async fn wait_playlist(&self, session_id: &str) -> Result<PathBuf, Error> {
-        for attempt in 0..100 {
+        // ponytail: 30 s fixed; a remote ffmpeg (rrffmpeg over SFTP) needs ~20 s for its first segment.
+        for attempt in 0..300 {
             if let Some(path) = self.session_playlist_path(session_id)
                 && Self::playlist_ready(&path)
             {
@@ -1699,6 +1702,11 @@ fn spawn_pacing(
             let Ok(mut sessions) = registry.lock() else {
                 continue;
             };
+            // Reap finished ffmpeg: a zombie keeps its pid alive, and rrffmpeg holds
+            // the remote host's slot for as long as that pid exists.
+            for session in sessions.values_mut() {
+                session.is_running();
+            }
             let ttl = session_ttl_seconds();
             let expired: Vec<String> = sessions
                 .iter()
