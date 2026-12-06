@@ -1,109 +1,128 @@
-use crate::{LibraryItem, State, components};
-use rune::{Cx, El, TextStyle, col, el, row, text};
+use crate::catalog::{self, Entry};
+use crate::components::{self, media_card, shelf};
+use crate::{LibraryItem, State, format_time, i18n};
+use rune::{Cx, El, col};
 use rune_kit::Kit;
-
-const GRID_POSTER_W: f32 = 128.0;
-const GRID_POSTER_H: f32 = 184.0;
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
-
-    let mut body = col().w_full().gap(24.0);
-
-    body = body.child(section_title(kit, "Recently added"));
-    if state.latest.is_empty() {
-        body = body.child(components::empty_state(
-            kit,
-            "Nothing added yet",
-            "Run a scan to populate recently added items.",
-        ));
-    } else {
-        let cards = state
-            .latest
-            .iter()
-            .take(12)
-            .map(|item| poster_card(kit, item, GRID_POSTER_W, GRID_POSTER_H));
-        body = body.child(
-            row()
-                .w_full()
-                .max_w(896.0)
-                .flex_wrap()
-                .gap(16.0)
-                .children(cards),
-        );
-    }
-
-    body = body.child(section_title(kit, "Library"));
     if state.library.is_empty() {
-        body = body.child(components::empty_state(
+        return components::empty_state(
             kit,
             "No media yet",
-            "Scan a library folder to populate the grid.",
-        ));
-    } else {
-        let cards = state
-            .library
-            .iter()
-            .take(12)
-            .map(|item| poster_card(kit, item, GRID_POSTER_W, GRID_POSTER_H));
-        body = body.child(
-            row()
-                .w_full()
-                .max_w(896.0)
-                .flex_wrap()
-                .gap(16.0)
-                .children(cards),
+            "Add a library folder in Settings, then run a scan from Tasks.",
         );
     }
+    let t = |key| i18n::t(state.lang, key);
 
+    // Started items play straight away, where the viewer stopped.
+    let resume: Vec<El> = catalog::continue_watching(&state.library)
+        .into_iter()
+        .take(12)
+        .map(|item| {
+            let at = format!("Resume at {}", format_time(item.resume_seconds));
+            let caption = match item.episode {
+                Some(episode) => format!("S{} E{episode} · {at}", item.season_number()),
+                None => at,
+            };
+            play_card(kit, item, caption)
+        })
+        .collect();
+    let next: Vec<El> = catalog::next_up(&state.library)
+        .into_iter()
+        .take(12)
+        .map(|item| play_card(kit, item, item.episode_label()))
+        .collect();
+
+    // Recently added files, with a series shown once however many episodes arrived.
+    let mut seen: Vec<String> = Vec::new();
+    let mut recent: Vec<El> = Vec::new();
+    for item in &state.latest {
+        let key = item.series_name().unwrap_or_else(|| item.id.clone());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let (title, caption) = match item.series_name() {
+            Some(series) => (series, item.episode_label()),
+            None => (item.title.clone(), item.caption()),
+        };
+        let id = item.id.clone();
+        recent.push(media_card(
+            kit,
+            &title,
+            caption,
+            false,
+            move |s: &mut State| s.open_item(id.clone()),
+        ));
+    }
+
+    let mut body = col().w_full().gap(32.0);
+    for (title, cards) in [
+        ("Continue watching", resume),
+        ("Next up", next),
+        ("Recently added", recent),
+    ] {
+        if !cards.is_empty() {
+            body = body.child(shelf(kit, &t(title), cards));
+        }
+    }
+
+    // A first visit has nothing to resume: show the library itself.
+    if catalog::continue_watching(&state.library).is_empty()
+        && catalog::next_up(&state.library).is_empty()
+    {
+        let all: Vec<El> = catalog::entries(&state.library)
+            .iter()
+            .take(18)
+            .map(|entry| entry_card(kit, entry, false))
+            .collect();
+        body = body.child(shelf(kit, &t("Library"), all));
+    }
     body
 }
 
-fn section_title(kit: &Kit, title: &str) -> El {
-    text(title.to_string())
-        .font(TextStyle::new(16.0, 600.0).lh(22.0))
-        .color(kit.c.text_base)
+/// A card that starts playback of `item` when pressed.
+fn play_card(kit: &Kit, item: &LibraryItem, caption: String) -> El {
+    let title = item.series_name().unwrap_or_else(|| item.title.clone());
+    let id = item.id.clone();
+    media_card(kit, &title, caption, false, move |s: &mut State| {
+        crate::screens::player::open(s, id.clone())
+    })
 }
 
-fn poster_card(kit: &Kit, item: &LibraryItem, width: f32, height: f32) -> El {
-    let initial = item
-        .title
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
-    let id = item.id.clone();
-    col()
-        .w(width)
-        .gap(8.0)
-        .on_press(move |s: &mut State| {
-            s.selected_item = Some(id.clone());
-            s.screen = crate::Screen::ItemDetail;
-        })
-        .child(
-            el().w(width)
-                .h(height)
-                .radius(8.0)
-                .fill(kit.c.layer_03)
-                .border(1.0, kit.c.border_muted)
-                .items_center()
-                .justify_center()
-                .child(
-                    text(initial)
-                        .font(TextStyle::new(40.0, 700.0))
-                        .color(kit.c.text_faint),
-                ),
-        )
-        .child(
-            text(item.title.clone())
-                .font(kit.ty.text_small_medium)
-                .color(kit.c.text_base)
-                .truncate(),
-        )
-        .child(
-            text(format!("{} / {}", item.kind, item.year_label()))
-                .font(kit.ty.text_xsmall)
-                .color(kit.c.text_muted)
-                .truncate(),
-        )
+/// The card for a library entry: a movie opens its page, a series its episode list.
+pub fn entry_card(kit: &Kit, entry: &Entry, selected: bool) -> El {
+    let (id, caption) = match entry {
+        Entry::Item(item) => (item.id.clone(), item.caption()),
+        Entry::Series(series) => {
+            let total = series.episodes.len();
+            let caption = match series.watched() {
+                0 => format!("{total} episodes"),
+                done if done == total => "Watched".to_string(),
+                done => format!("{done} / {total} watched"),
+            };
+            (series.episodes[0].id.clone(), caption)
+        }
+    };
+    let caption = match entry {
+        Entry::Item(item) if item.watched => format!("{caption} · Watched"),
+        Entry::Item(item) if item.in_progress() => {
+            format!("{caption} · {} in", format_time(item.resume_seconds))
+        }
+        _ => caption,
+    };
+    media_card(
+        kit,
+        entry.title(),
+        caption,
+        selected,
+        move |s: &mut State| {
+            if s.library_selecting {
+                crate::screens::library::toggle_selection(s, &id);
+            } else {
+                s.open_item(id.clone());
+            }
+        },
+    )
 }

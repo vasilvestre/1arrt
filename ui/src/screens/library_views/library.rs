@@ -1,173 +1,150 @@
-use crate::{LibraryItem, State, components};
-use rune::{Cx, El, TextStyle, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
-
-const POSTER_W: f32 = 128.0;
-const POSTER_H: f32 = 184.0;
+use crate::catalog::{self, Entry};
+use crate::screens::home::entry_card;
+use crate::{State, components};
+use rune::{Cx, El, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
 const FILTERS: [&str; 5] = ["All", "Movies", "Series", "Anime", "Music"];
 const MODES: [&str; 5] = ["all", "future", "first", "latest", "none"];
 
+/// Add or remove an item from the bulk selection. Selecting a series card selects
+/// every episode of it.
+pub fn toggle_selection(state: &mut State, id: &str) {
+    let ids: Vec<String> = match catalog::series_of(&state.library, id) {
+        Some(series) => series.episodes.iter().map(|e| e.id.clone()).collect(),
+        None => vec![id.to_string()],
+    };
+    if state.selected_items.iter().any(|selected| selected == id) {
+        state
+            .selected_items
+            .retain(|selected| !ids.contains(selected));
+    } else {
+        state.selected_items.extend(ids);
+    }
+}
+
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
 
+    let search = TextInput::new(&state.library_query)
+        .on_edit(|s: &mut State| &mut s.library_query)
+        .placeholder("Search the library")
+        .label("Search the library")
+        .width(Some(280.0))
+        .build(kit);
     let chips = FILTERS.iter().map(|label| {
         let filter = label.to_string();
-        let active = state.library_filter == *label;
-        let variant = if active {
-            ButtonVariant::Contrast
-        } else {
-            ButtonVariant::Ghost
-        };
         Button::new(*label)
-            .variant(variant)
+            .variant(if state.library_filter == *label {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Ghost
+            })
             .on_press(move |s: &mut State| s.library_filter = filter.clone())
             .build(kit)
     });
+    let mut toolbar = row()
+        .w_full()
+        .flex_wrap()
+        .gap(8.0)
+        .items_center()
+        .child(search)
+        .children(chips);
+    // Monitor modes belong to the *arr pipeline; a media-only build has nothing to bulk edit.
+    if state.caps.arr {
+        toolbar = toolbar.child(
+            Button::new(if state.library_selecting {
+                "Done"
+            } else {
+                "Select"
+            })
+            .variant(ButtonVariant::Outline)
+            .on_press(|s: &mut State| {
+                s.library_selecting = !s.library_selecting;
+                s.selected_items.clear();
+            })
+            .build(kit),
+        );
+    }
 
-    let filtered: Vec<&LibraryItem> = state
-        .library
-        .iter()
-        .filter(|item| matches_filter(item, &state.library_filter))
+    let query = state.library_query.text.clone();
+    let entries: Vec<Entry> = catalog::entries(&state.library)
+        .into_iter()
+        .filter(|entry| {
+            catalog::matches_kind(entry, &state.library_filter)
+                && catalog::matches_query(entry, &query)
+        })
         .collect();
 
-    let mut body = col()
-        .w_full()
-        .gap(24.0)
-        .child(row().gap(8.0).children(chips));
-
+    let mut body = col().w_full().gap(24.0).child(toolbar);
     if !state.selected_items.is_empty() {
-        let count = state.selected_items.len();
-        let mut mode_buttons = row().gap(8.0);
-        for mode in MODES {
-            let mode = mode.to_string();
-            let btn = Button::new(format!("Set {}", mode))
+        body = body.child(bulk_bar(state, kit));
+    }
+
+    if entries.is_empty() {
+        let (title, message) = if state.library.is_empty() {
+            (
+                "No media yet",
+                "Add a library folder in Settings, then run a scan from Tasks.",
+            )
+        } else {
+            ("Nothing found", "No title matches this search and filter.")
+        };
+        return body.child(components::empty_state(kit, title, message));
+    }
+    let cards = entries.iter().map(|entry| {
+        let first = match entry {
+            Entry::Item(item) => &item.id,
+            Entry::Series(series) => &series.episodes[0].id,
+        };
+        entry_card(kit, entry, state.selected_items.contains(first))
+    });
+    body.child(row().w_full().flex_wrap().gap(16.0).children(cards))
+}
+
+/// Monitor mode buttons for the selected items.
+fn bulk_bar(state: &State, kit: &Kit) -> El {
+    let mut modes = row().gap(8.0);
+    for mode in MODES {
+        let mode = mode.to_string();
+        modes = modes.child(
+            Button::new(format!("Set {mode}"))
                 .variant(ButtonVariant::Outline)
                 .on_press(move |s: &mut State| {
-                    let ids = s.selected_items.clone();
-                    let body = serde_json::json!({"ids": ids, "monitor_mode": mode}).to_string();
-                    let mode_clone = mode.clone();
+                    let body = serde_json::json!({"ids": s.selected_items, "monitor_mode": mode})
+                        .to_string();
+                    let mode = mode.clone();
                     crate::client::spawn_post_json("items/bulk", body, move |s, resp| {
                         if resp.contains("\"ok\"") {
                             for item in s.library.iter_mut() {
                                 if s.selected_items.contains(&item.id) {
-                                    item.monitor_mode = mode_clone.clone();
+                                    item.monitor_mode = mode.clone();
                                 }
                             }
                             s.selected_items.clear();
-                            s.status = format!("bulk update: {}", resp);
+                            s.status = format!("bulk update: {resp}");
                         } else {
-                            s.status = format!("bulk failed: {}", resp);
+                            s.status = format!("bulk failed: {resp}");
                         }
                     });
                 })
-                .build(kit);
-            mode_buttons = mode_buttons.child(btn);
-        }
-        let clear = Button::new("Clear selection")
-            .variant(ButtonVariant::Ghost)
-            .on_press(|s: &mut State| s.selected_items.clear())
-            .build(kit);
-        body = body.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(format!("{} selected", count))
-                        .font(kit.ty.body_medium)
-                        .color(kit.c.text_base),
-                )
-                .child(mode_buttons)
-                .child(clear),
+                .build(kit),
         );
     }
-
-    if filtered.is_empty() {
-        let (title, message) = if state.library.is_empty() {
-            (
-                "No media yet",
-                "Scan a library folder to populate the grid.",
-            )
-        } else {
-            ("No items", "No items match this filter.")
-        };
-        body = body.child(components::empty_state(kit, title, message));
-    } else {
-        let cards = filtered.iter().map(|item| {
-            let selected = state.selected_items.contains(&item.id);
-            poster_card(kit, item, selected)
-        });
-        body = body.child(
-            row()
-                .w_full()
-                .max_w(896.0)
-                .flex_wrap()
-                .gap(16.0)
-                .children(cards),
-        );
-    }
-
-    body
-}
-
-fn matches_filter(item: &LibraryItem, filter: &str) -> bool {
-    match filter {
-        "Movies" => item.kind.eq_ignore_ascii_case("movie"),
-        "Series" => item.kind.eq_ignore_ascii_case("series"),
-        "Anime" => item.kind.eq_ignore_ascii_case("anime"),
-        "Music" => item.kind.eq_ignore_ascii_case("music"),
-        _ => true,
-    }
-}
-
-fn poster_card(kit: &Kit, item: &LibraryItem, selected: bool) -> El {
-    let initial = item
-        .title
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
-    let id = item.id.clone();
-    let border = if selected {
-        kit.c.bg_accent
-    } else {
-        kit.c.border_muted
-    };
-    col()
-        .w(POSTER_W)
+    row()
+        .w_full()
         .gap(8.0)
-        .on_press(move |s: &mut State| {
-            s.selected_item = Some(id.clone());
-            if s.selected_items.contains(&id) {
-                s.selected_items.retain(|x| x != &id);
-            } else {
-                s.selected_items.push(id.clone());
-            }
-        })
+        .center_y()
         .child(
-            el().w(POSTER_W)
-                .h(POSTER_H)
-                .radius(8.0)
-                .fill(kit.c.layer_03)
-                .border(2.0, border)
-                .items_center()
-                .justify_center()
-                .child(
-                    text(initial)
-                        .font(TextStyle::new(36.0, 700.0))
-                        .color(kit.c.text_faint),
-                ),
+            text(format!("{} selected", state.selected_items.len()))
+                .font(kit.ty.body_medium)
+                .color(kit.c.text_base),
         )
+        .child(modes)
         .child(
-            text(item.title.clone())
-                .font(kit.ty.text_small_medium)
-                .color(kit.c.text_base)
-                .truncate(),
-        )
-        .child(
-            text(format!("{} / {}", item.kind, item.year_label()))
-                .font(kit.ty.text_xsmall)
-                .color(kit.c.text_muted),
+            Button::new("Clear selection")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State| s.selected_items.clear())
+                .build(kit),
         )
 }

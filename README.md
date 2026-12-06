@@ -152,7 +152,7 @@ cargo test
 
 ### Browser end-to-end tests
 
-Real Chrome drives the real binary: navigation, Library filters, Home→detail→Play, pause/seek/speed/Stop, a 480p HLS transcode, Remote access and indexer forms, the reload banner, and the HTTP API (Range, HLS segments, restart).
+Real Chrome drives the real binary: navigation, Library filters and search, movie and series pages, Play and close, pause/seek/speed, a 480p HLS transcode, Remote access and indexer forms, the reload banner, and the HTTP API (Range, HLS segments, restart).
 
 ```bash
 cargo build --release   # or debug: the newest binary in target/ is used

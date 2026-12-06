@@ -8,7 +8,7 @@ Legend:
 - **Missing**: not implemented.
 - **Blocked**: needs a real device, client, credential, or product decision that this environment cannot supply.
 
-Last updated: 2026-12-05.
+Last updated: 2026-12-06.
 
 ## Summary
 
@@ -48,7 +48,7 @@ Last updated: 2026-12-05.
 | Tags and per-tag restrictions | Done | tags/item_tags + API + test |
 | Import lists (Trakt/IMDb/TMDB/TVDB/RSS) | Done | table + CRUD + TMDB/Trakt/RSS/JSON sync + UI + tests |
 | Exclusion lists | Done | `exclusions` table + API + scan skip + test |
-| Bulk edit | Done | bulk API + Library selection UI + test |
+| Bulk edit | Done | bulk API + Library Select mode + test |
 | Mass delete with trash | Done | delete endpoint + trash move + test |
 | Move/rename | Done | move endpoint + relocation test |
 | Collections (Radarr) | Done | table + API + screen + Jellyfin BoxSets + tests |
@@ -123,6 +123,7 @@ Last updated: 2026-12-05.
 | Remote GPU dispatch (rrffmpeg) | Optional | `rrffmpeg` feature + `ONERARRT_FFMPEG=rrffmpeg` |
 | Track selection | Done | audio track index applied in HLS + test (subtitles off) |
 | Resume/watched state | Done | `playback_state` table; player saves position on pause, stop and quality change |
+| Continue watching / Next up / series pages | Done | `/api/v1/items` carries resume, watched, season and episode; Home shelves, series episode list, mark watched + tests |
 | Sessions/remote control | Done | list/detail + playing/progress/stop + ping/logout + test |
 | Sync/offline | Done | manifest + download + Jellyfin Download + test |
 

@@ -1,0 +1,201 @@
+//! What a viewer browses: the flat file list from `/api/v1/items` grouped into
+//! movies and series, plus the Continue watching and Next up shelves.
+
+use crate::LibraryItem;
+
+/// One tile of the library: a single file, or every episode of one series.
+pub enum Entry<'a> {
+    Item(&'a LibraryItem),
+    Series(Series<'a>),
+}
+
+impl Entry<'_> {
+    pub fn title(&self) -> &str {
+        match self {
+            Entry::Item(item) => &item.title,
+            Entry::Series(series) => &series.name,
+        }
+    }
+}
+
+/// The episodes of one series, in season and episode order.
+pub struct Series<'a> {
+    pub name: String,
+    pub episodes: Vec<&'a LibraryItem>,
+}
+
+impl<'a> Series<'a> {
+    /// The episode to play next: the one in progress, else the first unwatched one after
+    /// the last watched, else the first unwatched. `None` once everything is watched.
+    pub fn next_up(&self) -> Option<&'a LibraryItem> {
+        if let Some(started) = self.episodes.iter().find(|e| e.in_progress()) {
+            return Some(started);
+        }
+        let after = self
+            .episodes
+            .iter()
+            .rposition(|e| e.watched)
+            .map_or(0, |last| last + 1);
+        self.episodes[after..]
+            .iter()
+            .chain(&self.episodes[..after])
+            .find(|e| !e.watched)
+            .copied()
+    }
+
+    pub fn watched(&self) -> usize {
+        self.episodes.iter().filter(|e| e.watched).count()
+    }
+
+    /// Whether the viewer has started this series at all.
+    pub fn started(&self) -> bool {
+        self.episodes.iter().any(|e| e.watched || e.in_progress())
+    }
+
+    /// Season numbers in order, each once.
+    pub fn seasons(&self) -> Vec<i64> {
+        let mut seasons: Vec<i64> = self.episodes.iter().map(|e| e.season_number()).collect();
+        seasons.dedup();
+        seasons
+    }
+}
+
+/// Group episodes by series; movies and other files stay single. Sorted by title.
+pub fn entries<'a>(items: &'a [LibraryItem]) -> Vec<Entry<'a>> {
+    let mut out: Vec<Entry<'a>> = Vec::new();
+    for item in items {
+        let Some(name) = item.series_name() else {
+            out.push(Entry::Item(item));
+            continue;
+        };
+        let existing = out.iter_mut().find_map(|entry| match entry {
+            Entry::Series(series) if series.name == name => Some(series),
+            _ => None,
+        });
+        match existing {
+            Some(series) => series.episodes.push(item),
+            None => out.push(Entry::Series(Series {
+                name,
+                episodes: vec![item],
+            })),
+        }
+    }
+    for entry in &mut out {
+        if let Entry::Series(series) = entry {
+            series
+                .episodes
+                .sort_by_key(|e| (e.season_number(), e.episode.unwrap_or(0), e.title.clone()));
+        }
+    }
+    out.sort_by_key(|entry| entry.title().to_lowercase());
+    out
+}
+
+/// The series an episode belongs to.
+pub fn series_of<'a>(items: &'a [LibraryItem], episode_id: &str) -> Option<Series<'a>> {
+    let name = items
+        .iter()
+        .find(|item| item.id == episode_id)?
+        .series_name()?;
+    entries(items).into_iter().find_map(|entry| match entry {
+        Entry::Series(series) if series.name == name => Some(series),
+        _ => None,
+    })
+}
+
+/// Started but unfinished items, most recently played first.
+pub fn continue_watching(items: &[LibraryItem]) -> Vec<&LibraryItem> {
+    let mut started: Vec<&LibraryItem> = items.iter().filter(|i| i.in_progress()).collect();
+    started.sort_by(|a, b| b.played_at.cmp(&a.played_at));
+    started
+}
+
+/// For each series the viewer has started, the next episode not yet begun.
+pub fn next_up(items: &[LibraryItem]) -> Vec<&LibraryItem> {
+    entries(items)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Series(series) if series.started() => {
+                series.next_up().filter(|episode| !episode.in_progress())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Case-insensitive match on the title, or the series name for an episode.
+pub fn matches_query(entry: &Entry, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty() || entry.title().to_lowercase().contains(&query)
+}
+
+/// Whether an entry belongs under a kind filter chip.
+pub fn matches_kind(entry: &Entry, filter: &str) -> bool {
+    let kind = match entry {
+        Entry::Item(item) => item.kind.as_str(),
+        Entry::Series(series) => series.episodes[0].kind.as_str(),
+    };
+    match filter {
+        "Movies" => kind.eq_ignore_ascii_case("movie"),
+        "Series" => kind.eq_ignore_ascii_case("series"),
+        "Anime" => kind.eq_ignore_ascii_case("anime"),
+        "Music" => kind.eq_ignore_ascii_case("music"),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn episode(id: &str, season: i64, episode: i64, watched: bool, resume: f64) -> LibraryItem {
+        LibraryItem {
+            id: id.into(),
+            kind: "Series".into(),
+            title: format!("Show - S{season:02}E{episode:02} - Title {id}"),
+            path: format!("/tv/Show/Season {season:02}/{id}.mkv"),
+            season: Some(season),
+            episode: Some(episode),
+            watched,
+            resume_seconds: resume,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn groups_episodes_and_picks_what_to_play_next() {
+        let movie = LibraryItem {
+            id: "m".into(),
+            kind: "Movie".into(),
+            title: "Alpha".into(),
+            path: "/movies/Alpha (2020)/Alpha.mkv".into(),
+            ..Default::default()
+        };
+        let items = vec![
+            episode("e3", 2, 1, false, 0.0),
+            movie,
+            episode("e1", 1, 1, true, 0.0),
+            episode("e2", 1, 2, false, 0.0),
+        ];
+        let list = entries(&items);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].title(), "Alpha");
+        let Entry::Series(show) = &list[1] else {
+            panic!("series expected")
+        };
+        assert_eq!(show.name, "Show");
+        assert_eq!(show.seasons(), vec![1, 2]);
+        assert_eq!(show.next_up().map(|e| e.id.as_str()), Some("e2"));
+        assert_eq!(next_up(&items).len(), 1);
+        assert!(continue_watching(&items).is_empty());
+        assert_eq!(series_of(&items, "e3").map(|s| s.watched()), Some(1));
+
+        // An episode in progress wins over the next unwatched one and moves to Continue watching.
+        let items = vec![
+            episode("e1", 1, 1, true, 0.0),
+            episode("e2", 1, 2, false, 12.0),
+        ];
+        assert_eq!(continue_watching(&items).len(), 1);
+        assert!(next_up(&items).is_empty());
+    }
+}

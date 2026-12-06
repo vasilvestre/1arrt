@@ -81,3 +81,71 @@ pub fn reload_banner<S: 'static>(kit: &Kit, on_reload: impl Fn(&mut S) + 'static
         )
         .child(reload)
 }
+
+/// Width of a poster tile on Home and Library; the picture is 2:3.
+pub const CARD_W: f32 = 140.0;
+
+/// A poster tile: a placeholder picture showing the title's initial, the title, and a
+/// caption such as the year or where to resume. Pressing it runs `on_press`. A
+/// `selected` tile gets an accent border, for bulk selection.
+pub fn media_card<S: 'static>(
+    kit: &Kit,
+    title: &str,
+    caption: impl Into<String>,
+    selected: bool,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let initial = title
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    col()
+        .w(CARD_W)
+        .gap(6.0)
+        .role("button")
+        .label(title.to_string())
+        .on_press(on_press)
+        .child(
+            el().w(CARD_W)
+                .h(CARD_W * 1.5)
+                .radius(kit.radius.lg)
+                .fill(kit.c.layer_03)
+                .border(
+                    2.0,
+                    if selected {
+                        kit.c.bg_accent
+                    } else {
+                        kit.c.border_muted
+                    },
+                )
+                .items_center()
+                .justify_center()
+                .child(
+                    text(initial)
+                        .font(TextStyle::new(40.0, 700.0))
+                        .color(kit.c.text_faint),
+                ),
+        )
+        .child(
+            text(title.to_string())
+                .font(kit.ty.text_small_medium)
+                .color(kit.c.text_base)
+                .truncate(),
+        )
+        .child(
+            text(caption.into())
+                .font(kit.ty.text_xsmall)
+                .color(kit.c.text_muted)
+                .truncate(),
+        )
+}
+
+/// A titled row of cards that wraps onto more lines.
+pub fn shelf(kit: &Kit, title: &str, cards: Vec<El>) -> El {
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(section_title(kit, title))
+        .child(row().w_full().flex_wrap().gap(16.0).children(cards))
+}

@@ -544,6 +544,11 @@ pub(crate) fn items_json(rows: &[sqlx::sqlite::SqliteRow]) -> serde_json::Value 
                 "mtime": r.get::<String, _>("mtime"),
                 "monitor_mode": r.try_get::<String, _>("monitor_mode").unwrap_or_else(|_| "all".to_string()),
                 "quality_profile": r.try_get::<String, _>("quality_profile").ok(),
+                "resume_seconds": r.try_get::<f64, _>("resume_seconds").unwrap_or(0.0),
+                "watched": r.try_get::<i64, _>("watched").unwrap_or(0) != 0,
+                "played_at": r.try_get::<String, _>("played_at").ok(),
+                "season": r.try_get::<i64, _>("season").ok(),
+                "episode": r.try_get::<i64, _>("episode").ok(),
             }))
             .collect::<Vec<_>>()
     )

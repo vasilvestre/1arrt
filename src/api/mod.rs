@@ -1744,6 +1744,20 @@ async fn list_tasks(State(s): State<AppState>) -> Json<serde_json::Value> {
     Json(json!(list))
 }
 
+/// Library rows with what a viewer needs beside the file: resume position, watched
+/// flag and, for episodes, season and episode numbers.
+macro_rules! item_select {
+    ($tail:literal) => {
+        concat!("SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime, \
+    m.monitor_mode, m.quality_profile, \
+    COALESCE(p.position_seconds, 0.0) AS resume_seconds, COALESCE(p.watched, 0) AS watched, \
+    p.updated_at AS played_at, \
+    (SELECT e.season FROM episodes e WHERE e.path = m.path ORDER BY e.episode LIMIT 1) AS season, \
+    (SELECT e.episode FROM episodes e WHERE e.path = m.path ORDER BY e.episode LIMIT 1) AS episode \
+    FROM media_items m LEFT JOIN playback_state p ON p.item_id = m.id ", $tail)
+    };
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ItemQuery {
     kind: Option<String>,
@@ -1759,20 +1773,20 @@ async fn list_items(
     };
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     let rows = if let Some(kind) = q.kind {
-        sqlx::query(
-            "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile FROM media_items WHERE lower(kind)=lower(?) ORDER BY title COLLATE NOCASE LIMIT ?",        )
+        sqlx::query(item_select!(
+            "WHERE lower(m.kind)=lower(?) ORDER BY m.title COLLATE NOCASE LIMIT ?"
+        ))
         .bind(kind)
         .bind(limit)
         .fetch_all(db)
         .await
         .unwrap_or_default()
     } else {
-        sqlx::query(
-            "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile FROM media_items ORDER BY title COLLATE NOCASE LIMIT ?",        )
-        .bind(limit)
-        .fetch_all(db)
-        .await
-        .unwrap_or_default()
+        sqlx::query(item_select!("ORDER BY m.title COLLATE NOCASE LIMIT ?"))
+            .bind(limit)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default()
     };
     Json(items_json(&rows))
 }
@@ -1781,12 +1795,10 @@ async fn list_latest(State(s): State<AppState>) -> Json<serde_json::Value> {
     let Some(db) = &s.db else {
         return Json(json!([]));
     };
-    let rows = sqlx::query(
-        "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile FROM media_items ORDER BY updated_at DESC LIMIT 12",
-    )
-    .fetch_all(db)
-    .await
-    .unwrap_or_default();
+    let rows = sqlx::query(item_select!("ORDER BY m.updated_at DESC LIMIT 12"))
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
     Json(items_json(&rows))
 }
 

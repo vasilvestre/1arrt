@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures.ts";
 import { base, boot, changed, clickNav, deepLink, items, MAIN, NAV, POSTER, type Screen, settle, shot, stable } from "./lib.ts";
 
 const away = (page: import("@playwright/test").Page) => page.mouse.move(900, 700); // park the pointer: no hover paint
@@ -27,8 +27,9 @@ test("boots within budget and ships a sane bundle", async ({ page, request }) =>
 // with distinct, data-backed content are compared pixel for pixel.
 const DEEP: Screen[] = ["Home", "Library", "Settings", "Tasks", "Downloads"];
 
-test("every sidebar entry paints; key screens equal their deep link", async ({ page }) => {
-  await boot(page); // starts on the Login screen, so every click navigates
+// A private server: other tests play media, which changes Home and the card captions.
+test("every sidebar entry paints; key screens equal their deep link", async ({ page, own: _ }) => {
+  await boot(page, "?screen=Settings"); // Settings is clicked last, so every click navigates
   const clicked = new Map<Screen, Buffer>();
   let previous = await stable(page);
   for (const s of SCREENS) {
@@ -57,59 +58,77 @@ test("keyboard shortcuts navigate like the sidebar", async ({ page }) => {
   }
 });
 
-test("library filters narrow the grid", async ({ page }) => {
+// A private server: other tests play media, which changes Home and the card captions.
+test("library filters and search narrow the grid", async ({ page, own: _ }) => {
   await boot(page, "?screen=Library");
-  const slot = (n: number) => ({ x: 272 + 144 * n, y: 161, width: 128, height: 184 });
-  const blank = { x: 900, y: 161, width: 128, height: 184 };
+  // Two tiles: the movie, then the series with its episodes grouped.
+  const slot = (n: number) => ({ x: 272 + 156 * n, y: 165, width: 140, height: 210 });
+  const blank = { x: 900, y: 165, width: 140, height: 210 };
   const filled = async (n: number) => !(await stable(page, slot(n))).equals(await stable(page, blank));
   await away(page);
   const all = await stable(page);
-  expect([await filled(0), await filled(1), await filled(2)]).toEqual([true, true, true]);
+  expect([await filled(0), await filled(1), await filled(2)]).toEqual([true, true, false]);
 
-  await page.mouse.click(352, 125); // Movies
+  await page.mouse.click(640, 127); // Movies
   await away(page);
   await changed(page, all, "Movies filter");
-  expect([await filled(0), await filled(1), await filled(2)]).toEqual([true, false, false]);
+  expect([await filled(0), await filled(1)]).toEqual([true, false]);
 
-  await page.mouse.click(424, 125); // Series
-  await away(page);
-  await expect.poll(async () => (await filled(0)) && (await filled(1)) && !(await filled(2))).toBe(true);
-
-  await page.mouse.click(291, 125); // All
+  await page.mouse.click(579, 127); // All
   await away(page);
   await expect.poll(async () => (await stable(page)).equals(all), { message: "All restores the grid" }).toBe(true);
+
+  await page.mouse.click(400, 127); // search field
+  await page.keyboard.type("show");
+  await away(page);
+  await expect.poll(async () => (await filled(0)) && !(await filled(1)), { message: "search keeps the series" }).toBe(true);
 });
 
-test("selecting a card shows the bulk actions and clearing hides them", async ({ page }) => {
+// A private server: other tests play media, which changes Home and the card captions.
+test("Select mode shows the bulk actions and clearing hides them", async ({ page, own: _ }) => {
   await boot(page, "?screen=Library");
+  await page.mouse.click(919, 127); // Select
   await away(page);
   const before = await stable(page);
-  await page.mouse.click(335, 250);
+  await page.mouse.click(341, 270);
   await away(page);
   await changed(page, before, "selecting a card");
-  await page.mouse.click(815, 173); // Clear selection
+  await page.mouse.click(815, 177); // Clear selection
   await away(page);
   await expect.poll(async () => (await stable(page)).equals(before), { message: "selection cleared" }).toBe(true);
 });
 
-test("opening a poster shows the detail and monitor mode persists server-side", async ({ page }) => {
+// A private server: other tests play media, which changes Home and the card captions.
+test("opening a poster shows the movie page and monitor mode persists server-side", async ({ page, own: _ }) => {
   const seen: string[] = [];
   await boot(page, "?screen=Home", seen);
   const movie = (await items()).find((i) => i.kind === "Movie")!;
   await page.mouse.click(POSTER[0].x, POSTER[0].y);
+  await expect.poll(() => page.url()).toContain(`screen=Detail&item=${movie.id}`);
   await away(page);
-  await changed(page, await shot(page), "opening the detail").catch(() => {});
   const detail = await stable(page);
-  await page.mouse.click(765, 271); // monitor mode: none
+  await page.mouse.click(557, 494); // monitor mode: none
   await expect.poll(() => seen.some((s) => s === `POST /api/v1/items/${movie.id}/monitor`)).toBe(true);
   await expect
     .poll(async () => (await items()).find((i) => i.id === movie.id)!.monitor_mode)
     .toBe("none");
   await expect.poll(async () => !(await shot(page)).equals(detail)).toBe(true);
-  await page.mouse.click(518, 271); // back to all
+  await page.mouse.click(311, 494); // back to all
   await expect
     .poll(async () => (await items()).find((i) => i.id === movie.id)!.monitor_mode)
     .toBe("all");
+});
+
+// A private server: other tests play media, which changes Home and the card captions.
+test("a series opens its episode list; watching marks the episode on the server", async ({ page, own: _ }) => {
+  await boot(page, "?screen=Home");
+  const pilot = (await items()).find((i) => i.title.includes("S01E01"))!;
+  await page.mouse.click(POSTER[1].x, POSTER[1].y);
+  await expect.poll(() => page.url()).toContain("screen=Seasons");
+  await page.mouse.click(1096, 277); // Mark watched, on the pilot row
+  await expect.poll(async () => (await items()).find((i: any) => i.id === pilot.id) as any).toMatchObject({ watched: true });
+  await page.mouse.click(1096, 277); // Mark unwatched
+  await expect.poll(async () => (await items()).find((i: any) => i.id === pilot.id) as any).toMatchObject({ watched: false });
 });
 
 test("French and Spanish switch the labels", async ({ page }) => {

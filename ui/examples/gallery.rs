@@ -234,6 +234,37 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .child(story(&kit, "Select", select))
         .child(story(&kit, "Cards", cards))
         .child(story(&kit, "Stat", stats))
+        .child(story(
+            &kit,
+            "Media cards in a shelf",
+            components::shelf(
+                &kit,
+                "Continue watching",
+                vec![
+                    components::media_card(
+                        &kit,
+                        "Test Movie",
+                        "Resume at 12:04",
+                        false,
+                        |_: &mut State| {},
+                    ),
+                    components::media_card(
+                        &kit,
+                        "Test Show",
+                        "3 / 8 watched",
+                        false,
+                        |_: &mut State| {},
+                    ),
+                    components::media_card(
+                        &kit,
+                        "Selected",
+                        "Bulk selection",
+                        true,
+                        |_: &mut State| {},
+                    ),
+                ],
+            ),
+        ))
         .child(story(&kit, "Empty state", empty))
         .child(story(&kit, "Reload banner", banner))
         .child(story(&kit, "Divider", Divider::horizontal().build(&kit)));

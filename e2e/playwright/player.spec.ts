@@ -1,6 +1,6 @@
 import { type Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
-import { base, boot, items, playFirstFromHome, POSTER, video } from "./lib.ts";
+import { base, boot, items, playMovie, video } from "./lib.ts";
 
 // Controls at 1200x1000: the player fills the window, controls over the bottom of the picture.
 const C = {
@@ -27,12 +27,12 @@ const time = async (page: Page) => (await video(page))?.t ?? -1;
 
 test.use({ viewport: { width: 1200, height: 1000 } });
 
+/** Plays the movie (0), the pilot (1) or the second episode (2) by pressing its row on the series page. */
 async function play(page: Page, which = 0, seen: string[] = []) {
-  await boot(page, "?screen=Home", seen);
-  if (which === 0) return playFirstFromHome(page);
-  await page.mouse.click(POSTER[which].x, POSTER[which].y);
-  await page.waitForTimeout(500);
-  await page.mouse.click(524, 311);
+  if (which === 0) return playMovie(page, seen);
+  const pilot = (await items()).find((i) => i.title.includes("S01E01"))!;
+  await boot(page, `?screen=Seasons&item=${pilot.id}`, seen);
+  await page.mouse.click(600, which === 1 ? 277 : 337);
   await expect.poll(() => page.evaluate(() => !!(window as any).__onerarrtVideo)).toBe(true);
 }
 

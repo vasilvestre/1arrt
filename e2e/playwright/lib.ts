@@ -7,9 +7,9 @@ export const base = () => process.env.ONERARRT_BASE_URL!;
 
 /** Sidebar buttons at the default 1200x800 viewport. */
 export const NAV = {
-  Home: 105, Library: 135, Discover: 201, Search: 231, Calendar: 261, Wanted: 291,
-  Subtitles: 321, Collections: 351, Studios: 381, "Import Lists": 411, Downloads: 477,
-  Requests: 507, Tasks: 537, History: 567, Settings: 633, Login: 663,
+  Home: 105, Library: 135, Discover: 201, Requests: 231, Search: 261, Wanted: 291,
+  Calendar: 321, Downloads: 351, Collections: 417, Studios: 447, Subtitles: 477,
+  "Import Lists": 507, Tasks: 573, History: 603, Settings: 633,
 } as const;
 export type Screen = keyof typeof NAV;
 
@@ -80,19 +80,20 @@ export async function expectPaints(page: Page, ref: Buffer, message?: string) {
 
 export const clickNav = (page: Page, screen: Screen) => page.mouse.click(120, NAV[screen]);
 
-/** Home poster cards, left to right, at 1200x800: Recently added row. */
-export const POSTER = [{ x: 335, y: 250 }, { x: 479, y: 250 }, { x: 623, y: 250 }];
+/** Home cards on a fresh library at 1200x800, Recently added row: the movie, then the series. */
+export const POSTER = [{ x: 341, y: 316 }, { x: 497, y: 316 }];
 
 export type Item = { id: string; kind: string; title: string; monitor_mode: string };
 export async function items(): Promise<Item[]> {
   return (await (await fetch(`${base()}/api/v1/items`)).json()) as Item[];
 }
 
-/** Opens the Test Movie detail then plays it, from Home. */
-export async function playFirstFromHome(page: Page) {
-  await page.mouse.click(POSTER[0].x, POSTER[0].y);
+/** Opens the Test Movie page from Library (sorted by title, so it is the first card) and presses Play. */
+export async function playMovie(page: Page, seen?: string[]) {
+  await boot(page, "?screen=Library", seen);
+  await page.mouse.click(341, 270);
   await page.waitForTimeout(500);
-  await page.mouse.click(524, 311);
+  await page.mouse.click(528, 210);
   await expect.poll(() => page.evaluate(() => !!(window as any).__onerarrtVideo)).toBe(true);
 }
 

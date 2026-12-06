@@ -872,6 +872,7 @@ mod playback_api {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let queue = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri(format!("/api/v1/items/{first}/play-queue"))
@@ -882,6 +883,29 @@ mod playback_api {
             .unwrap();
         let queue = body_json(queue).await;
         assert_eq!(queue["next"]["resume_seconds"], 30.0);
+
+        // The library list carries the same resume point and the episode numbers, so
+        // the UI can group episodes and offer to resume without a request per item.
+        let items = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/items")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let items = body_json(items).await;
+        let second = items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"] == second)
+            .expect("E02 listed");
+        assert_eq!(second["resume_seconds"], 30.0);
+        assert_eq!(second["watched"], false);
+        assert_eq!(second["season"], 1);
+        assert_eq!(second["episode"], 2);
     }
 
     #[tokio::test]

@@ -10,8 +10,22 @@ const RATES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
 const QUALITIES: [&str; 6] = ["auto", "source", "1080p", "720p", "480p", "360p"];
 const SPEEDS: [&str; 3] = ["fast", "balanced", "quality"];
 
-/// Start playback for one item; the player opens over the current page.
+/// Start playback for one item; the player opens over the current page. A started
+/// item resumes; a watched one starts over.
 pub fn open(state: &mut State, item_id: String) {
+    let watched = state
+        .library
+        .iter()
+        .any(|item| item.id == item_id && item.watched);
+    open_at(state, item_id, watched);
+}
+
+/// Start playback from the beginning, ignoring the saved position.
+pub fn open_from_start(state: &mut State, item_id: String) {
+    open_at(state, item_id, true);
+}
+
+fn open_at(state: &mut State, item_id: String, from_start: bool) {
     let Some(item) = state
         .library
         .iter()
@@ -33,8 +47,13 @@ pub fn open(state: &mut State, item_id: String) {
     drop_player(state);
     state.playback = PlaybackState {
         item_id: Some(item.id.clone()),
-        title: item.title.clone(),
-        subtitle: format!("{} / {}", item.kind, item.year_label()),
+        title: item.series_name().unwrap_or_else(|| item.title.clone()),
+        subtitle: if item.is_episode() {
+            item.episode_label()
+        } else {
+            item.caption()
+        },
+        replay: from_start,
         mode: "auto".to_string(),
         quality,
         speed,
@@ -357,8 +376,10 @@ pub fn drop_player(state: &mut State) {
 }
 
 /// Save the current position and stop the local player plus its transcode.
-pub fn stop(state: &mut State) {
-    save(state);
+fn stop(state: &mut State) {
+    // Resume points and watched flags change while playing: refresh the shelves once
+    // the server has the final position.
+    save_then(state, |_, _| crate::reload_library());
     drop_player(state);
     if let Some(session) = state.playback.session_id.take() {
         crate::client::spawn_post_json(&format!("playback/{session}/stop"), "{}".into(), |_, _| {});
@@ -373,12 +394,18 @@ pub fn stop(state: &mut State) {
 
 /// Persist the current position. A position near the end marks the item watched.
 pub fn save(state: &mut State) {
+    save_then(state, |_, _| {});
+}
+
+/// Persist the current position, then run `done` once the server has it (at once when
+/// there is nothing to save).
+fn save_then(state: &mut State, done: impl FnOnce(&mut State, String) + Send + 'static) {
     let Some(id) = state.playback.item_id.clone() else {
-        return;
+        return done(state, String::new());
     };
     let position = state.playback.position;
     if position < 1.0 {
-        return;
+        return done(state, String::new());
     }
     let watched = state.playback.duration > 0.0 && position >= state.playback.duration - 5.0;
     let body = serde_json::json!({
@@ -386,7 +413,7 @@ pub fn save(state: &mut State) {
         "watched": watched,
     })
     .to_string();
-    crate::client::spawn_post_json(&format!("items/{id}/playback"), body, |_, _| {});
+    crate::client::spawn_post_json(&format!("items/{id}/playback"), body, done);
 }
 
 /// Seek within the current transcode when the target is already encoded, otherwise restart

@@ -1,5 +1,6 @@
 //! Rune UI for onerarrt.
 
+pub mod catalog;
 pub mod client;
 pub mod components;
 pub mod hls;
@@ -18,8 +19,8 @@ use theme::tokens;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Screen {
     #[default]
-    Login,
     Home,
+    Login,
     Library,
     ItemDetail,
     Seasons,
@@ -40,8 +41,8 @@ pub enum Screen {
 
 /// URL names of the screens, as `?screen=` takes them. Index 0 is the default.
 const SCREENS: [(&str, Screen); 18] = [
-    ("Login", Screen::Login),
     ("Home", Screen::Home),
+    ("Login", Screen::Login),
     ("Library", Screen::Library),
     ("Detail", Screen::ItemDetail),
     ("Seasons", Screen::Seasons),
@@ -66,7 +67,7 @@ impl Screen {
         SCREENS
             .iter()
             .find(|(_, screen)| *screen == self)
-            .map_or("Login", |(slug, _)| slug)
+            .map_or("Home", |(slug, _)| slug)
     }
 
     /// Screens that need the `arr` slice: release search, the grab pipeline and
@@ -170,14 +171,84 @@ pub struct LibraryItem {
     pub year: Option<i32>,
     pub size: u64,
     pub monitor_mode: String,
+    pub path: String,
+    /// Saved playback position in seconds; zero when never started.
+    pub resume_seconds: f64,
+    pub watched: bool,
+    /// When the position was last saved, for ordering Continue watching.
+    pub played_at: Option<String>,
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
 }
 
 impl LibraryItem {
+    /// Started and not finished.
+    pub fn in_progress(&self) -> bool {
+        self.resume_seconds > 1.0 && !self.watched
+    }
+
+    pub fn is_episode(&self) -> bool {
+        self.kind.eq_ignore_ascii_case("series") || self.kind.eq_ignore_ascii_case("anime")
+    }
+
+    pub fn season_number(&self) -> i64 {
+        self.season.unwrap_or(1)
+    }
+
+    /// The series folder name for an episode: the parent folder, or the one above a
+    /// `Season 01` / `S01` / `Specials` folder.
+    pub fn series_name(&self) -> Option<String> {
+        if !self.is_episode() {
+            return None;
+        }
+        let mut folders = self.path.rsplit(['/', '\\']).skip(1);
+        let parent = folders.next().filter(|name| !name.is_empty())?;
+        let lower = parent.to_lowercase();
+        let season_folder = lower.starts_with("season")
+            || lower == "specials"
+            || (lower.starts_with('s') && lower[1..].chars().all(|c| c.is_ascii_digit()));
+        let name = if season_folder {
+            folders.next().unwrap_or(parent)
+        } else {
+            parent
+        };
+        Some(name.to_string())
+    }
+
+    /// The episode's own title, without the `Show - S01E02 - ` prefix of its file name.
+    pub fn episode_title(&self) -> &str {
+        self.title
+            .rsplit_once(" - ")
+            .filter(|(head, _)| head.to_uppercase().contains('E'))
+            .map_or(self.title.as_str(), |(_, tail)| tail)
+    }
+
+    /// `S1 E2 · Title`, or the title alone when the numbers are unknown.
+    pub fn episode_label(&self) -> String {
+        match self.episode {
+            Some(episode) => format!(
+                "S{} E{} · {}",
+                self.season_number(),
+                episode,
+                self.episode_title()
+            ),
+            None => self.episode_title().to_string(),
+        }
+    }
+
     /// Year as text, or `Unknown` when the index has no year.
     pub fn year_label(&self) -> String {
         self.year
+            .filter(|year| *year > 0)
             .map(|year| year.to_string())
             .unwrap_or_else(|| "Unknown".to_string())
+    }
+
+    /// A card caption: the year when known, else the kind (`Movie`).
+    pub fn caption(&self) -> String {
+        self.year
+            .filter(|year| *year > 0)
+            .map_or_else(|| self.kind.clone(), |year| year.to_string())
     }
 
     /// Human readable size, for example `1.5 GB`.
@@ -469,7 +540,7 @@ pub fn apply_event(state: &mut State, name: &str, body: &str) {
 }
 
 /// Refetch the catalog lists.
-fn reload_library() {
+pub(crate) fn reload_library() {
     crate::client::spawn_get("items?limit=500", |s, body| apply_items(s, &body));
     crate::client::spawn_get("items/latest", |s, body| apply_latest(s, &body));
 }
@@ -696,6 +767,12 @@ fn parse_items(body: &str) -> Vec<LibraryItem> {
             year: item["year"].as_i64().map(|year| year as i32),
             size: item["size"].as_u64().unwrap_or(0),
             monitor_mode: item["monitor_mode"].as_str().unwrap_or("all").to_string(),
+            path: item["path"].as_str().unwrap_or_default().to_string(),
+            resume_seconds: item["resume_seconds"].as_f64().unwrap_or(0.0),
+            watched: item["watched"].as_bool().unwrap_or(false),
+            played_at: item["played_at"].as_str().map(str::to_string),
+            season: item["season"].as_i64(),
+            episode: item["episode"].as_i64(),
         })
         .collect()
 }
@@ -821,6 +898,7 @@ pub fn apply_calendar(state: &mut State, body: &str) {
             year: item["year"].as_i64().map(|y| y as i32),
             size: 0,
             monitor_mode: "all".to_string(),
+            ..Default::default()
         })
         .collect();
 }
@@ -842,6 +920,7 @@ pub fn apply_wanted(state: &mut State, body: &str) {
             year: item["year"].as_i64().map(|y| y as i32),
             size: 0,
             monitor_mode: item["monitor_mode"].as_str().unwrap_or("all").to_string(),
+            ..Default::default()
         })
         .collect();
 }
@@ -1044,6 +1123,11 @@ pub struct State {
     pub import_list_kind: String,
     pub stats: Stats,
     pub library_filter: String,
+    pub library_query: TextEdit,
+    /// Library cards toggle a bulk-edit selection instead of opening.
+    pub library_selecting: bool,
+    /// Where the back button of a movie or series page returns to.
+    pub back_screen: Screen,
     pub selected_items: Vec<String>,
     pub selected_item: Option<String>,
     /// Item the player was showing when the page was reloaded; it plays again once the
@@ -1101,7 +1185,7 @@ impl Default for State {
     fn default() -> Self {
         let screen = SCREENS
             .get(usize::from(INITIAL_SCREEN.load(Ordering::Relaxed)))
-            .map_or(Screen::Login, |(_, screen)| *screen);
+            .map_or(Screen::Home, |(_, screen)| *screen);
         let item = INITIAL_ITEM.lock().ok().and_then(|item| item.clone());
         Self {
             screen,
@@ -1141,8 +1225,11 @@ impl Default for State {
             import_list_kind: "json".to_string(),
             stats: Stats::default(),
             library_filter: "All".to_string(),
+            library_query: TextEdit::new(""),
+            library_selecting: false,
+            back_screen: Screen::Library,
             selected_items: Vec::new(),
-            selected_item: item.filter(|_| screen == Screen::ItemDetail),
+            selected_item: item.filter(|_| matches!(screen, Screen::ItemDetail | Screen::Seasons)),
             resume_item: INITIAL_PLAY.lock().ok().and_then(|item| item.clone()),
             playback: PlaybackState::default(),
             player_settings: PlayerSettings::default(),
@@ -1205,6 +1292,23 @@ impl Default for State {
 }
 
 impl State {
+    /// Open a movie's page, or its series page for an episode.
+    pub fn open_item(&mut self, id: String) {
+        let episode = self
+            .library
+            .iter()
+            .any(|item| item.id == id && item.is_episode());
+        if !matches!(self.screen, Screen::ItemDetail | Screen::Seasons) {
+            self.back_screen = self.screen;
+        }
+        self.selected_item = Some(id);
+        self.screen = if episode {
+            Screen::Seasons
+        } else {
+            Screen::ItemDetail
+        };
+    }
+
     pub fn next(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -1227,6 +1331,16 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             .h_full()
             .fill(rune::Color::BLACK)
             .child(player::view(state, cx, &kit));
+    }
+
+    // Signing in comes before the app: no navigation around it.
+    if state.screen == Screen::Login {
+        return col()
+            .w_full()
+            .h_full()
+            .padding(tokens::SPACE_4)
+            .fill(kit.c.bg_base)
+            .child(login::view(state, cx, &kit));
     }
 
     let brand = col()
@@ -1283,16 +1397,16 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         Screen::History => history::view(state, cx, &kit),
     };
 
-    let content = col()
-        .w_full()
-        .max_w(tokens::CONTENT_MAX_W)
-        .gap(20.0)
-        .child(components::page_header(
+    let mut content = col().w_full().max_w(tokens::CONTENT_MAX_W).gap(20.0);
+    // A movie or series page is titled by the item itself.
+    if !matches!(screen, Screen::ItemDetail | Screen::Seasons) {
+        content = content.child(components::page_header(
             &kit,
             i18n::t(state.lang, page_title(screen)),
             i18n::t(state.lang, page_subtitle(screen)),
-        ))
-        .child(body);
+        ));
+    }
+    let content = content.child(body);
 
     let mut main = col()
         .w_full()
@@ -1316,34 +1430,36 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
 fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 4] {
     [
         (
-            "Library",
+            "Watch",
             &[("Home", Screen::Home), ("Library", Screen::Library)],
         ),
         (
-            "Discover",
+            "Get media",
             &[
                 ("Discover", Screen::Discover),
+                ("Requests", Screen::Requests),
                 ("Search", Screen::Search),
-                ("Calendar", Screen::Calendar),
                 ("Wanted", Screen::Wanted),
-                ("Subtitles", Screen::Subtitles),
+                ("Calendar", Screen::Calendar),
+                ("Downloads", Screen::Downloads),
+            ],
+        ),
+        (
+            "Organize",
+            &[
                 ("Collections", Screen::Collections),
                 ("Studios", Screen::Studios),
+                ("Subtitles", Screen::Subtitles),
                 ("Import Lists", Screen::ImportLists),
             ],
         ),
         (
-            "Activity",
+            "System",
             &[
-                ("Downloads", Screen::Downloads),
-                ("Requests", Screen::Requests),
                 ("Tasks", Screen::Tasks),
                 ("History", Screen::History),
+                ("Settings", Screen::Settings),
             ],
-        ),
-        (
-            "System",
-            &[("Settings", Screen::Settings), ("Login", Screen::Login)],
         ),
     ]
 }
@@ -1634,7 +1750,7 @@ fn sync_url(state: &State) {
     if let Some(item) = state
         .selected_item
         .as_deref()
-        .filter(|_| state.screen == Screen::ItemDetail)
+        .filter(|_| matches!(state.screen, Screen::ItemDetail | Screen::Seasons))
     {
         query.push_str("&item=");
         query.push_str(item);

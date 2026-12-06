@@ -1,140 +1,185 @@
-use crate::{LibraryItem, State, components};
+use crate::{LibraryItem, State, components, format_time};
 use rune::{Cx, El, TextStyle, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Select, SelectAppearance, root};
+use rune_kit::{Button, ButtonVariant, Kit};
 
-const AUDIO: [&str; 3] = ["English 5.1", "English Stereo", "Japanese 5.1"];
-const SUBTITLES: [&str; 4] = ["Off", "English", "Spanish", "French"];
+const MODES: [&str; 5] = ["all", "future", "first", "latest", "none"];
+
+/// Mark items watched or not, here and on the server. Unwatching also clears the
+/// resume point, so the next Play starts from the beginning.
+pub fn mark_watched(state: &mut State, ids: &[String], watched: bool) {
+    for item in state
+        .library
+        .iter_mut()
+        .filter(|item| ids.contains(&item.id))
+    {
+        item.watched = watched;
+        item.resume_seconds = 0.0;
+        let body = serde_json::json!({"position_seconds": 0.0, "watched": watched}).to_string();
+        crate::client::spawn_post_json(&format!("items/{}/playback", item.id), body, |_, _| {});
+    }
+}
+
+/// The back link above a movie or series page.
+pub fn back_button(state: &State, kit: &Kit) -> El {
+    let target = state.back_screen;
+    let button = Button::new(format!("← {}", crate::i18n::t(state.lang, target.slug())))
+        .variant(ButtonVariant::GhostMuted)
+        .on_press(move |s: &mut State| s.screen = target)
+        .build(kit);
+    row().w_full().child(button)
+}
+
+/// Play, or resume and restart when the item was started.
+pub fn play_buttons(kit: &Kit, item: &LibraryItem) -> El {
+    let id = item.id.clone();
+    let mut buttons = row().gap(8.0);
+    if item.in_progress() {
+        buttons = buttons
+            .child(
+                Button::new(format!("Resume at {}", format_time(item.resume_seconds)))
+                    .variant(ButtonVariant::Contrast)
+                    .on_press({
+                        let id = id.clone();
+                        move |s: &mut State| crate::screens::player::open(s, id.clone())
+                    })
+                    .build(kit),
+            )
+            .child(
+                Button::new("Play from start")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |s: &mut State| {
+                        crate::screens::player::open_from_start(s, id.clone())
+                    })
+                    .build(kit),
+            );
+    } else {
+        buttons = buttons.child(
+            Button::new("Play")
+                .variant(ButtonVariant::Contrast)
+                .on_press(move |s: &mut State| crate::screens::player::open(s, id.clone()))
+                .build(kit),
+        );
+    }
+    buttons
+}
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
-
     let selected = state
         .selected_item
         .as_ref()
-        .and_then(|id| state.library.iter().find(|candidate| &candidate.id == id))
-        .or_else(|| state.library.first());
+        .and_then(|id| state.library.iter().find(|candidate| &candidate.id == id));
     let Some(item) = selected else {
-        return components::empty_state(
-            kit,
-            "No item selected",
-            "Scan a library folder to populate your library.",
-        );
+        return col()
+            .gap(16.0)
+            .child(back_button(state, kit))
+            .child(components::empty_state(
+                kit,
+                "Item not found",
+                "It may have been removed by the last scan.",
+            ));
     };
 
-    let mut layer = Vec::new();
+    let watched = item.watched;
+    let ids = vec![item.id.clone()];
+    let toggle_watched = Button::new(if watched {
+        "Mark unwatched"
+    } else {
+        "Mark watched"
+    })
+    .variant(ButtonVariant::Ghost)
+    .on_press(move |s: &mut State| mark_watched(s, &ids, !watched))
+    .build(kit);
 
-    let audio = Select::new("track", &AUDIO)
-        .appearance(SelectAppearance::Field)
-        .width(220.0)
-        .label("Audio track")
-        .placeholder("Choose track")
-        .current(Some("English 5.1"))
-        .open(false)
-        .on_toggle(|_: &mut State| {})
-        .on_close(|_: &mut State| {})
-        .on_choose(|_: &mut State, _v: &str, _tx| {})
-        .build(kit, &mut layer);
-
-    let subtitles = Select::new("subtitle", &SUBTITLES)
-        .appearance(SelectAppearance::Field)
-        .width(220.0)
-        .label("Subtitle")
-        .placeholder("Choose subtitle")
-        .current(Some("Off"))
-        .open(false)
-        .on_toggle(|_: &mut State| {})
-        .on_close(|_: &mut State| {})
-        .on_choose(|_: &mut State, _v: &str, _tx| {})
-        .build(kit, &mut layer);
-
-    let play = Button::new("Play")
-        .variant(ButtonVariant::Contrast)
-        .on_press({
-            let id = item.id.clone();
-            move |s: &mut State| crate::screens::player::open(s, id.clone())
-        })
-        .build(kit);
-    let watchlist = Button::new("Add to watchlist")
-        .on_press(|_: &mut State| {})
-        .build(kit);
-
-    let item_id = item.id.clone();
-    let current_mode = item.monitor_mode.clone();
-    let modes = ["all", "future", "first", "latest", "none"];
-    let mut mode_row = row().gap(8.0);
-    for mode in modes {
-        let mode = mode.to_string();
-        let id = item_id.clone();
-        let btn = Button::new(mode.clone())
-            .variant(if mode == current_mode {
-                ButtonVariant::Contrast
-            } else {
-                ButtonVariant::Outline
-            })
-            .on_press(move |_s: &mut State| {
-                let body = serde_json::json!({"mode": mode}).to_string();
-                let mode_clone = mode.clone();
-                let id_clone = id.clone();
-                crate::client::spawn_post_json(
-                    &format!("items/{}/monitor", id_clone),
-                    body,
-                    move |s, resp| {
-                        if resp.contains("\"ok\"") {
-                            if let Some(item) = s.library.first_mut() {
-                                if item.id == id_clone {
-                                    item.monitor_mode = mode_clone.clone();
-                                }
-                            }
-                            s.status = format!("monitor mode set to {}", mode_clone);
-                        } else {
-                            s.status = format!("monitor update failed: {}", resp);
-                        }
-                    },
-                );
-            })
-            .build(kit);
-        mode_row = mode_row.child(btn);
+    let mut facts = row().gap(32.0);
+    if item.year.is_some_and(|year| year > 0) {
+        facts = facts.child(components::stat(kit, "Year", item.year_label()));
+    }
+    facts = facts.child(components::stat(kit, "Size", item.size_label()));
+    if watched {
+        facts = facts.child(components::stat(kit, "Status", "Watched"));
     }
 
-    let hero = surface(kit).child(
-        row().w_full().gap(24.0).child(poster(kit, item)).child(
-            col()
-                .grow(1.0)
-                .gap(16.0)
-                .child(
-                    text(item.title.clone())
-                        .font(TextStyle::new(24.0, 600.0).lh(32.0))
-                        .color(kit.c.text_base),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(32.0)
-                        .child(components::stat(kit, "Kind", item.kind.clone()))
-                        .child(components::stat(kit, "Year", item.year_label()))
-                        .child(components::stat(kit, "Size", item.size_label())),
-                )
-                .child(
-                    col()
-                        .gap(4.0)
-                        .child(
-                            text("Monitor mode".to_string())
-                                .font(kit.ty.small)
-                                .color(kit.c.text_muted),
-                        )
-                        .child(mode_row),
-                )
-                .child(row().gap(8.0).child(play).child(watchlist))
-                .child(
-                    row()
-                        .gap(16.0)
-                        .child(select_field(kit, "Audio", audio))
-                        .child(select_field(kit, "Subtitles", subtitles)),
-                ),
-        ),
-    );
+    let info = col()
+        .grow(1.0)
+        .gap(20.0)
+        .child(
+            text(item.title.clone())
+                .font(TextStyle::new(28.0, 600.0).lh(36.0))
+                .color(kit.c.text_base),
+        )
+        .child(facts)
+        .child(play_buttons(kit, item).child(toggle_watched))
+        .child(
+            text(item.path.clone())
+                .font(kit.ty.small)
+                .color(kit.c.text_faint),
+        );
 
-    root(hero, layer)
+    let mut page = col()
+        .w_full()
+        .gap(24.0)
+        .child(back_button(state, kit))
+        .child(
+            row()
+                .w_full()
+                .gap(32.0)
+                .child(poster(kit, item))
+                .child(info),
+        );
+    if state.caps.arr {
+        page = page.child(manage_section(kit, item));
+    }
+    page
+}
+
+/// Download settings for the item: which releases the pipeline keeps looking for.
+fn manage_section(kit: &Kit, item: &LibraryItem) -> El {
+    let mut modes = row().gap(8.0);
+    for mode in MODES {
+        let id = item.id.clone();
+        modes = modes.child(
+            Button::new(mode)
+                .variant(if mode == item.monitor_mode {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(move |_: &mut State| {
+                    let body = serde_json::json!({"mode": mode}).to_string();
+                    let id = id.clone();
+                    crate::client::spawn_post_json(
+                        &format!("items/{id}/monitor"),
+                        body,
+                        move |s, resp| {
+                            if resp.contains("\"ok\"") {
+                                if let Some(item) = s.library.iter_mut().find(|i| i.id == id) {
+                                    item.monitor_mode = mode.to_string();
+                                }
+                                s.status = format!("monitor mode set to {mode}");
+                            } else {
+                                s.status = format!("monitor update failed: {resp}");
+                            }
+                        },
+                    );
+                })
+                .build(kit),
+        );
+    }
+    col()
+        .w_full()
+        .gap(12.0)
+        .padding(20.0)
+        .radius(kit.radius.lg)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(components::section_title(kit, "Manage"))
+        .child(
+            text("Monitor mode: which releases the download pipeline keeps looking for.")
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        )
+        .child(modes)
 }
 
 fn poster(kit: &Kit, item: &LibraryItem) -> El {
@@ -144,37 +189,16 @@ fn poster(kit: &Kit, item: &LibraryItem) -> El {
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_default();
-    el().w(180.0)
-        .h(260.0)
-        .radius(8.0)
+    el().w(200.0)
+        .h(300.0)
+        .radius(kit.radius.lg)
         .fill(kit.c.layer_02)
         .border(1.0, kit.c.border_muted)
         .items_center()
         .justify_center()
         .child(
             text(initial)
-                .font(TextStyle::new(48.0, 700.0))
+                .font(TextStyle::new(56.0, 700.0))
                 .color(kit.c.text_faint),
         )
-}
-
-fn surface(kit: &Kit) -> El {
-    col()
-        .w_full()
-        .padding(24.0)
-        .gap(24.0)
-        .radius(kit.radius.lg)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_muted)
-}
-
-fn select_field(kit: &Kit, label: &str, select: El) -> El {
-    col()
-        .gap(8.0)
-        .child(
-            text(label.to_string())
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        )
-        .child(select)
 }

@@ -50,7 +50,7 @@ Rune hides its `<video>`. For Picture-in-Picture, subtitle tracks, audio tracks,
 
 - position and size synced with the video area of the layout
 - `pointer-events: none` except on the controls
-- hidden outside the Player screen
+- shown only while the player is open over the page
 - MSE for HLS, direct source for direct play
 
 ## Seek policy
@@ -85,7 +85,7 @@ The safety margin is two segments. The server picks the nearest keyframe before 
 - Play, pause, resume.
 - Pause when the tab goes to the background, optional.
 - Resume on visibility if the user allows it.
-- Pause when leaving the Player screen, with position saved.
+- Stop and save the position when the player closes (back arrow or Escape).
 - Pause when the transcode stops, with a clear message.
 - Resume after an empty buffer.
 - Playback rate from 0.5x to 2x, preserving pitch.

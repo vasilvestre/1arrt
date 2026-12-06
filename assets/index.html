@@ -9,9 +9,9 @@
 <div id="status">Loading…</div>
 
 <script type="module">
-import init from './app.js?v=1796565807';
+import init from './app.js?v=1796569368';
 try {
-    await init({ module_or_path: './app_bg.wasm?v=1796565807' });
+    await init({ module_or_path: './app_bg.wasm?v=1796569368' });
     document.querySelector('#status').remove();
 } catch (error) {
     document.querySelector('#status').textContent = String(error);
