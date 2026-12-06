@@ -22,12 +22,24 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .width(None)
         .build(kit);
 
+    let server_field = TextInput::new(&state.login_server)
+        .on_edit(|s: &mut State| &mut s.login_server)
+        .label("Server")
+        .placeholder("https://seedbox.example/onerarrt")
+        .width(None)
+        .build(kit);
+
     let sign_in = Button::new("Sign in")
         .variant(ButtonVariant::Submit)
         .expanded(true)
         .on_press(|s: &mut State| {
-            s.status.clear();
-            s.screen = crate::Screen::Home;
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::connect(s);
+            #[cfg(target_arch = "wasm32")]
+            {
+                s.status.clear();
+                s.screen = crate::Screen::Home;
+            }
         })
         .build(kit);
 
@@ -56,6 +68,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .w_full()
         .child(brand)
         .child(Divider::horizontal().build(kit))
+        .child(server_field)
         .child(username_field)
         .child(password_field)
         .child(error_area)

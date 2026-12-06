@@ -74,7 +74,9 @@ pub fn subscribe_events(on_event: fn(&mut crate::State, &str, &str)) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn subscribe_events(_on_event: fn(&mut crate::State, &str, &str)) {}
+pub fn subscribe_events(on_event: fn(&mut crate::State, &str, &str)) {
+    crate::remote::subscribe_events(on_event);
+}
 
 /// Reload the page so it picks up the new wasm and fresh data.
 #[cfg(target_arch = "wasm32")]
@@ -88,14 +90,17 @@ pub fn reload_page() {
 pub fn reload_page() {}
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn spawn_get(_path: &str, _done: impl FnOnce(&mut crate::State, String) + Send + 'static) {}
+pub fn spawn_get(path: &str, done: impl FnOnce(&mut crate::State, String) + Send + 'static) {
+    crate::remote::spawn(path, None, done);
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_post_json(
-    _path: &str,
-    _body: String,
-    _done: impl FnOnce(&mut crate::State, String) + Send + 'static,
+    path: &str,
+    body: String,
+    done: impl FnOnce(&mut crate::State, String) + Send + 'static,
 ) {
+    crate::remote::spawn(path, Some(body), done);
 }
 
 #[cfg(target_arch = "wasm32")]

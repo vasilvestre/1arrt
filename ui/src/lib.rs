@@ -6,6 +6,8 @@ pub mod components;
 pub mod hls;
 pub mod i18n;
 pub mod icons;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod remote;
 pub mod screens;
 pub mod theme;
 
@@ -499,11 +501,15 @@ thread_local! {
     static HANDLE: std::cell::RefCell<Option<rune::AppHandle<State>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Native: worker threads hand their results to the UI thread through this handle.
+#[cfg(not(target_arch = "wasm32"))]
+static HANDLE: std::sync::OnceLock<rune::AppHandle<State>> = std::sync::OnceLock::new();
+
 pub fn set_handle(handle: rune::AppHandle<State>) {
     #[cfg(target_arch = "wasm32")]
     HANDLE.with(|h| *h.borrow_mut() = Some(handle));
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = handle;
+    let _ = HANDLE.set(handle);
 }
 
 pub fn apply_search_results(state: &mut State, body: &str) {
@@ -1130,7 +1136,9 @@ pub fn with_handle(f: impl FnOnce(&mut State) + Send + 'static) {
         }
     });
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = f;
+    if let Some(handle) = HANDLE.get() {
+        handle.update(move |s, _tx| f(s));
+    }
 }
 
 pub struct State {
@@ -1198,6 +1206,8 @@ pub struct State {
     // editable inputs (TextEdit keeps editor state across frames)
     pub login_user: TextEdit,
     pub login_pass: TextEdit,
+    /// Native: the server to sign in to.
+    pub login_server: TextEdit,
     pub search_edit: TextEdit,
     pub discover_edit: TextEdit,
     pub indexer_name: TextEdit,
@@ -1306,6 +1316,7 @@ impl Default for State {
             status: String::new(),
             login_user: TextEdit::new(""),
             login_pass: TextEdit::new("").secure(),
+            login_server: TextEdit::new(""),
             search_edit: TextEdit::new(
                 INITIAL_QUERY
                     .lock()
@@ -1898,6 +1909,100 @@ fn replace_query(ours: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn replace_query(_: &str) {}
 
+/// Everything the app shows, fetched once at start (web) or once connected (native).
+pub fn load_all() {
+    crate::client::spawn_get("player-settings?user=default", |s, body| {
+        crate::apply_player_settings(s, &body);
+    });
+    crate::client::spawn_get("system/performance", |s, body| {
+        crate::apply_performance(s, &body);
+    });
+    crate::client::spawn_get("capabilities", |s, body| {
+        crate::apply_capabilities(s, &body);
+        if s.caps.media {
+            crate::client::spawn_get("settings/transcode", |s, body| {
+                crate::screens::settings::apply_transcode(s, &body);
+            });
+        }
+        if !s.caps.arr {
+            return;
+        }
+        crate::client::spawn_get("indexers", |s, body| {
+            crate::apply_indexers(s, &body);
+        });
+        crate::client::spawn_get("download-clients", |s, body| {
+            crate::apply_download_clients(s, &body);
+        });
+        crate::client::spawn_get("requests", |s, body| {
+            crate::apply_requests(s, &body);
+        });
+        crate::client::spawn_get("import-lists", |s, body| {
+            crate::apply_import_lists(s, &body);
+        });
+        crate::client::spawn_get("downloads", |s, body| {
+            crate::apply_downloads(s, &body);
+        });
+        crate::client::spawn_get("wanted", |s, body| {
+            crate::apply_wanted(s, &body);
+        });
+    });
+    crate::client::spawn_get("settings/access", |s, body| {
+        crate::apply_access(s, &body);
+    });
+    crate::client::spawn_get("confirmations", |s, body| {
+        crate::apply_confirmations(s, &body);
+    });
+    reload_library();
+    crate::client::spawn_get("tasks", |s, body| {
+        crate::apply_tasks(s, &body);
+    });
+    crate::client::spawn_get("history", |s, body| {
+        crate::apply_history(s, &body);
+    });
+    crate::client::spawn_get("stats", |s, body| {
+        crate::apply_stats(s, &body);
+    });
+    crate::client::spawn_get("subtitles", |s, body| {
+        crate::apply_subtitles(s, &body);
+    });
+    crate::client::spawn_get("collections", |s, body| {
+        crate::apply_collections(s, &body);
+    });
+    crate::client::spawn_get("studios", |s, body| {
+        crate::apply_studios(s, &body);
+    });
+    crate::client::spawn_get("calendar", |s, body| {
+        crate::apply_calendar(s, &body);
+    });
+    crate::client::spawn_get("roots", |s, body| {
+        crate::apply_roots(s, &body);
+    });
+    crate::client::spawn_get("free-space", |s, body| {
+        crate::apply_free_space(s, &body);
+    });
+}
+
+/// Native sign-in: check the server and login, then load everything and follow events.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn connect(s: &mut State) {
+    s.status = "Connecting…".to_string();
+    let login = crate::remote::Login {
+        server: s.login_server.text.trim().to_string(),
+        user: s.login_user.text.trim().to_string(),
+        password: s.login_pass.text.clone(),
+    };
+    crate::remote::connect(login, |s, result| match result {
+        Ok(()) => {
+            s.status.clear();
+            s.screen = Screen::Home;
+            static EVENTS: std::sync::Once = std::sync::Once::new();
+            EVENTS.call_once(|| crate::client::subscribe_events(apply_event));
+            load_all();
+        }
+        Err(error) => s.status = error,
+    });
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
     #[cfg(target_arch = "wasm32")]
@@ -1959,90 +2064,21 @@ pub fn start() {
         ..rune::AppSpec::new("onerarrt", (1200.0, 800.0), State::default, view)
     });
     set_handle(app.handle());
-    crate::client::subscribe_events(apply_event);
     #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("player-settings?user=default", |s, body| {
-        crate::apply_player_settings(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("system/performance", |s, body| {
-        crate::apply_performance(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("capabilities", |s, body| {
-        crate::apply_capabilities(s, &body);
-        if s.caps.media {
-            crate::client::spawn_get("settings/transcode", |s, body| {
-                crate::screens::settings::apply_transcode(s, &body);
-            });
+    {
+        crate::client::subscribe_events(apply_event);
+        load_all();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    with_handle(|s| {
+        s.screen = Screen::Login;
+        if let Some(login) = crate::remote::saved() {
+            s.login_server = TextEdit::new(&login.server);
+            s.login_user = TextEdit::new(&login.user);
+            s.login_pass = TextEdit::new(&login.password).secure();
+            // Saved only after a successful connection: reconnect straight away.
+            connect(s);
         }
-        if !s.caps.arr {
-            return;
-        }
-        crate::client::spawn_get("indexers", |s, body| {
-            crate::apply_indexers(s, &body);
-        });
-        crate::client::spawn_get("download-clients", |s, body| {
-            crate::apply_download_clients(s, &body);
-        });
-        crate::client::spawn_get("requests", |s, body| {
-            crate::apply_requests(s, &body);
-        });
-        crate::client::spawn_get("import-lists", |s, body| {
-            crate::apply_import_lists(s, &body);
-        });
-        crate::client::spawn_get("downloads", |s, body| {
-            crate::apply_downloads(s, &body);
-        });
-        crate::client::spawn_get("wanted", |s, body| {
-            crate::apply_wanted(s, &body);
-        });
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("settings/access", |s, body| {
-        crate::apply_access(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("confirmations", |s, body| {
-        crate::apply_confirmations(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    reload_library();
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("tasks", |s, body| {
-        crate::apply_tasks(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("history", |s, body| {
-        crate::apply_history(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("stats", |s, body| {
-        crate::apply_stats(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("subtitles", |s, body| {
-        crate::apply_subtitles(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("collections", |s, body| {
-        crate::apply_collections(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("studios", |s, body| {
-        crate::apply_studios(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("calendar", |s, body| {
-        crate::apply_calendar(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("roots", |s, body| {
-        crate::apply_roots(s, &body);
-    });
-    #[cfg(target_arch = "wasm32")]
-    crate::client::spawn_get("free-space", |s, body| {
-        crate::apply_free_space(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
     if let Some(q) = INITIAL_QUERY.lock().ok().and_then(|q| q.clone())

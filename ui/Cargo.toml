@@ -33,6 +33,10 @@ rune = { workspace = true, features = [
     "x11",
 ] }
 
+# Native builds reach a remote server: blocking HTTP on worker threads, basic auth.
+ureq = "3"
+base64.workspace = true
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true
 wasm-bindgen.workspace = true
