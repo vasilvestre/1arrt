@@ -319,6 +319,8 @@ pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
         "GET /api/v1/settings/access",
         "POST /api/v1/settings/access",
         "POST /api/v1/settings/access/reset",
+        "GET /api/v1/settings/transcode",
+        "POST /api/v1/settings/transcode",
         "GET /api/v1/debug/routes",
         "GET /api/v1/debug/schema",
         "GET /api/v1/debug/health",
@@ -745,6 +747,63 @@ mod tests {
 #[cfg(feature = "media")]
 pub(crate) async fn hwaccel_capabilities() -> Json<serde_json::Value> {
     Json(serde_json::to_value(crate::media::hwaccel::detect()).unwrap_or_default())
+}
+
+/// Settings > Transcoding: what is saved, what runs, and what this machine offers.
+#[cfg(feature = "media")]
+pub(crate) async fn get_transcode_settings() -> Json<serde_json::Value> {
+    use crate::media::streaming;
+    let saved = streaming::transcode_settings();
+    let active = streaming::detect_encoder();
+    let options: Vec<&str> = crate::media::hwaccel::detect()
+        .available
+        .iter()
+        .map(|accel| accel.encoder())
+        .collect();
+    Json(serde_json::json!({
+        "encoder": saved.encoder,
+        "vaapi_device": saved.vaapi_device,
+        "active": active.name,
+        "hardware": active.hardware,
+        "options": options,
+        "transcode_dir": streaming::transcode_base(),
+    }))
+}
+
+/// Save the transcode settings; sessions started afterwards use them.
+#[cfg(feature = "media")]
+pub(crate) async fn save_transcode_settings(
+    State(s): State<AppState>,
+    Json(body): Json<crate::media::streaming::TranscodeSettings>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use crate::media::hwaccel::HwAccel;
+    let known = [
+        HwAccel::Vaapi,
+        HwAccel::Qsv,
+        HwAccel::Nvenc,
+        HwAccel::VideoToolbox,
+        HwAccel::Amf,
+        HwAccel::Software,
+    ];
+    let encoder = body.encoder.trim();
+    if !encoder.is_empty() && !known.iter().any(|accel| accel.encoder() == encoder) {
+        return Err(ApiError::bad_request(format!("unknown encoder {encoder}")));
+    }
+    let settings = crate::media::streaming::TranscodeSettings {
+        encoder: encoder.to_string(),
+        vaapi_device: body.vaapi_device.trim().to_string(),
+    };
+    let value = serde_json::to_string(&settings).unwrap_or_default();
+    sqlx::query(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('transcode', ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(value)
+    .execute(db_pool(&s)?)
+    .await
+    .map_err(|error| ApiError::from(db_error(error)))?;
+    crate::media::streaming::set_transcode_settings(settings);
+    Ok(get_transcode_settings().await)
 }
 
 #[cfg(feature = "media")]

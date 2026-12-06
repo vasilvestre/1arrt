@@ -287,6 +287,17 @@ impl AppState {
                 .filter(|k| !k.trim().is_empty())
                 .or_else(|| std::env::var("ONERARRT_TMDB_API_KEY").ok());
             state.tmdb = tmdb_from_key(cache_pool, key)?;
+            let saved = sqlx::query_scalar::<_, String>(
+                "SELECT value FROM settings WHERE key = 'transcode'",
+            )
+            .fetch_optional(&db_for_roots)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|value| serde_json::from_str(&value).ok());
+            if let Some(saved) = saved {
+                crate::media::streaming::set_transcode_settings(saved);
+            }
         }
         Ok(state)
     }
@@ -677,6 +688,10 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/roots", get(list_roots).post(save_roots))
             .route("/api/v1/system/hwaccel", get(hwaccel_capabilities))
             .route("/api/v1/system/encoders", get(encoder_capabilities))
+            .route(
+                "/api/v1/settings/transcode",
+                get(get_transcode_settings).post(save_transcode_settings),
+            )
             .route("/api/v1/items/add", post(add_item))
             .route("/api/v1/orphans", get(orphan_scan))
             .route("/api/v1/orphans/scan", post(orphan_scan))

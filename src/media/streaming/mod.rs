@@ -11,7 +11,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use uuid::Uuid;
 
 pub mod range;
@@ -412,7 +412,35 @@ impl EncoderChoice {
     }
 }
 
+/// Choices saved from Settings > Transcoding. Set, they win over the environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TranscodeSettings {
+    /// An ffmpeg H.264 encoder name, or empty to pick one automatically.
+    pub encoder: String,
+    /// VAAPI render node, or empty for the default.
+    pub vaapi_device: String,
+}
+
+static SAVED: RwLock<TranscodeSettings> = RwLock::new(TranscodeSettings {
+    encoder: String::new(),
+    vaapi_device: String::new(),
+});
+
+/// Use `settings` for sessions started from now on.
+pub fn set_transcode_settings(settings: TranscodeSettings) {
+    *SAVED.write().unwrap() = settings;
+}
+
+pub fn transcode_settings() -> TranscodeSettings {
+    SAVED.read().unwrap().clone()
+}
+
 fn vaapi_device() -> String {
+    let saved = transcode_settings().vaapi_device;
+    if !saved.trim().is_empty() {
+        return saved;
+    }
     std::env::var("ONERARRT_VAAPI_DEVICE").unwrap_or_else(|_| "/dev/dri/renderD128".to_string())
 }
 
@@ -476,13 +504,21 @@ pub fn encoder_from_override(value: Option<&str>) -> Option<EncoderChoice> {
     if name.is_empty() {
         return None;
     }
+    if name == "libx264" || name == "software" {
+        return Some(EncoderChoice::software());
+    }
     Some(EncoderChoice {
         name: name.to_string(),
-        hardware: name != "libx264" && name != "software",
+        hardware: true,
     })
 }
 
+/// The encoder for new sessions: the saved setting, then `ONERARRT_ENCODER`, then the
+/// best one that works here.
 pub fn detect_encoder() -> EncoderChoice {
+    if let Some(choice) = encoder_from_override(Some(&transcode_settings().encoder)) {
+        return choice;
+    }
     if let Some(choice) = encoder_from_override(std::env::var("ONERARRT_ENCODER").ok().as_deref()) {
         return choice;
     }

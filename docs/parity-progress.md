@@ -42,6 +42,10 @@ Last updated: 2026-12-06.
 | Root folders per media type | Done | DB + API + UI + `/api/v3/rootfolder` + test |
 | Watch directory / library path setting (UI) | Done | Settings Library roots + API + test |
 | Free-space awareness | Done | statvfs endpoint + Settings display + test |
+| Settings by area | Done | Settings split into General, Playback, Audio & subtitles, Transcoding, Libraries, Downloads, Indexers, Notifications, Remote access; `?section=` deep links + e2e |
+| First-run setup | Done | Opens while no library folder is set (or from Settings / empty Home): language, folders, TMDB status, languages, download client, indexers, first scan + e2e |
+| Hardware transcoding choice (UI) | Done | `GET/POST /settings/transcode` saved in `settings`, wins over `ONERARRT_ENCODER` / `ONERARRT_VAAPI_DEVICE` + test + e2e |
+| Preferred audio / subtitle language | Done | Picked when a video's tracks arrive (text subtitles first, one restart at most) + unit test |
 | Path per item | Done | `target_path` column + endpoint + test |
 | Quality profile per item | Done | column + endpoint + test |
 | Monitor mode (all/future/first/latest/none) | Done | backend + UI selector + tests |
@@ -222,7 +226,7 @@ Last updated: 2026-12-06.
 | Direct SQLite migration | Done | Sonarr/Radarr/Prowlarr/Jellyfin SQLite read-only import + tests |
 | Quality profile/custom format import | Done | numeric quality ids resolved, `allowed` respected, source-prefixed names, custom format names; tested against real Sonarr/Radarr DBs |
 | User and watched-state import | Done | Jellyfin users + path-matched resume/watched state + tests |
-| Playwright end-to-end tests | Done | `scripts/playwright-smoke.sh`; 35 tests (UI clicks, playback, transcode, settings, banner, API) against a self-started server; needs Node, Chrome, ffmpeg, so not in `check.sh` |
+| Playwright end-to-end tests | Done | `scripts/playwright-smoke.sh`; 45 tests (UI clicks, playback, transcode, settings, banner, API) against a self-started server; needs Node, Chrome, ffmpeg, so not in `check.sh` |
 | Jellyfin client compatibility matrix | Blocked | protocol matrix in `docs/jellyfin-compat.md`; needs a real client, none on this host |
 
 Run the end-to-end tests (they start their own server):

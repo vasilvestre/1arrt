@@ -109,3 +109,20 @@ export async function deepLink(page: Page, screen: Screen, query = ""): Promise<
   await boot(page, `?screen=${encodeURIComponent(screen)}${query}`);
   return shot(page);
 }
+
+/** Click the control the accessibility mirror names `name` (the canvas draws it there).
+ * `which` picks among several with that name, in page order. */
+export async function press(page: Page, role: "button" | "textbox", name: string | RegExp, which = 0) {
+  const target = page.getByRole(role, { name, exact: typeof name === "string" }).nth(which);
+  await expect(target).toBeAttached();
+  await stable(page, { x: 0, y: 0, ...page.viewportSize()! }); // let layout animations finish
+  const box = (await target.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+/** Replace the text of the field labelled `name`. */
+export async function fillField(page: Page, name: string, text: string) {
+  await press(page, "textbox", name);
+  await page.keyboard.press("Control+A");
+  await page.keyboard.type(text);
+}

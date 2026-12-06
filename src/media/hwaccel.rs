@@ -37,6 +37,18 @@ impl HwAccel {
         }
     }
 
+    /// The ffmpeg H.264 encoder for this backend.
+    pub const fn encoder(self) -> &'static str {
+        match self {
+            Self::Vaapi => "h264_vaapi",
+            Self::Qsv => "h264_qsv",
+            Self::Nvenc => "h264_nvenc",
+            Self::VideoToolbox => "h264_videotoolbox",
+            Self::Amf => "h264_amf",
+            Self::Software => "libx264",
+        }
+    }
+
     /// Parse one token. Returns `None` for unknown tokens.
     fn from_token(token: &str) -> Option<Self> {
         match token {

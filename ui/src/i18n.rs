@@ -184,6 +184,121 @@ pub fn t(lang: Lang, key: &str) -> String {
         (Lang::Fr, "History") => "Historique".into(),
         (Lang::Es, "History") => "Historial".into(),
         (Lang::De, "History") => "Verlauf".into(),
+        (Lang::Fr, "General") => "Général".into(),
+        (Lang::Es, "General") => "General".into(),
+        (Lang::De, "General") => "Allgemein".into(),
+        (Lang::Fr, "Audio & subtitles") => "Audio et sous-titres".into(),
+        (Lang::Es, "Audio & subtitles") => "Audio y subtítulos".into(),
+        (Lang::De, "Audio & subtitles") => "Audio und Untertitel".into(),
+        (Lang::Fr, "Transcoding") => "Transcodage".into(),
+        (Lang::Es, "Transcoding") => "Transcodificación".into(),
+        (Lang::De, "Transcoding") => "Transkodierung".into(),
+        (Lang::Fr, "Libraries") => "Bibliothèques".into(),
+        (Lang::Es, "Libraries") => "Bibliotecas".into(),
+        (Lang::De, "Libraries") => "Bibliotheken".into(),
+        (Lang::Fr, "Indexers") => "Indexeurs".into(),
+        (Lang::Es, "Indexers") => "Indexadores".into(),
+        (Lang::De, "Indexers") => "Indexer".into(),
+        (Lang::Fr, "Notifications") => "Notifications".into(),
+        (Lang::Es, "Notifications") => "Notificaciones".into(),
+        (Lang::De, "Notifications") => "Benachrichtigungen".into(),
+        (Lang::Fr, "Remote access") => "Accès distant".into(),
+        (Lang::Es, "Remote access") => "Acceso remoto".into(),
+        (Lang::De, "Remote access") => "Fernzugriff".into(),
+        (Lang::Fr, "Run the setup again") => "Relancer la configuration".into(),
+        (Lang::Es, "Run the setup again") => "Repetir la configuración".into(),
+        (Lang::De, "Run the setup again") => "Einrichtung wiederholen".into(),
+        (Lang::Fr, "Get started") => "Commencer".into(),
+        (Lang::Es, "Get started") => "Empezar".into(),
+        (Lang::De, "Get started") => "Loslegen".into(),
+        (Lang::Fr, "Back") => "Retour".into(),
+        (Lang::Es, "Back") => "Atrás".into(),
+        (Lang::De, "Back") => "Zurück".into(),
+        (Lang::Fr, "Next") => "Suivant".into(),
+        (Lang::Es, "Next") => "Siguiente".into(),
+        (Lang::De, "Next") => "Weiter".into(),
+        (Lang::Fr, "Skip setup") => "Passer".into(),
+        (Lang::Es, "Skip setup") => "Omitir".into(),
+        (Lang::De, "Skip setup") => "Überspringen".into(),
+        (Lang::Fr, "Scan and start") => "Scanner et commencer".into(),
+        (Lang::Es, "Scan and start") => "Escanear y empezar".into(),
+        (Lang::De, "Scan and start") => "Scannen und loslegen".into(),
+        (Lang::Fr, "Setup") => "Configuration".into(),
+        (Lang::Es, "Setup") => "Configuración".into(),
+        (Lang::De, "Setup") => "Einrichtung".into(),
+        (Lang::Fr, "Welcome to onerarrt") => "Bienvenue dans onerarrt".into(),
+        (Lang::Es, "Welcome to onerarrt") => "Bienvenido a onerarrt".into(),
+        (Lang::De, "Welcome to onerarrt") => "Willkommen bei onerarrt".into(),
+        (Lang::Fr, "Where is your media?") => "Où sont vos médias ?".into(),
+        (Lang::Es, "Where is your media?") => "¿Dónde están tus medios?".into(),
+        (Lang::De, "Where is your media?") => "Wo sind deine Medien?".into(),
+        (Lang::Fr, "Posters and titles") => "Affiches et titres".into(),
+        (Lang::Es, "Posters and titles") => "Pósteres y títulos".into(),
+        (Lang::De, "Posters and titles") => "Poster und Titel".into(),
+        (Lang::Fr, "Audio and subtitles") => "Audio et sous-titres".into(),
+        (Lang::Es, "Audio and subtitles") => "Audio y subtítulos".into(),
+        (Lang::De, "Audio and subtitles") => "Audio und Untertitel".into(),
+        (Lang::Fr, "Download client") => "Client de téléchargement".into(),
+        (Lang::Es, "Download client") => "Cliente de descargas".into(),
+        (Lang::De, "Download client") => "Download-Client".into(),
+        (Lang::Fr, "All set") => "C'est prêt".into(),
+        (Lang::Es, "All set") => "Todo listo".into(),
+        (Lang::De, "All set") => "Alles bereit".into(),
+        (Lang::Fr, "Everything this server does, one area at a time") => {
+            "Tout le serveur, une rubrique à la fois".into()
+        }
+        (Lang::Es, "Everything this server does, one area at a time") => {
+            "Todo el servidor, sección por sección".into()
+        }
+        (Lang::De, "Everything this server does, one area at a time") => {
+            "Der ganze Server, Bereich für Bereich".into()
+        }
         _ => key.to_string(),
+    }
+}
+
+/// Languages offered for audio and subtitles: the code saved in the player settings, its
+/// name, and the tags a media file may use for it (ISO 639-1 and both 639-2 forms).
+pub const MEDIA_LANGUAGES: [(&str, &str, &[&str]); 12] = [
+    ("en", "English", &["en", "eng"]),
+    ("fr", "French", &["fr", "fra", "fre"]),
+    ("es", "Spanish", &["es", "spa"]),
+    ("de", "German", &["de", "deu", "ger"]),
+    ("it", "Italian", &["it", "ita"]),
+    ("pt", "Portuguese", &["pt", "por"]),
+    ("nl", "Dutch", &["nl", "nld", "dut"]),
+    ("ru", "Russian", &["ru", "rus"]),
+    ("pl", "Polish", &["pl", "pol"]),
+    ("ja", "Japanese", &["ja", "jpn"]),
+    ("ko", "Korean", &["ko", "kor"]),
+    ("zh", "Chinese", &["zh", "zho", "chi"]),
+];
+
+/// Whether a track tagged `tag` is in the language saved as `code`. Unknown codes match
+/// themselves, so a hand-written `ita` still finds Italian tracks.
+pub fn language_matches(code: &str, tag: &str) -> bool {
+    let tag = tag.trim().to_ascii_lowercase();
+    let code = code.trim().to_ascii_lowercase();
+    if code.is_empty() || tag.is_empty() {
+        return false;
+    }
+    MEDIA_LANGUAGES
+        .iter()
+        .find(|(known, _, _)| *known == code)
+        .map_or(tag == code, |(_, _, tags)| tags.contains(&tag.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::language_matches;
+
+    #[test]
+    fn saved_codes_match_the_tags_files_use() {
+        assert!(language_matches("fr", "fre"));
+        assert!(language_matches("fr", "FRA"));
+        assert!(language_matches("en", "eng"));
+        assert!(!language_matches("en", "fre"));
+        assert!(!language_matches("", "und"));
+        assert!(language_matches("ita", "ita"));
     }
 }

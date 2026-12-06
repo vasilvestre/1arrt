@@ -37,10 +37,12 @@ pub enum Screen {
     Settings,
     Tasks,
     History,
+    /// First-run setup, full page.
+    Setup,
 }
 
 /// URL names of the screens, as `?screen=` takes them. Index 0 is the default.
-const SCREENS: [(&str, Screen); 18] = [
+const SCREENS: [(&str, Screen); 19] = [
     ("Home", Screen::Home),
     ("Login", Screen::Login),
     ("Library", Screen::Library),
@@ -59,6 +61,7 @@ const SCREENS: [(&str, Screen); 18] = [
     ("Settings", Screen::Settings),
     ("Tasks", Screen::Tasks),
     ("History", Screen::History),
+    ("Setup", Screen::Setup),
 ];
 
 impl Screen {
@@ -360,6 +363,8 @@ impl QueueEpisode {
 pub struct TrackChoice {
     pub index: Option<u32>,
     pub sidecar: Option<i64>,
+    /// The track's language tag as the file has it, `und` when unknown.
+    pub language: String,
     pub label: String,
     pub image: bool,
     pub url: Option<String>,
@@ -411,6 +416,8 @@ pub struct PlaybackState {
     pub error: Option<String>,
     pub loading: bool,
     pub settings_open: bool,
+    /// The preferred audio and subtitle languages were applied to this video.
+    pub languages_applied: bool,
     pub queue_open: bool,
     pub queue: Vec<QueueEpisode>,
     pub next_episode: Option<QueueEpisode>,
@@ -481,6 +488,9 @@ static INITIAL_SCREEN: AtomicU8 = AtomicU8::new(0);
 static INITIAL_LANG: AtomicU8 = AtomicU8::new(0);
 static INITIAL_QUERY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static INITIAL_ITEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static INITIAL_SECTION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The address named a screen, so the first-run setup does not take over.
+static URL_SCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// `?play=`: the item the player was showing when the page was reloaded.
 static INITIAL_PLAY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -1030,8 +1040,6 @@ pub fn apply_player_settings(state: &mut State, body: &str) {
         .as_str()
         .unwrap_or("")
         .to_string();
-    state.player_audio_language = TextEdit::new(settings.audio_language.clone());
-    state.player_subtitle_language = TextEdit::new(settings.subtitle_language.clone());
 }
 
 /// Fill the library root inputs from `/api/v1/roots`.
@@ -1053,6 +1061,20 @@ pub fn apply_roots(state: &mut State, body: &str) {
     }
     if let Some(v) = value["trash"].as_str() {
         state.root_trash.text = v.to_string();
+    }
+    // A server with no library folder has nothing to show: walk through the setup,
+    // unless the address asked for a page.
+    let roots = [
+        &state.root_movies,
+        &state.root_tv,
+        &state.root_anime,
+        &state.root_music,
+    ];
+    if roots.iter().all(|root| root.text.trim().is_empty())
+        && state.screen == Screen::Home
+        && !URL_SCREEN.load(Ordering::Relaxed)
+    {
+        settings::setup::start(state);
     }
 }
 
@@ -1167,8 +1189,11 @@ pub struct State {
     pub resume_item: Option<String>,
     pub playback: PlaybackState,
     pub player_settings: PlayerSettings,
-    pub player_audio_language: TextEdit,
-    pub player_subtitle_language: TextEdit,
+    /// The Settings area shown, as `?section=` names it.
+    pub settings_section: settings::Section,
+    /// Index into the first-run setup's steps.
+    pub setup_step: usize,
+    pub transcode: settings::TranscodeInfo,
     pub status: String,
     // editable inputs (TextEdit keeps editor state across frames)
     pub login_user: TextEdit,
@@ -1270,8 +1295,13 @@ impl Default for State {
             resume_item: INITIAL_PLAY.lock().ok().and_then(|item| item.clone()),
             playback: PlaybackState::default(),
             player_settings: PlayerSettings::default(),
-            player_audio_language: TextEdit::new(""),
-            player_subtitle_language: TextEdit::new(""),
+            settings_section: INITIAL_SECTION
+                .lock()
+                .ok()
+                .and_then(|slug| slug.as_deref().and_then(settings::Section::from_slug))
+                .unwrap_or_default(),
+            setup_step: 0,
+            transcode: settings::TranscodeInfo::default(),
             status: String::new(),
             login_user: TextEdit::new(""),
             login_pass: TextEdit::new("").secure(),
@@ -1377,6 +1407,17 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             .child(player::view(state, cx, &kit));
     }
 
+    // First-run setup is a page of its own, like signing in.
+    if state.screen == Screen::Setup {
+        return col()
+            .w_full()
+            .h_full()
+            .padding(tokens::SPACE_4)
+            .fill(kit.c.bg_base)
+            .scroll(rune::ScrollSpec::default())
+            .child(settings::setup::view(state, cx, &kit));
+    }
+
     // Signing in comes before the app: no navigation around it.
     if state.screen == Screen::Login {
         return col()
@@ -1437,6 +1478,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         Screen::Downloads => downloads::view(state, cx, &kit),
         Screen::Requests => requests::view(state, cx, &kit),
         Screen::Settings => settings::view(state, cx, &kit),
+        Screen::Setup => settings::setup::view(state, cx, &kit),
         Screen::Tasks => tasks::view(state, cx, &kit),
         Screen::History => history::view(state, cx, &kit),
     };
@@ -1559,6 +1601,7 @@ fn page_title(s: Screen) -> &'static str {
         Screen::Settings => "Settings",
         Screen::Tasks => "Tasks",
         Screen::History => "History",
+        Screen::Setup => "Setup",
     }
 }
 
@@ -1579,9 +1622,10 @@ fn page_subtitle(s: Screen) -> &'static str {
         Screen::ImportLists => "Trakt/IMDb/TMDB/TVDB/RSS lists",
         Screen::Downloads => "Active download queue",
         Screen::Requests => "Request new media",
-        Screen::Settings => "Configure indexers, clients and roots",
+        Screen::Settings => "Everything this server does, one area at a time",
         Screen::Tasks => "Scheduled background tasks",
         Screen::History => "Import history",
+        Screen::Setup => "Get started",
     }
 }
 
@@ -1804,9 +1848,17 @@ fn sync_url(state: &State) {
         query.push_str("&item=");
         query.push_str(item);
     }
+    if state.screen == Screen::Settings {
+        query.push_str("&section=");
+        query.push_str(state.settings_section.slug());
+    }
     if let Some(item) = state.playback.item_id.as_deref() {
         query.push_str("&play=");
         query.push_str(item);
+    }
+    if state.lang != i18n::Lang::En {
+        query.push_str("&lang=");
+        query.push_str(state.lang.code());
     }
     replace_query(&query);
 }
@@ -1827,7 +1879,7 @@ fn replace_query(ours: &str) {
     let mut query = ours.to_string();
     for pair in search.trim_start_matches('?').split('&') {
         let key = pair.split_once('=').map_or(pair, |(key, _)| key);
-        if !pair.is_empty() && !matches!(key, "screen" | "item" | "play") {
+        if !pair.is_empty() && !matches!(key, "screen" | "item" | "play" | "section" | "lang") {
             query.push('&');
             query.push_str(pair);
         }
@@ -1864,12 +1916,19 @@ pub fn start() {
                 && k == "screen"
             {
                 let name = v.replace('+', " ").replace("%20", " ");
+                URL_SCREEN.store(true, Ordering::Relaxed);
                 let index = SCREENS.iter().position(|(slug, _)| *slug == name);
                 INITIAL_SCREEN.store(index.unwrap_or(0) as u8, Ordering::Relaxed);
             }
             if let Some((k, v)) = pair.split_once('=')
                 && k == "item"
                 && let Ok(mut slot) = INITIAL_ITEM.lock()
+            {
+                *slot = Some(v.to_string());
+            }
+            if let Some((k, v)) = pair.split_once('=')
+                && k == "section"
+                && let Ok(mut slot) = INITIAL_SECTION.lock()
             {
                 *slot = Some(v.to_string());
             }
@@ -1910,6 +1969,11 @@ pub fn start() {
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("capabilities", |s, body| {
         crate::apply_capabilities(s, &body);
+        if s.caps.media {
+            crate::client::spawn_get("settings/transcode", |s, body| {
+                crate::screens::settings::apply_transcode(s, &body);
+            });
+        }
         if !s.caps.arr {
             return;
         }

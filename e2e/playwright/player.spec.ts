@@ -1,6 +1,6 @@
 import { type Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
-import { base, boot, items, playMovie, video } from "./lib.ts";
+import { base, boot, items, playMovie, press, video } from "./lib.ts";
 
 // Controls at 1200x1000: the player fills the window, controls over the bottom of the picture.
 const C = {
@@ -115,8 +115,7 @@ test("player settings persist to the server", async ({ page, request, own }) => 
   const seen: string[] = [];
   await play(page, 0, seen);
   await click(page, C.tab.settings);
-  await page.waitForTimeout(400);
-  await page.mouse.click(953, 134); // default quality: 480p (settings side panel)
+  await press(page, "button", "480p"); // default quality, in the settings side panel
   await expect.poll(() => seen.some((s) => s.startsWith("POST") && s.includes("player-settings")), { timeout: 5000 }).toBe(true);
   const saved = await (await request.get(`${own.base}/api/v1/player-settings?user=default`)).text();
   expect(saved).toContain("480");

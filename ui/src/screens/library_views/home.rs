@@ -2,16 +2,26 @@ use crate::catalog::{self, Entry};
 use crate::components::{self, media_card, shelf};
 use crate::{LibraryItem, State, format_time, i18n};
 use rune::{Cx, El, col};
-use rune_kit::Kit;
+use rune_kit::{Button, ButtonVariant, Kit};
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
     if state.library.is_empty() {
-        return components::empty_state(
-            kit,
-            "No media yet",
-            "Add a library folder in Settings, then run a scan from Tasks.",
-        );
+        return col()
+            .w_full()
+            .gap(16.0)
+            .items_center()
+            .child(components::empty_state(
+                kit,
+                "No media yet",
+                "Tell onerarrt where your media is and it will find the rest.",
+            ))
+            .child(
+                Button::new(i18n::t(state.lang, "Get started"))
+                    .variant(ButtonVariant::Submit)
+                    .on_press(|s: &mut State| crate::screens::settings::setup::start(s))
+                    .build(kit),
+            );
     }
     let t = |key| i18n::t(state.lang, key);
 

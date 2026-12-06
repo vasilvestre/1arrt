@@ -3,12 +3,10 @@ use crate::{PlaybackState, State, format_time};
 use rune::{Color, Cx, El, Player, PlayerState, SurfaceFit, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Menu, MenuEntry, MenuItem, Placement, Slider, TextInput, root,
+    Menu, MenuEntry, MenuItem, Placement, Slider, root,
 };
 
 const RATES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
-const QUALITIES: [&str; 6] = ["auto", "source", "1080p", "720p", "480p", "360p"];
-const SPEEDS: [&str; 3] = ["fast", "balanced", "quality"];
 
 /// Start playback for one item; the player opens over the current page. A started
 /// item resumes; a watched one starts over.
@@ -172,6 +170,7 @@ fn track_choice(value: &serde_json::Value, kind: &str) -> Option<crate::TrackCho
     Some(crate::TrackChoice {
         index,
         sidecar,
+        language: language.to_string(),
         label,
         image: value["image"].as_bool().unwrap_or(false),
         url: value["url"].as_str().map(str::to_string),
@@ -197,6 +196,49 @@ fn apply_tracks(state: &mut State, body: &str) {
     // Keep a text subtitle attached when the track list arrives after the first mount.
     if let Some(url) = state.playback.subtitle_url.clone() {
         crate::hls::load_subtitles(&url);
+    }
+    if !std::mem::replace(&mut state.playback.languages_applied, true) {
+        apply_preferred_languages(state);
+    }
+}
+
+/// Switch to the preferred audio and subtitle languages once, when a video's tracks first
+/// arrive. The first audio track is what plays by default, so it is kept when it matches.
+fn apply_preferred_languages(state: &mut State) {
+    use crate::i18n::language_matches;
+    let audio = &state.player_settings.audio_language;
+    let audio_switch = state
+        .playback
+        .audio_tracks
+        .iter()
+        .position(|track| language_matches(audio, &track.language))
+        .filter(|&first| first > 0 && state.playback.audio_track.is_none())
+        .and_then(|first| state.playback.audio_tracks[first].index);
+    let wanted = &state.player_settings.subtitle_language;
+    let matching = |track: &&crate::TrackChoice| language_matches(wanted, &track.language);
+    let tracks = &state.playback.subtitle_tracks;
+    // Text subtitles show without restarting the conversion; burnt-in ones need it.
+    let subtitle = tracks
+        .iter()
+        .filter(|track| !track.image)
+        .find(matching)
+        .or_else(|| tracks.iter().find(matching))
+        .cloned()
+        .filter(|_| {
+            state.playback.subtitle_track.is_none() && state.playback.subtitle_sidecar.is_none()
+        });
+    match (subtitle, audio_switch) {
+        // One restart for both: the audio switch reloads with the burn-in set.
+        (Some(choice), Some(_)) if choice.image => {
+            state.playback.subtitle_sidecar = choice.sidecar;
+            state.playback.subtitle_track = choice.index;
+            state.playback.burn_subtitle = true;
+        }
+        (Some(choice), _) => select_subtitle(state, &choice),
+        (None, _) => {}
+    }
+    if let Some(index) = audio_switch {
+        select_audio(state, index);
     }
 }
 
@@ -653,170 +695,31 @@ fn tracks_panel(state: &State, kit: &Kit) -> El {
     panel
 }
 
+/// The same preferences as Settings > Playback and Audio & subtitles, saved as they change.
 fn settings_panel(state: &State, kit: &Kit) -> El {
-    let quality = chips(
-        kit,
-        "Default quality",
-        QUALITIES.iter().map(|quality| {
-            let quality = quality.to_string();
-            (
-                quality.clone(),
-                state.player_settings.quality == quality,
-                Box::new(move |state: &mut State| {
-                    state.player_settings.quality = quality.clone();
-                    save_player_settings(state);
-                }) as Box<dyn Fn(&mut State)>,
-            )
-        }),
-    );
-    let speed = chips(
-        kit,
-        "Default speed",
-        SPEEDS.iter().map(|speed| {
-            let speed = speed.to_string();
-            (
-                speed.clone(),
-                state.player_settings.speed == speed,
-                Box::new(move |state: &mut State| {
-                    state.player_settings.speed = speed.clone();
-                    save_player_settings(state);
-                }) as Box<dyn Fn(&mut State)>,
-            )
-        }),
-    );
-    let resume = chips(
-        kit,
-        "Resume",
-        [
-            ("ask", "Ask"),
-            ("resume", "Resume"),
-            ("start_over", "Start over"),
-        ]
-        .into_iter()
-        .map(|(value, label)| {
-            let value = value.to_string();
-            (
-                label.to_string(),
-                state.player_settings.resume_behavior == value,
-                Box::new(move |state: &mut State| {
-                    state.player_settings.resume_behavior = value.clone();
-                    save_player_settings(state);
-                }) as Box<dyn Fn(&mut State)>,
-            )
-        }),
-    );
-    let autoplay = chips(
-        kit,
-        "Autoplay next",
-        [(true, "On"), (false, "Off")]
-            .into_iter()
-            .map(|(value, label)| {
-                (
-                    label.to_string(),
-                    state.player_settings.autoplay_next == value,
-                    Box::new(move |state: &mut State| {
-                        state.player_settings.autoplay_next = value;
-                        save_player_settings(state);
-                    }) as Box<dyn Fn(&mut State)>,
-                )
-            }),
-    );
-    let controls = chips(
-        kit,
-        "Controls",
-        [(true, "Auto-hide"), (false, "Always show")]
-            .into_iter()
-            .map(|(value, label)| {
-                (
-                    label.to_string(),
-                    state.player_settings.auto_hide == value,
-                    Box::new(move |state: &mut State| {
-                        state.player_settings.auto_hide = value;
-                        save_player_settings(state);
-                    }) as Box<dyn Fn(&mut State)>,
-                )
-            }),
-    );
-    let volume = Slider::new("settings-volume", state.player_settings.volume as f32)
-        .range(0.0..=1.0)
-        .width(180.0)
-        .label("Default volume")
-        .on_change(|state: &mut State, value, _done| {
-            state.player_settings.volume = f64::from(value);
-            save_player_settings(state);
-        })
-        .build(kit);
-    let audio = TextInput::new(&state.player_audio_language)
-        .on_edit(|state: &mut State| &mut state.player_audio_language)
-        .label("Audio language")
-        .placeholder("for example en")
-        .width(None)
-        .build(kit);
-    let subtitle = TextInput::new(&state.player_subtitle_language)
-        .on_edit(|state: &mut State| &mut state.player_subtitle_language)
-        .label("Subtitle language")
-        .placeholder("for example fr")
-        .width(None)
-        .build(kit);
-    let actions = row()
-        .gap(8.0)
-        .items_center()
-        .child(
-            Button::new("Save")
-                .variant(ButtonVariant::Submit)
-                .on_press(|state: &mut State| save_player_settings(state))
-                .build(kit),
-        )
-        .child(
-            Button::new("Close")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|state: &mut State| state.playback.settings_open = false)
-                .build(kit),
-        );
+    use crate::screens::settings::playback;
     col()
         .w_full()
-        .gap(8.0)
-        .px(16.0)
-        .py(12.0)
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_muted)
+        .gap(12.0)
         .child(
-            text("Player settings".to_string())
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base),
+            row()
+                .w_full()
+                .items_center()
+                .child(
+                    text("Player settings".to_string())
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base)
+                        .grow(1.0),
+                )
+                .child(
+                    Button::new("Close")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|state: &mut State| state.playback.settings_open = false)
+                        .build(kit),
+                ),
         )
-        .child(quality)
-        .child(speed)
-        .child(resume)
-        .child(autoplay)
-        .child(controls)
-        .child(volume)
-        .child(audio)
-        .child(subtitle)
-        .child(actions)
-}
-
-fn save_player_settings(state: &mut State) {
-    state.player_settings.audio_language = state.player_audio_language.text.clone();
-    state.player_settings.subtitle_language = state.player_subtitle_language.text.clone();
-    let body = serde_json::json!({
-        "user": "default",
-        "quality": state.player_settings.quality,
-        "speed": state.player_settings.speed,
-        "resume_behavior": state.player_settings.resume_behavior,
-        "autoplay_next": state.player_settings.autoplay_next,
-        "volume": state.player_settings.volume,
-        "auto_hide": state.player_settings.auto_hide,
-        "audio_language": state.player_settings.audio_language,
-        "subtitle_language": state.player_settings.subtitle_language,
-    })
-    .to_string();
-    crate::client::spawn_post_json("player-settings", body, |state, response| {
-        if !response.contains("error") {
-            state.status = "Player settings saved".to_string();
-        }
-    });
+        .child(playback::controls(state, kit))
+        .child(playback::languages(state, kit))
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
@@ -1260,11 +1163,11 @@ fn gear_menu(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             )
         })
         .collect();
-    let qualities = QUALITIES
+    let qualities = crate::screens::settings::playback::QUALITIES
         .iter()
-        .map(|&choice| {
+        .map(|&(choice, label)| {
             MenuEntry::item(
-                MenuItem::new(choice)
+                MenuItem::new(label)
                     .checked(state.playback.quality == choice)
                     .on_select(move |state: &mut State| {
                         close_gear(state);
@@ -1273,11 +1176,11 @@ fn gear_menu(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             )
         })
         .collect();
-    let presets = SPEEDS
+    let presets = crate::screens::settings::playback::SPEEDS
         .iter()
-        .map(|&choice| {
+        .map(|&(choice, label)| {
             MenuEntry::item(
-                MenuItem::new(choice)
+                MenuItem::new(label)
                     .checked(state.playback.speed == choice)
                     .on_select(move |state: &mut State| {
                         close_gear(state);
@@ -1372,26 +1275,4 @@ fn restart_with(state: &mut State, field: fn(&mut PlaybackState) -> &mut String,
     state.playback.start_hint = state.playback.position;
     *field(&mut state.playback) = value.to_string();
     load(state);
-}
-
-type ChipAction = Box<dyn Fn(&mut State)>;
-
-fn chips(kit: &Kit, label: &str, items: impl Iterator<Item = (String, bool, ChipAction)>) -> El {
-    let mut row = row().w_full().flex_wrap().gap(8.0).items_center().child(
-        text(format!("{label}:"))
-            .font(kit.ty.small)
-            .color(kit.c.text_muted),
-    );
-    for (title, active, action) in items {
-        let button = Button::new(title)
-            .variant(if active {
-                ButtonVariant::Contrast
-            } else {
-                ButtonVariant::Outline
-            })
-            .on_press(move |state: &mut State| action(state))
-            .build(kit);
-        row = row.child(button);
-    }
-    row
 }
