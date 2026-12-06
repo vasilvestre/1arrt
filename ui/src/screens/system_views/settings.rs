@@ -626,6 +626,23 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             .child(row().gap(8.0).child(add))
         })
         .child({
+            let (allocator, workers) = state
+                .performance
+                .clone()
+                .unwrap_or_else(|| ("unknown".to_string(), 0));
+            section(
+                kit,
+                "Performance",
+                "Chosen at build time. Build with --features jemalloc to cut allocator lock contention.",
+            )
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(Badge::new(format!("allocator: {allocator}")).build(kit))
+                    .child(Badge::new(format!("workers: {workers}")).build(kit)),
+            )
+        })
+        .child({
             let en = Button::new("English")
                 .variant(if state.lang == Lang::En {
                     ButtonVariant::Contrast

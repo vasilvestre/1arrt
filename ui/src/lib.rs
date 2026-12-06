@@ -669,6 +669,15 @@ pub fn apply_capabilities(state: &mut State, body: &str) {
     }
 }
 
+pub fn apply_performance(state: &mut State, body: &str) {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        state.performance = Some((
+            v["allocator"].as_str().unwrap_or("unknown").to_string(),
+            v["worker_threads"].as_u64().unwrap_or(0),
+        ));
+    }
+}
+
 pub fn apply_indexers(state: &mut State, body: &str) {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body)
         && let Some(arr) = v.as_array()
@@ -1124,6 +1133,8 @@ pub struct State {
     pub confirmations: Vec<ConfirmationRow>,
     pub requests: Vec<RequestRow>,
     pub indexers: Vec<String>,
+    /// Allocator and worker thread count reported by `/system/performance`.
+    pub performance: Option<(String, u64)>,
     pub download_clients: Vec<String>,
     pub indexer_form: IndexerForm,
     pub downloads: Vec<DownloadRow>,
@@ -1230,6 +1241,7 @@ impl Default for State {
             confirmations: Vec::new(),
             requests: Vec::new(),
             indexers: Vec::new(),
+            performance: None,
             download_clients: Vec::new(),
             indexer_form: IndexerForm::default(),
             downloads: Vec::new(),
@@ -1890,6 +1902,10 @@ pub fn start() {
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("player-settings?user=default", |s, body| {
         crate::apply_player_settings(s, &body);
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::client::spawn_get("system/performance", |s, body| {
+        crate::apply_performance(s, &body);
     });
     #[cfg(target_arch = "wasm32")]
     crate::client::spawn_get("capabilities", |s, body| {

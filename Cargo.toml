@@ -87,6 +87,7 @@ rune = { workspace = true, optional = true }
 fs4 = "1.1"
 ipnet = "2.12.3"
 if-addrs = "0.15.0"
+tikv-jemallocator = { version = "0.6", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -116,6 +117,10 @@ rrffmpeg = ["media"]
 # Everything.
 full = ["media", "arr", "platform", "rrffmpeg"]
 profiling = []
+# Use jemalloc instead of the system allocator. Cross-thread frees (values built
+# in one Tokio task and dropped in another) contend on the glibc arena lock.
+# Opt-in: A/B it on a real scan before making it a default.
+jemalloc = ["dep:tikv-jemallocator"]
 
 [[bin]]
 name = "onerarrt"

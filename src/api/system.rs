@@ -323,6 +323,7 @@ pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
         "GET /api/v1/debug/schema",
         "GET /api/v1/debug/health",
         "GET /api/v1/debug/pprof",
+        "GET /api/v1/system/performance",
         "POST /api/v1/scan",
         "GET /api/v1/events",
         "GET /api/v1/audit",
@@ -454,6 +455,14 @@ pub(crate) async fn openapi() -> (
         [(axum::http::header::CONTENT_TYPE, "application/json")],
         include_str!("../../docs/openapi.json"),
     )
+}
+
+/// Runtime facts relevant to performance tuning, shown on the Performance settings page.
+pub(crate) async fn performance() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "allocator": if cfg!(feature = "jemalloc") { "jemalloc" } else { "system" },
+        "worker_threads": tokio::runtime::Handle::current().metrics().num_workers(),
+    }))
 }
 
 pub(crate) async fn debug_pprof() -> (axum::http::StatusCode, &'static str) {
