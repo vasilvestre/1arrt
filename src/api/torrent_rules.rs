@@ -52,25 +52,25 @@ fn mismatch(conditions: &Conditions, torrent: &Torrent, now: i64) -> Option<&'st
     if conditions.is_empty() {
         return Some("rule has no conditions");
     }
-    if let Some(days) = conditions.older_than_days {
-        if torrent.added_on <= 0 || now - torrent.added_on < days * 86_400 {
-            return Some("not old enough");
-        }
+    if let Some(days) = conditions.older_than_days
+        && (torrent.added_on <= 0 || now - torrent.added_on < days * 86_400)
+    {
+        return Some("not old enough");
     }
-    if let Some(days) = conditions.completed_before_days {
-        if torrent.completion_on <= 0 || now - torrent.completion_on < days * 86_400 {
-            return Some("not completed long enough ago");
-        }
+    if let Some(days) = conditions.completed_before_days
+        && (torrent.completion_on <= 0 || now - torrent.completion_on < days * 86_400)
+    {
+        return Some("not completed long enough ago");
     }
-    if let Some(hours) = conditions.seeding_time_hours {
-        if torrent.seeding_time < hours * 3_600 {
-            return Some("seeding time too short");
-        }
+    if let Some(hours) = conditions.seeding_time_hours
+        && torrent.seeding_time < hours * 3_600
+    {
+        return Some("seeding time too short");
     }
-    if let Some(min) = conditions.ratio_at_least {
-        if torrent.ratio < min {
-            return Some("ratio too low");
-        }
+    if let Some(min) = conditions.ratio_at_least
+        && torrent.ratio < min
+    {
+        return Some("ratio too low");
     }
     None
 }

@@ -425,6 +425,7 @@ mod pipeline {
             state,
             eta: 0,
             size: 1,
+            ..Default::default()
         }
     }
 

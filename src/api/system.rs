@@ -447,10 +447,10 @@ pub(crate) async fn debug_logs(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // No identity extension means an unauthenticated local install, which is
     // admin-equivalent everywhere else in the API.
-    if let Some(axum::extract::Extension(user)) = user {
-        if !user.is_admin() {
-            return Err(ApiError::forbidden("admin role required"));
-        }
+    if let Some(axum::extract::Extension(user)) = user
+        && !user.is_admin()
+    {
+        return Err(ApiError::forbidden("admin role required"));
     }
     let lines = crate::logs::LogBuffer::global().snapshot(query.level.as_deref(), query.tail);
     Ok(Json(serde_json::json!(lines)))
@@ -919,7 +919,7 @@ mod debug_logs_tests {
     #[tokio::test]
     async fn non_admin_is_forbidden() {
         let result = debug_logs(
-            Extension(plain_user()),
+            Some(Extension(plain_user())),
             Query(LogsQuery {
                 level: None,
                 tail: None,
@@ -937,7 +937,7 @@ mod debug_logs_tests {
             crate::redact::redact_url("https://indexer.example/api?apikey=deadbeef1234&t=search")
         )));
         let response = debug_logs(
-            Extension(admin()),
+            Some(Extension(admin())),
             Query(LogsQuery {
                 level: None,
                 tail: None,

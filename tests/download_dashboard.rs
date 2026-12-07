@@ -44,6 +44,7 @@ fn qbit_cfg(name: &str, url: String) -> DownloadClientCfg {
         save_path: None,
         category: None,
         tags: None,
+        ..Default::default()
     }
 }
 

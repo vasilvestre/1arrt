@@ -54,6 +54,7 @@ async fn app_with_client(server: &MockServer, kind: &str) -> (TempDir, Router) {
         save_path: None,
         category: None,
         tags: None,
+        ..Default::default()
     }]));
     (directory, router_with_state(state))
 }
