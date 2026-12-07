@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -31,19 +32,32 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - name: Match tag to Cargo version
+      - name: Determine tag
         id: version
         shell: bash
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          version="${TAG#v}"
-          manifest=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          if [[ "$version" != "$manifest" ]]; then
-            echo "tag $TAG does not match Cargo.toml version $manifest" >&2
-            exit 1
+          # ponytail: a push to main builds a rolling "dev" pre-release instead
+          # of a version tag, so it skips the Cargo.toml version check below.
+          if [[ -n "$TAG" ]]; then
+            tag="$TAG"
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            tag="$REF_NAME"
+          else
+            tag="dev"
           fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [[ "$tag" != "dev" ]]; then
+            version="${tag#v}"
+            manifest=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+            if [[ "$version" != "$manifest" ]]; then
+              echo "tag $tag does not match Cargo.toml version $manifest" >&2
+              exit 1
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   check:
@@ -328,10 +342,19 @@ jobs:
         run: |
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
+      - name: Replace previous dev release
+        # The dev tag is rolling: move it to this commit instead of leaving
+        # it stuck on whichever push to main last built it.
+        if: needs.prepare.outputs.tag == 'dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete dev --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
-          name: onerarrt ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ needs.prepare.outputs.sha }}
+          name: ${{ needs.prepare.outputs.tag == 'dev' && 'onerarrt dev build' || format('onerarrt {0}', needs.prepare.outputs.tag) }}
+          prerelease: ${{ needs.prepare.outputs.tag == 'dev' || contains(needs.prepare.outputs.tag, '-') }}
           body: |
             Two builds ship for every platform.
 
@@ -349,5 +372,4 @@ jobs:
             a Play Store release.
 
             See `CHANGELOG.md` for the changes in this release.
-          prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
           files: dist/*
