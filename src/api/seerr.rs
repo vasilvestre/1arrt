@@ -11,33 +11,62 @@ fn status_code(status: &str) -> i64 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn seerr_request(
+/// One row of the `requests` table, as read back for a Seerr-compatible
+/// response.
+struct SeerrRequestRow<'a> {
     id: i64,
-    title: &str,
+    title: &'a str,
     year: Option<i64>,
-    kind: &str,
+    kind: &'a str,
     season: Option<i64>,
     episode: Option<i64>,
-    status: &str,
-    user: &str,
-    created: &str,
-) -> serde_json::Value {
-    let media_type = if kind.eq_ignore_ascii_case("series") {
+    status: &'a str,
+    user: &'a str,
+    created: &'a str,
+    quality_profile_id: Option<&'a str>,
+    is_4k: bool,
+}
+
+fn seerr_request(row: SeerrRequestRow<'_>) -> serde_json::Value {
+    let media_type = if row.kind.eq_ignore_ascii_case("series") {
         "tv"
     } else {
         "movie"
     };
     json!({
-        "id": id,
-        "status": status_code(status),
-        "media": { "mediaType": media_type, "title": title, "year": year, "season": season, "episode": episode },
-        "requestedBy": { "displayName": user },
-        "createdAt": created,
-        "title": title,
-        "year": year,
-        "kind": kind,
-        "rawStatus": status,
+        "id": row.id,
+        "status": status_code(row.status),
+        "media": {
+            "mediaType": media_type,
+            "title": row.title,
+            "year": row.year,
+            "season": row.season,
+            "episode": row.episode,
+        },
+        "requestedBy": { "displayName": row.user },
+        "createdAt": row.created,
+        "title": row.title,
+        "year": row.year,
+        "kind": row.kind,
+        "rawStatus": row.status,
+        "is4k": row.is_4k,
+        "qualityProfileId": row.quality_profile_id,
+    })
+}
+
+fn seerr_request_from_row(r: &sqlx::sqlite::SqliteRow) -> serde_json::Value {
+    seerr_request(SeerrRequestRow {
+        id: r.get("id"),
+        title: &r.get::<String, _>("title"),
+        year: r.try_get("year").ok(),
+        kind: &r.get::<String, _>("kind"),
+        season: r.try_get("season").ok().flatten(),
+        episode: r.try_get("episode").ok().flatten(),
+        status: &r.get::<String, _>("status"),
+        user: &r.get::<String, _>("requested_by"),
+        created: &r.get::<String, _>("created_at"),
+        quality_profile_id: r.try_get::<String, _>("quality_profile_id").ok().as_deref(),
+        is_4k: r.get::<i64, _>("is_4k") != 0,
     })
 }
 
@@ -46,27 +75,12 @@ pub(crate) async fn seerr_list(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
     let rows = sqlx::query(
-        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at FROM requests ORDER BY id DESC",
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at, quality_profile_id, is_4k FROM requests ORDER BY id DESC",
     )
     .fetch_all(pool)
     .await
     .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
-    let items: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|r| {
-            seerr_request(
-                r.get("id"),
-                &r.get::<String, _>("title"),
-                r.try_get("year").ok(),
-                &r.get::<String, _>("kind"),
-                r.try_get("season").ok().flatten(),
-                r.try_get("episode").ok().flatten(),
-                &r.get::<String, _>("status"),
-                &r.get::<String, _>("requested_by"),
-                &r.get::<String, _>("created_at"),
-            )
-        })
-        .collect();
+    let items: Vec<serde_json::Value> = rows.iter().map(seerr_request_from_row).collect();
     let total = items.len();
     Ok(Json(
         json!({ "pageInfo": { "pages": 1, "pageSize": total, "results": total }, "results": items }),
@@ -87,6 +101,66 @@ pub(crate) struct SeerrCreate {
     season: Option<i64>,
     #[serde(default)]
     episode: Option<i64>,
+    #[serde(default, alias = "qualityProfileId")]
+    quality_profile_id: Option<String>,
+    #[serde(default, alias = "is4k")]
+    is_4k: bool,
+}
+
+/// Global auto-approval settings, stored as JSON under the `requests` key of
+/// the generic `settings` table (same pattern as `transcode`). Mirrors
+/// Overseerr/Jellyseerr's separate "Auto-approve" and "Auto-approve 4K"
+/// toggles.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub(crate) struct RequestAutoApprove {
+    #[serde(default)]
+    pub auto_approve: bool,
+    #[serde(default)]
+    pub auto_approve_4k: bool,
+}
+
+pub(crate) async fn request_auto_approve_settings(
+    pool: &SqlitePool,
+) -> Result<RequestAutoApprove, ApiError> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'requests'")
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    Ok(value
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default())
+}
+
+pub(crate) async fn get_request_settings(
+    State(s): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let settings = request_auto_approve_settings(db_pool(&s)?).await?;
+    Ok(Json(json!({
+        "auto_approve": settings.auto_approve,
+        "auto_approve_4k": settings.auto_approve_4k,
+    })))
+}
+
+pub(crate) async fn save_request_settings(
+    State(s): State<AppState>,
+    Json(body): Json<RequestAutoApprove>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let value = serde_json::to_string(&body).unwrap_or_default();
+    sqlx::query(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('requests', ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(value)
+    .execute(pool)
+    .await
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    Ok(Json(json!({
+        "ok": true,
+        "auto_approve": body.auto_approve,
+        "auto_approve_4k": body.auto_approve_4k,
+    })))
 }
 
 pub(crate) async fn seerr_create(
@@ -103,26 +177,47 @@ pub(crate) async fn seerr_create(
         _ => "movie",
     };
     let user = req.requested_by.unwrap_or_else(|| "seerr".to_string());
+    let is_4k = req.is_4k;
+    let quality_profile_id = req.quality_profile_id;
     let pool = db_pool(&s)?;
     super::users::check_quota(pool, &user).await?;
+    super::users::check_request_permission(pool, &user, is_4k, quality_profile_id.as_deref())
+        .await?;
+    let auto_approve = request_auto_approve_settings(pool).await?;
+    let status = if (is_4k && auto_approve.auto_approve_4k) || (!is_4k && auto_approve.auto_approve)
+    {
+        "approved"
+    } else {
+        "pending"
+    };
     let result = sqlx::query(
-        "INSERT INTO requests (title, year, kind, season, episode, status, requested_by) VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+        "INSERT INTO requests (title, year, kind, season, episode, status, requested_by, quality_profile_id, is_4k)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&title)
     .bind(req.year)
     .bind(kind)
     .bind(req.season)
     .bind(req.episode)
+    .bind(status)
     .bind(&user)
+    .bind(&quality_profile_id)
+    .bind(i64::from(is_4k))
     .execute(pool)
     .await
     .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
     let id = result.last_insert_rowid();
+    insert_audit(pool, "request.create", Some(&id.to_string()), "api", "ok").await;
+    if status == "approved" {
+        // Auto-approval skips the manual seerr_approve step, but the audit
+        // trail stays the same as a manual approval.
+        insert_audit(pool, "request.approve", Some(&id.to_string()), "api", "ok").await;
+    }
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "id": id,
-            "status": 1,
+            "status": status_code(status),
             "media": { "mediaType": if kind == "series" { "tv" } else { "movie" } },
         })),
     ))
@@ -134,24 +229,14 @@ pub(crate) async fn seerr_get(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
     let row = sqlx::query(
-        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at FROM requests WHERE id = ?",
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at, quality_profile_id, is_4k FROM requests WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(pool)
     .await
     .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
     .ok_or_else(|| ApiError::not_found(format!("request not found: {id}")))?;
-    Ok(Json(seerr_request(
-        row.get("id"),
-        &row.get::<String, _>("title"),
-        row.try_get("year").ok(),
-        &row.get::<String, _>("kind"),
-        row.try_get("season").ok().flatten(),
-        row.try_get("episode").ok().flatten(),
-        &row.get::<String, _>("status"),
-        &row.get::<String, _>("requested_by"),
-        &row.get::<String, _>("created_at"),
-    )))
+    Ok(Json(seerr_request_from_row(&row)))
 }
 
 pub(crate) async fn seerr_count(
@@ -209,14 +294,32 @@ pub(crate) async fn seerr_approve(
     State(s): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    set_seerr_status(&s, id, "approved").await
+    let result = set_seerr_status(&s, id, "approved").await?;
+    insert_audit(
+        db_pool(&s)?,
+        "request.approve",
+        Some(&id.to_string()),
+        "api",
+        "ok",
+    )
+    .await;
+    Ok(result)
 }
 
 pub(crate) async fn seerr_decline(
     State(s): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    set_seerr_status(&s, id, "declined").await
+    let result = set_seerr_status(&s, id, "declined").await?;
+    insert_audit(
+        db_pool(&s)?,
+        "request.decline",
+        Some(&id.to_string()),
+        "api",
+        "ok",
+    )
+    .await;
+    Ok(result)
 }
 
 pub(crate) async fn seerr_issues(
@@ -378,27 +481,12 @@ pub(crate) async fn seerr_user_requests(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
     let rows = sqlx::query(
-        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at FROM requests WHERE requested_by = ? ORDER BY id DESC",
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at, quality_profile_id, is_4k FROM requests WHERE requested_by = ? ORDER BY id DESC",
     )
     .bind(&user)
     .fetch_all(pool)
     .await
     .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
-    let results: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|r| {
-            seerr_request(
-                r.get("id"),
-                &r.get::<String, _>("title"),
-                r.try_get("year").ok(),
-                &r.get::<String, _>("kind"),
-                r.try_get("season").ok().flatten(),
-                r.try_get("episode").ok().flatten(),
-                &r.get::<String, _>("status"),
-                &r.get::<String, _>("requested_by"),
-                &r.get::<String, _>("created_at"),
-            )
-        })
-        .collect();
+    let results: Vec<serde_json::Value> = rows.iter().map(seerr_request_from_row).collect();
     Ok(Json(json!({ "results": results, "total": results.len() })))
 }

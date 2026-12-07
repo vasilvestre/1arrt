@@ -740,6 +740,10 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/media", get(seerr_media))
             .route("/api/v1/user/{id}/requests", get(seerr_user_requests))
             .route(
+                "/api/v1/settings/requests",
+                get(get_request_settings).post(save_request_settings),
+            )
+            .route(
                 "/api/v1/delay-profiles",
                 get(list_delay_profiles).post(add_delay_profile),
             )
@@ -1326,7 +1330,7 @@ impl ApiError {
     }
 
     #[cfg_attr(not(feature = "arr"), allow(dead_code))]
-    fn forbidden(message: impl Into<String>) -> Self {
+    pub(crate) fn forbidden(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
             message: message.into(),

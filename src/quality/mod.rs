@@ -536,6 +536,30 @@ fn db_error(err: sqlx::Error) -> Error {
     Error::Db(err.to_string())
 }
 
+/// Resolve a profile by name: the built-in set first, then a custom profile
+/// saved from the UI.
+pub async fn resolve_profile(pool: &sqlx::SqlitePool, name: &str) -> Result<QualityProfile, Error> {
+    if let Ok(profile) = builtin_profile(name) {
+        return Ok(profile);
+    }
+    let body = stored_profile_body(pool, name)
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("profile {name}")))?;
+    QualityProfile::from_toml_str(&body)
+}
+
+/// The highest resolution tier a profile allows. Used to rank profiles
+/// against each other, e.g. for a per-user quality cap on requests.
+pub async fn profile_tier(pool: &sqlx::SqlitePool, name: &str) -> Result<Quality, Error> {
+    let profile = resolve_profile(pool, name).await?;
+    Ok(profile
+        .allowed
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(Quality::Unknown))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct ProfileDef {
     name: String,

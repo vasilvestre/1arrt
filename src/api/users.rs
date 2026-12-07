@@ -54,19 +54,32 @@ pub(crate) async fn get_user_settings(
     Path(user): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
+    let permissions = request_permissions(pool, &user).await?;
     let row = sqlx::query("SELECT max_rating FROM user_settings WHERE user_id = ?")
         .bind(&user)
         .fetch_optional(pool)
         .await
         .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
     let max_rating: Option<String> = row.and_then(|r| r.try_get("max_rating").ok());
-    Ok(Json(json!({"user": user, "max_rating": max_rating})))
+    Ok(Json(json!({
+        "user": user,
+        "max_rating": max_rating,
+        "can_request": permissions.can_request,
+        "can_request_4k": permissions.can_request_4k,
+        "max_quality_profile_id": permissions.max_quality_profile_id,
+    })))
 }
 
 #[derive(Deserialize)]
 pub(crate) struct UserSettingsReq {
     #[serde(default)]
     max_rating: Option<String>,
+    #[serde(default)]
+    can_request: Option<bool>,
+    #[serde(default)]
+    can_request_4k: Option<bool>,
+    #[serde(default)]
+    max_quality_profile_id: Option<String>,
 }
 
 pub(crate) async fn set_user_settings(
@@ -75,18 +88,122 @@ pub(crate) async fn set_user_settings(
     Json(req): Json<UserSettingsReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
+    let current = request_permissions(pool, &user).await?;
+    let can_request = req.can_request.unwrap_or(current.can_request);
+    let can_request_4k = req.can_request_4k.unwrap_or(current.can_request_4k);
+    let max_quality_profile_id = req
+        .max_quality_profile_id
+        .or(current.max_quality_profile_id);
     sqlx::query(
-        "INSERT INTO user_settings (user_id, max_rating, updated_at) VALUES (?, ?, datetime('now'))
-         ON CONFLICT(user_id) DO UPDATE SET max_rating=excluded.max_rating, updated_at=datetime('now')",
+        "INSERT INTO user_settings (user_id, max_rating, can_request, can_request_4k, max_quality_profile_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET
+            max_rating=excluded.max_rating,
+            can_request=excluded.can_request,
+            can_request_4k=excluded.can_request_4k,
+            max_quality_profile_id=excluded.max_quality_profile_id,
+            updated_at=datetime('now')",
     )
     .bind(&user)
     .bind(&req.max_rating)
+    .bind(i64::from(can_request))
+    .bind(i64::from(can_request_4k))
+    .bind(&max_quality_profile_id)
     .execute(pool)
     .await
     .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
-    Ok(Json(
-        json!({"ok": true, "user": user, "max_rating": req.max_rating}),
-    ))
+    Ok(Json(json!({
+        "ok": true,
+        "user": user,
+        "max_rating": req.max_rating,
+        "can_request": can_request,
+        "can_request_4k": can_request_4k,
+        "max_quality_profile_id": max_quality_profile_id,
+    })))
+}
+
+/// A user's request permissions: whether they may request at all, whether
+/// they may request 4K, and an optional cap on the quality profile they may
+/// target. Mirrors Overseerr/Jellyseerr's split "Request" / "Request 4K"
+/// permissions and per-user quality limits.
+#[derive(Debug, Clone)]
+pub(crate) struct RequestPermissions {
+    pub can_request: bool,
+    pub can_request_4k: bool,
+    pub max_quality_profile_id: Option<String>,
+}
+
+impl Default for RequestPermissions {
+    fn default() -> Self {
+        Self {
+            can_request: true,
+            can_request_4k: false,
+            max_quality_profile_id: None,
+        }
+    }
+}
+
+/// Read a user's request permissions. A user with no row gets the defaults:
+/// allowed to request, not allowed 4K, no quality cap.
+pub(crate) async fn request_permissions(
+    pool: &SqlitePool,
+    user: &str,
+) -> Result<RequestPermissions, ApiError> {
+    let row = sqlx::query(
+        "SELECT can_request, can_request_4k, max_quality_profile_id FROM user_settings WHERE user_id = ?",
+    )
+    .bind(user)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    Ok(match row {
+        Some(r) => RequestPermissions {
+            can_request: r.get::<i64, _>("can_request") != 0,
+            can_request_4k: r.get::<i64, _>("can_request_4k") != 0,
+            max_quality_profile_id: r.try_get("max_quality_profile_id").ok(),
+        },
+        None => RequestPermissions::default(),
+    })
+}
+
+/// Enforce a user's request permissions for a new request: `can_request`,
+/// the separate `can_request_4k` permission, and an optional cap on the
+/// requested quality profile's resolution tier.
+#[cfg(feature = "arr")]
+pub(crate) async fn check_request_permission(
+    pool: &SqlitePool,
+    user: &str,
+    is_4k: bool,
+    quality_profile_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let permissions = request_permissions(pool, user).await?;
+    if !permissions.can_request {
+        return Err(ApiError::forbidden(format!(
+            "{user} does not have permission to request media"
+        )));
+    }
+    if is_4k && !permissions.can_request_4k {
+        return Err(ApiError::forbidden(format!(
+            "{user} does not have permission to request 4K media"
+        )));
+    }
+    if let (Some(max_profile), Some(requested_profile)) = (
+        permissions.max_quality_profile_id.as_deref(),
+        quality_profile_id,
+    ) {
+        let max_tier = crate::quality::profile_tier(pool, max_profile)
+            .await
+            .map_err(ApiError::from)?;
+        let requested_tier = crate::quality::profile_tier(pool, requested_profile)
+            .await
+            .map_err(ApiError::from)?;
+        if requested_tier > max_tier {
+            return Err(ApiError::forbidden(format!(
+                "{user} is capped at quality profile {max_profile}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
