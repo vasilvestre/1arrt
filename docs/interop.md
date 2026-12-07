@@ -73,6 +73,7 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 - WebSocket: `/socket` for session and library events.
 - SSE: `/api/v1/events` for the web UI (`server`, `scan`, `library` events; see README, API section).
 - Emby-compatible subset for Emby clients.
+- SyncPlay (group watch): `/SyncPlay/New`, `/SyncPlay/Join`, `/SyncPlay/Leave`, `/SyncPlay/Unpause`, `/SyncPlay/Pause`, `/SyncPlay/Seek`, backed by a `sync_play_groups` table (group id, playback position, pause state) plus a `sync_play_group_members` join table, with position/pause/seek fanned out over the same `tokio::sync::broadcast` event bus sessions already use for scan/library events on `/socket`. Behind the `syncplay` feature flag (implies `platform`). Scoped to the minimal subset: no shared playlist/queue management, buffering negotiation, or ping-based latency compensation (real SyncPlay's `SetNewQueue`/`Queue`/`Buffering`/`Ready`/`Ping`/etc.); see `docs/parity-progress.md` gap 10.
 - Goal: Jellyfin/Emby clients (web, mobile, TV) work unchanged. Status: the adapter contract is tested. No real client has been run yet, so the client matrix is blocked.
 
 ### 4.2 *arr adapter (src/api)
@@ -95,7 +96,7 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 - No serialization between internal components.
 - Database is the durable event log; in-memory state is derived.
 
-Feature flags (Cargo): `media`, `arr`, `platform`, `rrffmpeg`. Trim builds with `--no-default-features`. The optional `rrffmpeg` flag keeps remote GPU dispatch out of builds that do not need it; set `ONERARRT_FFMPEG=rrffmpeg` at runtime to route transcodes and encoder probes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg).
+Feature flags (Cargo): `media`, `arr`, `platform`, `rrffmpeg`, `syncplay`. Trim builds with `--no-default-features`. The optional `rrffmpeg` flag keeps remote GPU dispatch out of builds that do not need it; set `ONERARRT_FFMPEG=rrffmpeg` at runtime to route transcodes and encoder probes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg). The optional `syncplay` flag (implies `platform`) adds the SyncPlay group-watch endpoints described in §4.1.
 
 ## 6. Replacing features across products
 
