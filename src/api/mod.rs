@@ -1464,7 +1464,7 @@ async fn add_download(
     };
     let hash = client.add(&url).await.map_err(ApiError::from)?;
     s.downloads.lock().unwrap().push(url.clone());
-    tracing::info!(url = %url, hash = %hash, client = ?selected, "grab sent to qBittorrent");
+    tracing::info!(url = %redact_url(&url), hash = %hash, client = ?selected, "grab sent to qBittorrent");
     Ok(Json(
         json!({ "ok": true, "hash": hash, "client": selected }),
     ))
@@ -2019,4 +2019,50 @@ async fn delete_item(
     Ok(Json(
         json!({"ok": true, "id": id, "trashed": trashed.map(|x| x.to_string_lossy().to_string())}),
     ))
+}
+
+#[cfg(feature = "arr")]
+/// A grab URL with its credentials masked, for logs: indexers put the API key or
+/// passkey in the query string.
+fn redact_url(url: &str) -> String {
+    const SECRET: [&str; 5] = ["apikey", "api_key", "passkey", "token", "key"];
+    let Ok(mut parsed) = reqwest::Url::parse(url) else {
+        return "<unparsable url>".to_string();
+    };
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| {
+            let secret = SECRET.contains(&k.to_ascii_lowercase().as_str());
+            (
+                k.into_owned(),
+                if secret {
+                    "REDACTED".into()
+                } else {
+                    v.into_owned()
+                },
+            )
+        })
+        .collect();
+    if !pairs.is_empty() {
+        parsed.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        let _ = parsed.set_username("REDACTED");
+        let _ = parsed.set_password(None);
+    }
+    parsed.into()
+}
+
+#[cfg(all(test, feature = "arr"))]
+mod redact_tests {
+    #[test]
+    fn grab_urls_lose_their_keys() {
+        let out = super::redact_url("https://c411.org/api?t=get&id=abc&apikey=SECRET");
+        assert!(!out.contains("SECRET"), "{out}");
+        assert!(out.contains("id=abc"));
+        assert!(!super::redact_url("https://u:pw@x.test/a.torrent").contains("pw"));
+        assert!(
+            !super::redact_url("magnet:?xt=urn:btih:abc&tr=x&passkey=SECRET").contains("SECRET")
+        );
+    }
 }
