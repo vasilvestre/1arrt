@@ -179,6 +179,56 @@ pub struct Torrent {
     pub size: u64,
 }
 
+/// A configured instance's live reachability, as reported by its own
+/// version and transfer-speed endpoints. Used by the read-only dashboard
+/// (`GET /api/v1/download-clients/{name}/health`); never holds credentials.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct QbitHealth {
+    pub reachable: bool,
+    pub app_version: Option<String>,
+    pub webapi_version: Option<String>,
+    pub dl_speed: u64,
+    pub up_speed: u64,
+    pub error: Option<String>,
+}
+
+/// One torrent as reported by `torrents/info`, with the fields the
+/// dashboard's torrent list and tracker-stats aggregation need beyond the
+/// shared [`Torrent`] shape (ratio, live speed).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct QbitTorrentDetail {
+    pub hash: String,
+    pub name: String,
+    pub state: String,
+    pub progress: f64,
+    pub ratio: f64,
+    pub size: u64,
+    pub dlspeed: u64,
+    pub upspeed: u64,
+}
+
+/// Per-tracker totals aggregated across one instance's torrents.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TrackerStat {
+    pub host: String,
+    pub torrents: u64,
+    pub size: u64,
+    pub average_ratio: f64,
+}
+
+/// The host part of a tracker announce URL, lowercased, with no scheme,
+/// port, or path. Special pseudo-trackers qBittorrent reports for DHT, PeX
+/// and LSD (their "url" starts with `**`) have no real host and are
+/// filtered out by the caller before this runs.
+fn tracker_host(url: &str) -> String {
+    let without_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let host = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(without_scheme);
+    host.split(':').next().unwrap_or(host).to_ascii_lowercase()
+}
+
 #[async_trait::async_trait]
 pub trait DownloadClient: Send + Sync {
     async fn add(&self, url: &str) -> Result<String, Error>;
@@ -411,6 +461,177 @@ impl QBittorrentClient {
         Ok(version)
     }
 
+    /// Fetch the instance's global transfer speed from `transfer/info`.
+    /// Returns `(dl_speed, up_speed)` in bytes per second.
+    async fn fetch_transfer_info(&self, cookie: &str) -> Result<(u64, u64), Error> {
+        let resp = self
+            .client
+            .get(self.endpoint("api/v2/transfer/info"))
+            .header(COOKIE, cookie.to_string())
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent transfer/info request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("transfer/info", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!(
+                "qBittorrent transfer/info failed: {status}"
+            )));
+        }
+        let raw: RawTransferInfo = resp
+            .json()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent transfer/info response failed: {e}")))?;
+        Ok((raw.dl_info_speed, raw.up_info_speed))
+    }
+
+    /// This instance's live health: reachable or not, version when known, and
+    /// current global transfer speed. Never returns an `Err`; an
+    /// unreachable instance is reported as `reachable: false` with `error`
+    /// set, so the caller can still render a health badge.
+    pub async fn health(&self) -> QbitHealth {
+        let cookie = match self.ensure_session().await {
+            Ok(cookie) => cookie,
+            Err(e) => {
+                return QbitHealth {
+                    reachable: false,
+                    app_version: None,
+                    webapi_version: None,
+                    dl_speed: 0,
+                    up_speed: 0,
+                    error: Some(e.to_string()),
+                };
+            }
+        };
+        let app_version = self.fetch_app_version().await.ok();
+        let webapi_version = self.fetch_webapi_version().await.ok();
+        match self.fetch_transfer_info(&cookie).await {
+            Ok((dl_speed, up_speed)) => QbitHealth {
+                reachable: true,
+                app_version,
+                webapi_version,
+                dl_speed,
+                up_speed,
+                error: None,
+            },
+            Err(e) => QbitHealth {
+                reachable: false,
+                app_version,
+                webapi_version,
+                dl_speed: 0,
+                up_speed: 0,
+                error: Some(e.to_string()),
+            },
+        }
+    }
+
+    /// The instance's live torrent list with the fields the dashboard needs
+    /// beyond the shared [`Torrent`] shape: ratio and current speed.
+    pub async fn list_detailed(&self) -> Result<Vec<QbitTorrentDetail>, Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .get(self.endpoint("api/v2/torrents/info"))
+            .header(COOKIE, cookie.clone())
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent list request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("list", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!("qBittorrent list failed: {status}")));
+        }
+        let raw: Vec<RawTorrent> = resp
+            .json()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent list response failed: {e}")))?;
+        Ok(raw
+            .into_iter()
+            .map(|t| QbitTorrentDetail {
+                hash: t.hash,
+                name: t.name,
+                state: t.state,
+                progress: t.progress,
+                ratio: t.ratio,
+                size: t.size,
+                dlspeed: t.dlspeed,
+                upspeed: t.upspeed,
+            })
+            .collect())
+    }
+
+    /// The trackers qBittorrent has for one torrent. DHT/PeX/LSD
+    /// pseudo-trackers (their `url` starts with `**`) are included as-is;
+    /// callers that aggregate by host filter them out.
+    async fn torrent_trackers(&self, hash: &str) -> Result<Vec<RawTracker>, Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .get(self.endpoint(&format!("api/v2/torrents/trackers?hash={hash}")))
+            .header(COOKIE, cookie)
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent trackers request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("trackers", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!(
+                "qBittorrent trackers failed: {status}"
+            )));
+        }
+        resp.json()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent trackers response failed: {e}")))
+    }
+
+    /// Per-tracker totals aggregated across this instance's torrents: how
+    /// many torrents announce to each tracker host, their combined size,
+    /// and their average ratio. One `torrents/info` call plus one
+    /// `torrents/trackers` call per torrent; no caching, since a single
+    /// pass over a normal torrent count is cheap enough.
+    pub async fn tracker_stats(&self) -> Result<Vec<TrackerStat>, Error> {
+        let torrents = self.list_detailed().await?;
+        let mut by_host: std::collections::BTreeMap<String, (u64, u64, f64)> =
+            std::collections::BTreeMap::new();
+        for torrent in &torrents {
+            let trackers = self.torrent_trackers(&torrent.hash).await?;
+            let hosts: std::collections::BTreeSet<String> = trackers
+                .iter()
+                .filter(|t| !t.url.starts_with("**"))
+                .map(|t| tracker_host(&t.url))
+                .filter(|h| !h.is_empty())
+                .collect();
+            for host in hosts {
+                let entry = by_host.entry(host).or_insert((0, 0, 0.0));
+                entry.0 += 1;
+                entry.1 += torrent.size;
+                entry.2 += torrent.ratio;
+            }
+        }
+        Ok(by_host
+            .into_iter()
+            .map(|(host, (torrents, size, ratio_sum))| TrackerStat {
+                host,
+                torrents,
+                size,
+                average_ratio: if torrents > 0 {
+                    ratio_sum / torrents as f64
+                } else {
+                    0.0
+                },
+            })
+            .collect())
+    }
+
     /// Refresh cached capabilities by fetching the Web API version.
     pub async fn refresh_capabilities(&self) -> Result<(), Error> {
         self.fetch_webapi_version().await.map(|_| ())
@@ -630,6 +851,26 @@ struct RawTorrent {
     eta: i64,
     #[serde(default)]
     size: u64,
+    #[serde(default)]
+    ratio: f64,
+    #[serde(default)]
+    dlspeed: u64,
+    #[serde(default)]
+    upspeed: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTransferInfo {
+    #[serde(default)]
+    dl_info_speed: u64,
+    #[serde(default)]
+    up_info_speed: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTracker {
+    #[serde(default)]
+    url: String,
 }
 
 fn session_cookie_from_set_cookie(value: &str) -> Option<String> {
@@ -682,5 +923,23 @@ mod add_response_tests {
             ),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod tracker_host_tests {
+    use super::tracker_host;
+
+    #[test]
+    fn strips_scheme_port_and_path() {
+        assert_eq!(
+            tracker_host("http://tracker.example.com:6969/announce"),
+            "tracker.example.com"
+        );
+        assert_eq!(
+            tracker_host("udp://open.tracker.example.org:80"),
+            "open.tracker.example.org"
+        );
+        assert_eq!(tracker_host("https://a.b.c/announce?x=1"), "a.b.c");
     }
 }

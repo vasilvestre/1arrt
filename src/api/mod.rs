@@ -628,6 +628,18 @@ pub fn router_with_state(state: AppState) -> Router {
             )
             .route("/api/v1/download-clients/test", post(test_download_client))
             .route(
+                "/api/v1/download-clients/{name}/health",
+                get(download_client_health),
+            )
+            .route(
+                "/api/v1/download-clients/{name}/torrents",
+                get(download_client_torrents),
+            )
+            .route(
+                "/api/v1/download-clients/{name}/tracker-stats",
+                get(download_client_tracker_stats),
+            )
+            .route(
                 "/api/v1/download-clients/{name}",
                 delete(delete_download_client),
             )
@@ -1293,6 +1305,19 @@ impl ApiError {
     }
 }
 
+/// Reject the request unless its resolved identity (see [`crate::auth::CurrentUser`])
+/// is admin. A request with no resolved identity at all (no reverse-proxy
+/// headers, bearer token, or API key) passes, matching how installs that
+/// have not configured authentication already behave for every other
+/// endpoint.
+#[cfg(feature = "arr")]
+fn require_admin(user: Option<&crate::auth::CurrentUser>) -> Result<(), ApiError> {
+    match user {
+        Some(user) if !user.is_admin() => Err(ApiError::forbidden("admin role required")),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(feature = "media")]
 impl From<MetadataError> for ApiError {
     fn from(error: MetadataError) -> Self {
@@ -1720,6 +1745,114 @@ async fn test_download_client(
         client.list().await.map_err(ApiError::from)?;
     }
     Ok(Json(json!({"ok": true})))
+}
+
+/// Look up a configured instance by name and build a fresh qBittorrent
+/// client for it. Only qBittorrent instances support the read-only
+/// dashboard (health, live torrent list, tracker stats); other client
+/// kinds answer with a 400 explaining that.
+#[cfg(feature = "arr")]
+fn qbit_client_by_name(
+    s: &AppState,
+    name: &str,
+) -> Result<crate::download::QBittorrentClient, ApiError> {
+    let cfg = s
+        .download_client_cfgs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|cfg| cfg.name.eq_ignore_ascii_case(name))
+        .cloned()
+        .ok_or_else(|| ApiError::not_found(format!("download client not found: {name}")))?;
+    if !cfg.kind.eq_ignore_ascii_case("qbittorrent") {
+        return Err(ApiError::bad_request(format!(
+            "the {} instance is a {} client; health, torrents and tracker-stats are qBittorrent-only",
+            cfg.name, cfg.kind
+        )));
+    }
+    Ok(crate::download::QBittorrentClient::with_paths(
+        cfg.url,
+        cfg.username.unwrap_or_default(),
+        cfg.password.unwrap_or_default(),
+        cfg.save_path,
+        cfg.category,
+        cfg.tags,
+    ))
+}
+
+/// `GET /api/v1/download-clients/{name}/health`: one configured instance's
+/// live reachability, version, and global transfer speed.
+#[cfg(feature = "arr")]
+async fn download_client_health(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let client = qbit_client_by_name(&s, &name)?;
+    let health = client.health().await;
+    Ok(Json(json!({
+        "name": name,
+        "reachable": health.reachable,
+        "app_version": health.app_version,
+        "webapi_version": health.webapi_version,
+        "dl_speed": health.dl_speed,
+        "up_speed": health.up_speed,
+        "error": health.error,
+    })))
+}
+
+/// `GET /api/v1/download-clients/{name}/torrents`: that instance's live
+/// torrent list. Admin-role only (see [`require_admin`]).
+#[cfg(feature = "arr")]
+async fn download_client_torrents(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    user: Option<axum::Extension<crate::auth::CurrentUser>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(user.as_ref().map(|axum::Extension(u)| u))?;
+    let client = qbit_client_by_name(&s, &name)?;
+    let torrents = client.list_detailed().await.map_err(ApiError::from)?;
+    let rows: Vec<serde_json::Value> = torrents
+        .iter()
+        .map(|t| {
+            json!({
+                "hash": t.hash,
+                "name": t.name,
+                "state": t.state,
+                "progress": t.progress,
+                "ratio": t.ratio,
+                "size": t.size,
+                "dlspeed": t.dlspeed,
+                "upspeed": t.upspeed,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "name": name, "torrents": rows })))
+}
+
+/// `GET /api/v1/download-clients/{name}/tracker-stats`: aggregate
+/// per-tracker counts, size and average ratio across that instance's
+/// torrents. Admin-role only (see [`require_admin`]).
+#[cfg(feature = "arr")]
+async fn download_client_tracker_stats(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    user: Option<axum::Extension<crate::auth::CurrentUser>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(user.as_ref().map(|axum::Extension(u)| u))?;
+    let client = qbit_client_by_name(&s, &name)?;
+    let stats = client.tracker_stats().await.map_err(ApiError::from)?;
+    let rows: Vec<serde_json::Value> = stats
+        .iter()
+        .map(|t| {
+            json!({
+                "host": t.host,
+                "torrents": t.torrents,
+                "size": t.size,
+                "average_ratio": t.average_ratio,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "name": name, "trackers": rows })))
 }
 
 #[cfg(feature = "arr")]

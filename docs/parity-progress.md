@@ -200,6 +200,8 @@ Last updated: 2026-12-07.
 | Cross-seed | Done | table + title matching + test |
 | Backups/restore | Done | CLI backup + tests |
 | Orphan scan | Done | `/orphans` + test |
+| Per-tracker stats | Done | `GET /api/v1/download-clients/{name}/tracker-stats` aggregates torrents, size and average ratio per tracker host, skipping `**` pseudo-trackers; admin-gated + test |
+| Instance health and torrent browsing | Done | `GET /api/v1/download-clients/{name}/health` (reachability, versions, speed) and `.../torrents` (live list, admin-gated); 400 for non-qBittorrent, 404 for unknown name + tests |
 
 ## 13. Configarr/TRaSH sync
 
