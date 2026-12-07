@@ -63,6 +63,12 @@ pub fn apply_general_settings(state: &mut State, body: &str) {
         .as_str()
         .unwrap_or_default()
         .to_string();
+    state.ui_theme = v["ui_theme"]
+        .as_str()
+        .filter(|name| crate::theme::THEMES.contains(name))
+        .unwrap_or(crate::theme::DEFAULT_THEME)
+        .to_string();
+    state.ui_dark = v["ui_appearance"].as_str() != Some("light");
 }
 
 /// Fill the Remote access card from `GET /settings/access`.

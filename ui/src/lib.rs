@@ -734,6 +734,8 @@ pub struct State {
     pub screen: Screen,
     pub caps: Caps,
     pub lang: i18n::Lang,
+    pub ui_theme: String,
+    pub ui_dark: bool,
     pub client: Client,
     pub seq: AtomicU64,
     // data
@@ -911,6 +913,8 @@ impl Default for State {
                 3 => i18n::Lang::De,
                 _ => i18n::Lang::En,
             },
+            ui_theme: theme::DEFAULT_THEME.to_string(),
+            ui_dark: true,
             client: Client::default(),
             seq: std::sync::atomic::AtomicU64::new(0),
             search_query: String::new(),
@@ -1085,7 +1089,7 @@ impl State {
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let _ = cx.system_dark();
-    let kit: Kit = theme::kit(true);
+    let kit: Kit = theme::kit(&state.ui_theme, state.ui_dark);
     sync_url(state);
     // Playing takes the whole window over the page it was started from, as media
     // centers do. Closing the player shows that page again.

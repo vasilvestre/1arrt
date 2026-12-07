@@ -20,6 +20,8 @@ struct State {
     view_mode: usize,
     menu_open: bool,
     submenu_open: bool,
+    theme: &'static str,
+    dark: bool,
 }
 
 impl Default for State {
@@ -29,6 +31,8 @@ impl Default for State {
             view_mode: 0,
             menu_open: false,
             submenu_open: false,
+            theme: theme::DEFAULT_THEME,
+            dark: true,
         }
     }
 }
@@ -139,9 +143,45 @@ fn gear_menu(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         .build(kit, layer)
 }
 
+/// The themes row: one button per preset, filled when it is the one live on this page.
+fn theme_row(state: &State, kit: &Kit) -> El {
+    let mut group = row().gap(8.0);
+    for name in theme::THEMES {
+        group = group.child(
+            Button::new(name)
+                .variant(if state.theme == name {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(move |s: &mut State| s.theme = name)
+                .build(kit),
+        );
+    }
+    group
+}
+
+/// The appearance row: dark or light, for the live theme.
+fn appearance_row(state: &State, kit: &Kit) -> El {
+    let mut group = row().gap(8.0);
+    for (label, dark) in [("Dark", true), ("Light", false)] {
+        group = group.child(
+            Button::new(label)
+                .variant(if state.dark == dark {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(move |s: &mut State| s.dark = dark)
+                .build(kit),
+        );
+    }
+    group
+}
+
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     let _ = cx;
-    let kit: Kit = theme::kit(true);
+    let kit: Kit = theme::kit(state.theme, state.dark);
     let mut layer: Vec<El> = Vec::new();
 
     let fields = col().gap(16.0).max_w(420.0).child(
@@ -223,6 +263,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             "Component gallery",
             "Every shared onerarrt UI piece, live.",
         ))
+        .child(story(&kit, "Themes", theme_row(state, &kit)))
+        .child(story(&kit, "Appearance", appearance_row(state, &kit)))
         .child(story(&kit, "Buttons", button_row(&kit)))
         .child(story(&kit, "Badges", badge_row(&kit)))
         .child(story(&kit, "Player icons", player_icons(&kit)))

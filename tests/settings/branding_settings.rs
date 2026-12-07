@@ -10,6 +10,25 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 fn save(server_name: &str, server_slogan: &str, login_disclaimer: &str) -> Request<Body> {
+    save_with_theme(server_name, server_slogan, login_disclaimer, "")
+}
+
+fn save_with_theme(
+    server_name: &str,
+    server_slogan: &str,
+    login_disclaimer: &str,
+    ui_theme: &str,
+) -> Request<Body> {
+    save_with_appearance(server_name, server_slogan, login_disclaimer, ui_theme, "")
+}
+
+fn save_with_appearance(
+    server_name: &str,
+    server_slogan: &str,
+    login_disclaimer: &str,
+    ui_theme: &str,
+    ui_appearance: &str,
+) -> Request<Body> {
     Request::builder()
         .method(Method::POST)
         .uri("/api/v1/settings/general")
@@ -19,6 +38,8 @@ fn save(server_name: &str, server_slogan: &str, login_disclaimer: &str) -> Reque
                 "server_name": server_name,
                 "server_slogan": server_slogan,
                 "login_disclaimer": login_disclaimer,
+                "ui_theme": ui_theme,
+                "ui_appearance": ui_appearance,
             })
             .to_string(),
         ))
@@ -150,6 +171,48 @@ async fn round_trips_through_the_api_and_jellyfin_system_info() {
         info["ServerName"], "onerarrt",
         "unset reverts to the default"
     );
+}
+
+#[tokio::test]
+async fn ui_theme_round_trips_and_clears() {
+    let pool = test_pool().await;
+    let app = router_with_state(AppState::from_pool(pool).await.unwrap());
+
+    let saved = json(
+        app.clone()
+            .oneshot(save_with_theme("", "", "", "Darcula"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(saved["ui_theme"], "Darcula");
+
+    let got = json(app.clone().oneshot(get()).await.unwrap()).await;
+    assert_eq!(got["ui_theme"], "Darcula");
+
+    let cleared = json(app.oneshot(save("", "", "")).await.unwrap()).await;
+    assert_eq!(cleared["ui_theme"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn ui_appearance_round_trips_and_clears() {
+    let pool = test_pool().await;
+    let app = router_with_state(AppState::from_pool(pool).await.unwrap());
+
+    let saved = json(
+        app.clone()
+            .oneshot(save_with_appearance("", "", "", "Nord", "light"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(saved["ui_appearance"], "light");
+
+    let got = json(app.clone().oneshot(get()).await.unwrap()).await;
+    assert_eq!(got["ui_appearance"], "light");
+
+    let cleared = json(app.oneshot(save("", "", "")).await.unwrap()).await;
+    assert_eq!(cleared["ui_appearance"], serde_json::Value::Null);
 }
 
 #[tokio::test]

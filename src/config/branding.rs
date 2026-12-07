@@ -16,6 +16,13 @@ pub struct Branding {
     pub server_slogan: Option<String>,
     #[serde(default)]
     pub login_disclaimer: Option<String>,
+    /// UI color scheme name (one of `onerarrt_ui::theme::THEMES`); empty or unset
+    /// falls back to the default scheme.
+    #[serde(default)]
+    pub ui_theme: Option<String>,
+    /// UI appearance: `"light"` or `"dark"`; empty or unset falls back to dark.
+    #[serde(default)]
+    pub ui_appearance: Option<String>,
 }
 
 async fn get(pool: &SqlitePool, key: &str) -> Option<String> {
@@ -62,6 +69,8 @@ pub async fn load(pool: Option<&SqlitePool>) -> Branding {
             .unwrap_or_else(|| DEFAULT_SERVER_NAME.to_string()),
         server_slogan: get(pool, "server_slogan").await,
         login_disclaimer: get(pool, "login_disclaimer").await,
+        ui_theme: get(pool, "ui_theme").await,
+        ui_appearance: get(pool, "ui_appearance").await,
     }
 }
 
@@ -84,6 +93,18 @@ pub async fn save(pool: &SqlitePool, branding: &Branding) -> Result<(), sqlx::Er
         pool,
         "login_disclaimer",
         branding.login_disclaimer.as_deref().unwrap_or("").trim(),
+    )
+    .await?;
+    set(
+        pool,
+        "ui_theme",
+        branding.ui_theme.as_deref().unwrap_or("").trim(),
+    )
+    .await?;
+    set(
+        pool,
+        "ui_appearance",
+        branding.ui_appearance.as_deref().unwrap_or("").trim(),
     )
     .await?;
     Ok(())

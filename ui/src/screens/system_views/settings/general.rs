@@ -8,7 +8,12 @@ pub fn view(state: &State, kit: &Kit) -> El {
     let mut page = col()
         .w_full()
         .gap(16.0)
-        .child(group(kit, "Interface", "").child(language(state, kit)))
+        .child(
+            group(kit, "Interface", "")
+                .child(language(state, kit))
+                .child(theme_picker(state, kit))
+                .child(appearance_picker(state, kit)),
+        )
         .child(
             group(
                 kit,
@@ -48,6 +53,54 @@ pub fn language(state: &State, kit: &Kit) -> El {
             (lang.label().to_string(), state.lang == lang, action)
         }),
     )
+}
+
+/// Color scheme, applied at once and persisted alongside branding.
+pub fn theme_picker(state: &State, kit: &Kit) -> El {
+    chips(
+        kit,
+        "Theme",
+        crate::theme::THEMES.map(|name| {
+            let dark = state.ui_dark;
+            let action: ChipAction = Box::new(move |s: &mut State| save_appearance(s, name, dark));
+            (name.to_string(), state.ui_theme == name, action)
+        }),
+    )
+}
+
+/// Dark or light, applied at once and persisted alongside branding.
+pub fn appearance_picker(state: &State, kit: &Kit) -> El {
+    chips(
+        kit,
+        "Appearance",
+        [("Dark", true), ("Light", false)].map(|(label, dark)| {
+            let theme = state.ui_theme.clone();
+            let action: ChipAction =
+                Box::new(move |s: &mut State| save_appearance(s, &theme, dark));
+            (label.to_string(), state.ui_dark == dark, action)
+        }),
+    )
+}
+
+/// Apply `theme` and `dark` at once and persist them with the rest of the branding.
+fn save_appearance(state: &mut State, theme: &str, dark: bool) {
+    state.ui_theme = theme.to_string();
+    state.ui_dark = dark;
+    let body = serde_json::json!({
+        "server_name": state.server_name.text.trim(),
+        "server_slogan": state.server_slogan.text.trim(),
+        "login_disclaimer": state.login_disclaimer.text.trim(),
+        "ui_theme": theme,
+        "ui_appearance": if dark { "dark" } else { "light" },
+    })
+    .to_string();
+    crate::client::spawn_post_json("settings/general", body, |s, resp| {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&resp) {
+            if v.get("server_name").is_some() {
+                crate::responses::apply_general_settings(s, &resp);
+            }
+        }
+    });
 }
 
 /// Server name (reported as Jellyfin's `ServerName`), an optional slogan, and
