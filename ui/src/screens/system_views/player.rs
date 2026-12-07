@@ -766,6 +766,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     // a video element before its first frame throws inside wgpu on WebGPU.
     let showing = player.filter(|_| !state.playback.loading);
     let playing = player.is_some_and(Player::is_playing);
+    let in_pip = player.is_some_and(Player::is_picture_in_picture);
     let mode_badge = match state.playback.mode.as_str() {
         "direct" => Badge::new("Direct play")
             .variant(BadgeVariant::Accent)
@@ -858,10 +859,20 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .fill(Color::BLACK)
         .hover_group();
     if let Some(player) = showing {
-        video = video.video(player, SurfaceFit::Fit);
+        if !in_pip {
+            video = video.video(player, SurfaceFit::Fit);
+        }
     }
     if state.playback.ended {
         video = video.center().child(end_card(state, kit));
+    } else if in_pip {
+        // The floating PiP window already shows the picture; don't duplicate it here, as
+        // browsers' own players (YouTube included) show a placeholder in its place.
+        video = video.center().child(
+            text("Playing in Picture-in-Picture")
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_muted),
+        );
     } else if showing.is_none() {
         video = video.center().child(
             col()
