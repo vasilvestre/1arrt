@@ -474,11 +474,11 @@ async fn missing_episodes_lists_what_tmdb_has_and_the_library_does_not() {
     .await
     .unwrap();
 
-    let mut state = AppState::from_pool(pool.clone()).await.unwrap();
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
     let provider = TmdbProvider::with_base_url("test-key", server.uri())
         .unwrap()
         .with_cache(MetadataCache::new(pool.clone()));
-    state.tmdb = Some(Arc::new(provider));
+    *state.tmdb.write().unwrap() = Some(Arc::new(provider));
     let app = router_with_state(state);
 
     let response = app

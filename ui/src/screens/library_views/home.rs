@@ -64,7 +64,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             caption,
             false,
             state.poster(item).as_deref(),
-            move |s: &mut State| s.open_item(id.clone()),
+            move |s: &mut State| open_item(s, id.clone()),
         ));
     }
 
@@ -139,8 +139,31 @@ pub fn entry_card(state: &State, kit: &Kit, entry: &Entry, selected: bool) -> El
             if s.library_selecting {
                 crate::screens::library::toggle_selection(s, &id);
             } else {
-                s.open_item(id.clone());
+                open_item(s, id.clone());
             }
         },
     )
+}
+
+/// Open an item: series episodes go to the Seasons screen, which also asks TMDB what is missing.
+pub fn open_item(state: &mut State, id: String) {
+    let episode = self
+        .library
+        .iter()
+        .any(|item| item.id == id && item.is_episode());
+    if !matches!(state.screen, Screen::ItemDetail | Screen::Seasons) {
+        state.back_screen = state.screen;
+    }
+    state.selected_item = Some(id.clone());
+    state.missing_episodes.clear();
+    state.screen = if episode {
+        Screen::Seasons
+    } else {
+        Screen::ItemDetail
+    };
+    if episode && state.caps.tmdb {
+        crate::client::spawn_get(&format!("items/{id}/missing-episodes"), |s, body| {
+            crate::responses::apply_missing_episodes(s, &body);
+        });
+    }
 }

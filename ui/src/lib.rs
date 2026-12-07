@@ -798,28 +798,6 @@ impl State {
             .then(|| crate::catalog::poster_of(&self.library, item))
     }
 
-    pub fn open_item(&mut self, id: String) {
-        let episode = self
-            .library
-            .iter()
-            .any(|item| item.id == id && item.is_episode());
-        if !matches!(self.screen, Screen::ItemDetail | Screen::Seasons) {
-            self.back_screen = self.screen;
-        }
-        self.selected_item = Some(id.clone());
-        self.missing_episodes.clear();
-        self.screen = if episode {
-            Screen::Seasons
-        } else {
-            Screen::ItemDetail
-        };
-        if episode && self.caps.tmdb {
-            crate::client::spawn_get(&format!("items/{id}/missing-episodes"), |s, body| {
-                crate::responses::apply_missing_episodes(s, &body);
-            });
-        }
-    }
-
     pub fn next(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1
     }
