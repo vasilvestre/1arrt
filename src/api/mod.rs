@@ -29,6 +29,8 @@ pub mod release_settings;
 #[cfg(feature = "arr")]
 pub mod seerr;
 #[cfg(feature = "arr")]
+pub mod torrent_rules;
+#[cfg(feature = "arr")]
 use arr_compat::*;
 #[cfg(feature = "arr")]
 use cutoff::*;
@@ -36,6 +38,8 @@ use cutoff::*;
 use release_settings::*;
 #[cfg(feature = "arr")]
 use seerr::*;
+#[cfg(feature = "arr")]
+use torrent_rules::*;
 #[cfg(feature = "media")]
 pub mod metadata;
 #[cfg(feature = "media")]
@@ -604,6 +608,12 @@ pub fn router_with_state(state: AppState) -> Router {
                 delete(delete_download_client),
             )
             .route("/api/v1/requests", get(list_requests).post(create_request))
+            .route(
+                "/api/v1/torrent-rules",
+                get(list_torrent_rules).post(create_torrent_rule),
+            )
+            .route("/api/v1/torrent-rules/{id}", delete(delete_torrent_rule))
+            .route("/api/v1/torrent-rules/{id}/run", post(run_torrent_rule))
             .route(
                 "/api/v1/import-lists",
                 get(list_import_lists).post(add_import_list),

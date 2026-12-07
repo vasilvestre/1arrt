@@ -93,6 +93,7 @@ impl DownloadClient for NzbgetClient {
                 state,
                 eta: 0,
                 size: (total * 1024.0 * 1024.0) as u64,
+                ..Default::default()
             });
         }
         Ok(out)

@@ -26,6 +26,7 @@ Product: qui (autobrr/qui) — fast, single-binary qBittorrent web UI: multi-ins
 ## 3. Automations
 
 - Rule-based torrent management with conditions and actions (delete, pause, tag, limit speeds).
+  - onerarrt: `torrent_rules` table, `POST /api/v1/torrent-rules/{id}/run?dry_run=`, evaluated every 60s by the arr loop. Conditions: `older_than_days`, `completed_before_days`, `seeding_time_hours`, `ratio_at_least` (AND). Actions: pause, delete (no files), tag. Speed limits and UI remaining.
 - Cross-seed awareness.
 
 ## 4. Orphan scan

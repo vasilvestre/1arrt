@@ -465,11 +465,15 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     {
         let pool_sources = pool.clone();
         let pool_rss = pool.clone();
+        let pool_rules = pool.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 crate::api::release_settings::run_due_trash_sources(&pool_sources).await;
                 crate::api::release_settings::run_due_rss_sync(&pool_rss).await;
+                if let Err(err) = crate::api::torrent_rules::run_torrent_rules(&pool_rules).await {
+                    tracing::warn!("torrent rules run failed: {err}");
+                }
             }
         });
     }

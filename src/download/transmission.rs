@@ -133,6 +133,7 @@ impl DownloadClient for TransmissionClient {
                 state,
                 eta: item["eta"].as_i64().unwrap_or(0),
                 size: item["totalSize"].as_u64().unwrap_or(0),
+                ..Default::default()
             });
         }
         Ok(out)

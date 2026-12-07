@@ -138,6 +138,7 @@ impl DownloadClient for DelugeClient {
                     state,
                     eta: item["eta"].as_i64().unwrap_or(0),
                     size: item["total_size"].as_u64().unwrap_or(0),
+                    ..Default::default()
                 });
             }
         }
