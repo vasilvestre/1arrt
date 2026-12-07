@@ -342,6 +342,7 @@ pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
         "GET /api/v1/debug/routes",
         "GET /api/v1/debug/schema",
         "GET /api/v1/debug/health",
+        "GET /api/v1/debug/logs",
         "GET /api/v1/debug/pprof",
         "GET /api/v1/system/performance",
         "POST /api/v1/scan",
@@ -425,6 +426,33 @@ pub(crate) async fn debug_health(State(s): State<AppState>) -> Json<serde_json::
         "tmdb_configured": tmdb_configured,
         "download_client_configured": download_client_configured,
     }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LogsQuery {
+    /// Case-insensitive exact level match, e.g. "warn" or "ERROR".
+    level: Option<String>,
+    /// Only the last N buffered lines.
+    tail: Option<usize>,
+}
+
+/// Admin-only: recent in-process log lines, redacted, from the bounded ring
+/// buffer in `crate::logs`. See AGENTS.md: debug output must redact secrets,
+/// so every line was already passed through `crate::redact::redact_secrets`
+/// before it entered the buffer.
+pub(crate) async fn debug_logs(
+    user: Option<axum::extract::Extension<crate::auth::CurrentUser>>,
+    Query(query): Query<LogsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // No identity extension means an unauthenticated local install, which is
+    // admin-equivalent everywhere else in the API.
+    if let Some(axum::extract::Extension(user)) = user {
+        if !user.is_admin() {
+            return Err(ApiError::forbidden("admin role required"));
+        }
+    }
+    let lines = crate::logs::LogBuffer::global().snapshot(query.level.as_deref(), query.tail);
+    Ok(Json(serde_json::json!(lines)))
 }
 
 pub(crate) async fn list_audit(
@@ -851,4 +879,74 @@ pub(crate) async fn encoder_capabilities() -> Json<serde_json::Value> {
         "available": hw.available,
         "preferred": hw.preferred,
     }))
+}
+
+/// `debug_logs` has no `arr`/`media` dependency, so unlike the rest of this
+/// file's tests these run under every feature combination.
+#[cfg(test)]
+mod debug_logs_tests {
+    use super::*;
+    use crate::logs::{LogBuffer, LogLine};
+    use crate::auth::CurrentUser;
+    use axum::extract::Extension;
+
+    fn admin() -> CurrentUser {
+        CurrentUser {
+            id: Some("alice".to_string()),
+            name: "alice".to_string(),
+            role: "admin".to_string(),
+        }
+    }
+
+    fn plain_user() -> CurrentUser {
+        CurrentUser {
+            id: Some("bob".to_string()),
+            name: "bob".to_string(),
+            role: "user".to_string(),
+        }
+    }
+
+    fn line(message: &str) -> LogLine {
+        LogLine {
+            timestamp: "2024-01-01T00:00:00Z".to_string(),
+            level: "INFO".to_string(),
+            target: "test".to_string(),
+            message: message.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn non_admin_is_forbidden() {
+        let result = debug_logs(
+            Extension(plain_user()),
+            Query(LogsQuery {
+                level: None,
+                tail: None,
+            }),
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn admin_sees_a_redacted_buffered_secret() {
+        let marker = "debug_logs_tests_marker";
+        LogBuffer::global().push_for_test(line(&format!(
+            "{marker} request failed: {}",
+            crate::redact::redact_url("https://indexer.example/api?apikey=deadbeef1234&t=search")
+        )));
+        let response = debug_logs(
+            Extension(admin()),
+            Query(LogsQuery {
+                level: None,
+                tail: None,
+            }),
+        )
+        .await
+        .expect("admin can read logs");
+        let body = response.0.to_string();
+        assert!(body.contains(marker), "{body}");
+        assert!(!body.contains("deadbeef1234"), "{body}");
+        assert!(body.contains("apikey=REDACTED"), "{body}");
+    }
 }

@@ -147,19 +147,22 @@ pub fn entry_card(state: &State, kit: &Kit, entry: &Entry, selected: bool) -> El
 
 /// Open an item: series episodes go to the Seasons screen, which also asks TMDB what is missing.
 pub fn open_item(state: &mut State, id: String) {
-    let episode = self
+    let episode = state
         .library
         .iter()
         .any(|item| item.id == id && item.is_episode());
-    if !matches!(state.screen, Screen::ItemDetail | Screen::Seasons) {
+    if !matches!(
+        state.screen,
+        crate::Screen::ItemDetail | crate::Screen::Seasons
+    ) {
         state.back_screen = state.screen;
     }
     state.selected_item = Some(id.clone());
     state.missing_episodes.clear();
     state.screen = if episode {
-        Screen::Seasons
+        crate::Screen::Seasons
     } else {
-        Screen::ItemDetail
+        crate::Screen::ItemDetail
     };
     if episode && state.caps.tmdb {
         crate::client::spawn_get(&format!("items/{id}/missing-episodes"), |s, body| {

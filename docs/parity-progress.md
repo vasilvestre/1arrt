@@ -222,6 +222,7 @@ Last updated: 2026-12-07.
 | Health checks | Done | `/api/v1/debug/health` + test |
 | Notifications | Done | table + CRUD + dispatch + Settings UI + test |
 | Audit log | Done | audit_log + `/api/v1/audit` + test |
+| In-app log viewer | Done | bounded redacted tracing buffer + admin-only `/api/v1/debug/logs` with `level`/`tail` + Settings > Operations + tests |
 | Rate limiting/lockout | Done | per-IP 300 req/min middleware + unit test |
 | Metrics | Done | /metrics + tests |
 

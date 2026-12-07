@@ -17,6 +17,7 @@ pub mod import;
 pub mod indexers;
 #[cfg(feature = "platform")]
 pub mod jellyfin;
+pub mod logs;
 #[cfg(feature = "media")]
 pub mod media;
 #[cfg(feature = "media")]
@@ -25,6 +26,7 @@ pub mod naming;
 pub mod plugins;
 #[cfg(feature = "arr")]
 pub mod quality;
+pub mod redact;
 pub mod web;
 
 // Stable crate-level re-exports keep external paths working after the modules

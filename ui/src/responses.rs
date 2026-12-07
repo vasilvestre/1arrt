@@ -511,6 +511,31 @@ pub fn apply_history(state: &mut State, body: &str) {
         .collect();
 }
 
+/// Fill the buffered log lines from `/api/v1/debug/logs`. A non-admin request
+/// gets a JSON error body instead of an array; leave the previous lines in
+/// place rather than clearing them on a transient failure.
+pub fn apply_logs(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        state.status = value["error"]
+            .as_str()
+            .unwrap_or("could not load logs")
+            .to_string();
+        return;
+    };
+    state.logs = items
+        .iter()
+        .map(|item| LogRow {
+            timestamp: item["timestamp"].as_str().unwrap_or_default().to_string(),
+            level: item["level"].as_str().unwrap_or_default().to_string(),
+            target: item["target"].as_str().unwrap_or_default().to_string(),
+            message: item["message"].as_str().unwrap_or_default().to_string(),
+        })
+        .collect();
+}
+
 /// Fill free-space lines from `/api/v1/free-space`.
 pub fn apply_free_space(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
