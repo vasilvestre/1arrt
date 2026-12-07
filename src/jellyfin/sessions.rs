@@ -7,6 +7,7 @@
 
 use crate::auth::CurrentUser;
 use axum::{
+    Json,
     extract::{Extension, Path, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::Next,
@@ -113,12 +114,12 @@ pub(super) async fn session_revoke(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
     user: Option<Extension<CurrentUser>>,
-) -> StatusCode {
+) -> Response {
     // Allow when no identity is present (direct unit-test router) or when the
     // caller is an admin. A non-admin identity is refused.
     let allowed = user.is_none_or(|Extension(user)| user.is_admin());
     if !allowed {
-        return StatusCode::FORBIDDEN;
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "admin only"}))).into_response();
     }
     let session = s
         .play_sessions
@@ -126,7 +127,11 @@ pub(super) async fn session_revoke(
         .ok()
         .and_then(|mut sessions| sessions.remove(&id));
     let Some(session) = session else {
-        return StatusCode::NOT_FOUND;
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "unknown session"})),
+        )
+            .into_response();
     };
     if let Some(token) = &session.token
         && let Ok(mut tokens) = s.tokens.lock()
@@ -137,7 +142,46 @@ pub(super) async fn session_revoke(
         "MessageType": "ForceLogout",
         "Data": { "SessionId": id },
     }));
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Admin API: tracked play sessions as snake_case rows, with the user name resolved.
+pub(super) async fn sessions_api(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let sessions: Vec<(String, TrackedSession)> = s
+        .play_sessions
+        .lock()
+        .map(|map| {
+            map.iter()
+                .map(|(id, session)| (id.clone(), session.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut rows = Vec::with_capacity(sessions.len());
+    for (id, session) in sessions {
+        let user_name = match &s.pool {
+            Some(pool) => {
+                sqlx::query_scalar::<_, String>("SELECT name FROM users WHERE id = ?1")
+                    .bind(&session.user_id)
+                    .fetch_optional(pool)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::debug!(%error, user_id = %session.user_id, "session user name lookup failed");
+                        None
+                    })
+                    .unwrap_or_default()
+            }
+            None => String::new(),
+        };
+        rows.push(json!({
+            "id": id,
+            "user_id": session.user_id,
+            "user_name": user_name,
+            "item_id": session.item_id,
+            "position_ticks": 0,
+            "is_paused": false,
+        }));
+    }
+    Json(json!(rows))
 }
 
 /// The shared session and token maps a `JellyfinState` starts with.

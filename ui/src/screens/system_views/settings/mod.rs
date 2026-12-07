@@ -10,8 +10,11 @@ pub mod libraries;
 mod logs;
 mod notifications;
 pub mod playback;
+mod request_rules;
+mod sessions;
 pub mod setup;
 mod transcoding;
+mod users;
 
 use crate::{Caps, State, i18n};
 use rune::{Cx, El, TextStyle, col, row, text};
@@ -32,10 +35,15 @@ pub enum Section {
     Notifications,
     Access,
     Operations,
+    Users,
+    RequestRules,
+    Torrents,
+    Automation,
+    Sessions,
 }
 
 /// Every area in list order: URL name, title and what it covers.
-const SECTIONS: [(Section, &str, &str, &str); 10] = [
+const SECTIONS: [(Section, &str, &str, &str); 15] = [
     (
         Section::General,
         "general",
@@ -96,6 +104,36 @@ const SECTIONS: [(Section, &str, &str, &str); 10] = [
         "Operations",
         "Recent server log lines. Secrets are redacted before they reach this screen.",
     ),
+    (
+        Section::Users,
+        "users",
+        "Users",
+        "Accounts allowed to sign in, their roles and what each one may do.",
+    ),
+    (
+        Section::RequestRules,
+        "request-rules",
+        "Request rules",
+        "Whether requested titles are approved automatically or wait for an admin.",
+    ),
+    (
+        Section::Torrents,
+        "torrents",
+        "Torrents",
+        "The download client's health, torrents, trackers, RSS feeds and rules.",
+    ),
+    (
+        Section::Automation,
+        "automation",
+        "Automation",
+        "Rules that pause, delete or tag torrents once they meet a condition.",
+    ),
+    (
+        Section::Sessions,
+        "sessions",
+        "Sessions",
+        "People playing right now, with the option to stop a stream.",
+    ),
 ];
 
 impl Section {
@@ -131,6 +169,8 @@ impl Section {
         match self {
             Section::Transcoding => caps.media,
             Section::Downloads | Section::Indexers => caps.arr,
+            Section::RequestRules | Section::Torrents | Section::Automation => caps.arr,
+            Section::Sessions => caps.platform,
             _ => true,
         }
     }
@@ -140,11 +180,16 @@ impl Section {
 pub fn open(state: &mut State, section: Section) {
     state.settings_section = section;
     state.status.clear();
-    if section == Section::Transcoding {
-        transcoding::load();
-    }
-    if section == Section::Operations {
-        logs::load(&state.logs_level);
+    match section {
+        Section::Transcoding => transcoding::load(),
+        Section::Operations => logs::load(&state.logs_level),
+        Section::Users => users::load(state),
+        Section::RequestRules => request_rules::load(state),
+        Section::Torrents => downloads::torrents::load(state),
+        Section::Automation => downloads::automation::load(state),
+        Section::Sessions => sessions::load(state),
+        Section::Notifications => notifications::load(state),
+        _ => {}
     }
 }
 
@@ -200,6 +245,11 @@ pub fn body(state: &State, kit: &Kit, section: Section) -> El {
         Section::Notifications => notifications::view(state, kit),
         Section::Access => access::view(state, kit),
         Section::Operations => logs::view(state, kit),
+        Section::Users => users::view(state, kit),
+        Section::RequestRules => request_rules::view(state, kit),
+        Section::Torrents => downloads::torrents::view(state, kit),
+        Section::Automation => downloads::automation::view(state, kit),
+        Section::Sessions => sessions::view(state, kit),
     }
 }
 

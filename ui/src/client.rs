@@ -34,7 +34,21 @@ impl Client {
 pub fn spawn_get(path: &str, done: impl FnOnce(&mut crate::State, String) + Send + 'static) {
     let url = format!("api/v1/{}", path.trim_start_matches('/'));
     wasm_bindgen_futures::spawn_local(async move {
-        let text = fetch_text(&url, None).await.unwrap_or_default();
+        let text = fetch_text(&url, "GET", None).await.unwrap_or_default();
+        crate::with_handle(move |s| done(s, text));
+    });
+}
+
+/// Run a DELETE in the background and deliver the body to the UI state.
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_delete(
+    path: &str,
+    body: Option<String>,
+    done: impl FnOnce(&mut crate::State, String) + Send + 'static,
+) {
+    let url = format!("api/v1/{}", path.trim_start_matches('/'));
+    wasm_bindgen_futures::spawn_local(async move {
+        let text = fetch_text(&url, "DELETE", body).await.unwrap_or_default();
         crate::with_handle(move |s| done(s, text));
     });
 }
@@ -48,7 +62,9 @@ pub fn spawn_post_json(
 ) {
     let url = format!("api/v1/{}", path.trim_start_matches('/'));
     wasm_bindgen_futures::spawn_local(async move {
-        let text = fetch_text(&url, Some(body)).await.unwrap_or_default();
+        let text = fetch_text(&url, "POST", Some(body))
+            .await
+            .unwrap_or_default();
         crate::with_handle(move |s| done(s, text));
     });
 }
@@ -103,13 +119,22 @@ pub fn spawn_post_json(
     crate::remote::spawn(path, Some(body), done);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_delete(
+    path: &str,
+    body: Option<String>,
+    done: impl FnOnce(&mut crate::State, String) + Send + 'static,
+) {
+    crate::remote::spawn_method("DELETE", path, body, done);
+}
+
 #[cfg(target_arch = "wasm32")]
-async fn fetch_text(url: &str, body: Option<String>) -> Result<String, String> {
+async fn fetch_text(url: &str, method: &str, body: Option<String>) -> Result<String, String> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
     let opts = web_sys::RequestInit::new();
-    opts.set_method(if body.is_some() { "POST" } else { "GET" });
+    opts.set_method(method);
     if let Some(b) = body {
         opts.set_body(&wasm_bindgen::JsValue::from_str(&b));
         let headers = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;

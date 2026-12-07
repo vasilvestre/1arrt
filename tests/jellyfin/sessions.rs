@@ -205,6 +205,11 @@ async fn non_admin_is_forbidden() {
     req.extensions_mut().insert(plain_user());
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let body = body_json(res).await;
+    assert!(
+        body.get("error").is_some(),
+        "a refused revoke returns a JSON error body: {body}"
+    );
 
     // The session survives a refused revoke.
     let res = app
@@ -230,4 +235,27 @@ async fn unknown_session_is_not_found() {
     req.extensions_mut().insert(admin());
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn sessions_api_lists_reported_session() {
+    let app = jellyfin::router();
+    let token = login(&app, "alice").await;
+    start_session(&app, &token, "ps-api").await;
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/sessions")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let rows = body_json(res).await;
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["item_id"], "item1");
+    assert_eq!(rows[0]["id"], "ps-api");
 }

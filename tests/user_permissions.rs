@@ -216,3 +216,60 @@ async fn no_identity_stays_permissive() {
     let r = call(&app, "127.0.0.1", delete("/api/v1/items/item-4")).await;
     assert_eq!(r.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn empty_quality_cap_clears_it() {
+    let (app, _pool, _d) = app().await;
+
+    let r = call(
+        &app,
+        "127.0.0.1",
+        post_json(
+            "/api/v1/users/alice/settings",
+            r#"{"max_quality_profile_id":"hd-1080p"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // An explicit empty string clears the cap; an absent key would keep it.
+    let r = call(
+        &app,
+        "127.0.0.1",
+        post_json(
+            "/api/v1/users/alice/settings",
+            r#"{"max_quality_profile_id":""}"#,
+        ),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        v["max_quality_profile_id"].is_null(),
+        "empty string clears the cap: {v}"
+    );
+
+    // With no cap, alice may target a profile above the old limit.
+    let r = call(
+        &app,
+        "127.0.0.1",
+        post_json(
+            "/api/v1/request",
+            r#"{"title":"Dune","kind":"movie","requestedBy":"alice","qualityProfileId":"uhd-2160p"}"#,
+        ),
+    )
+    .await;
+    let status = r.status();
+    let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+}

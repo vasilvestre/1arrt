@@ -34,7 +34,7 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 8. The filesystem watcher polls every tenth second with a configurable interval, so new files appear after a delay.
 9. The Jellyfin client matrix needs real clients (Jellyfin Web, Findroid, Infuse, Emby mobile). This host has none.
 10. SyncPlay covers group create/join/leave and play/pause/seek fan-out, behind the `syncplay` feature flag. Shared playlist/queue management, buffering negotiation and ping-based latency compensation are not implemented, and there is no session-expiry/presence mechanism, so a member that disconnects without calling `Leave` stays in the group until someone else's `Leave` empties it.
-11. Runtime plugins cover notification formatters only: a WASM module loaded from `ONERARRT_PLUGINS_DIR` (default `plugins/`) formats a webhook body, assigned per target through `GET/POST /api/v1/plugins`. Metadata-provider and subtitle-provider plugins are not implemented. See `docs/interop.md` §4.4, behind the `plugins` feature flag.
+11. Runtime plugins cover notification formatters only: a WASM module loaded from `ONERARRT_PLUGINS_DIR` (default `plugins/`) formats a webhook body, assigned per target through `GET/POST /api/v1/plugins` or Settings > Notifications. Metadata-provider and subtitle-provider plugins are not implemented. See `docs/interop.md` §4.4, behind the `plugins` feature flag.
 
 ## 1. Library management
 
@@ -91,7 +91,7 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 |---|---|---|
 | qBittorrent client | Done | Web API v2 + tests |
 | Transmission/Deluge/SABnzbd/NZBGet | Done | qBittorrent + Transmission + Deluge + SABnzbd + NZBGet + tests |
-| Credential-free reverse proxy | Done | `any /api/v1/download-clients/{id}/proxy/*path` with a per-client `proxy_token` (header or `?token=`), logs in with stored credentials, forwards method/body/content-type, rejects traversal + test |
+| Credential-free reverse proxy | Done | `any /api/v1/download-clients/{id}/proxy/*path` with a per-client `proxy_token` (header or `?token=`), logs in with stored credentials, forwards method/body/content-type, rejects traversal + test + proxy URL and token shown once in Settings > Downloads |
 | Categories/tags | Done | persisted + sent to qBittorrent + test |
 | Hardlink/copy/move | Done | import module + tests |
 | Atomic transfer, no overwrite, trash | Done | import module + tests |
@@ -136,7 +136,7 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 | Track selection | Done | audio track index applied in HLS + test (subtitles off) |
 | Resume/watched state | Done | `playback_state` table; player saves position on pause, stop and quality change |
 | Continue watching / Next up / series pages | Done | `/api/v1/items` carries resume, watched, season and episode; Home shelves, series episode list, mark watched + tests |
-| Sessions/remote control | Done | list/detail + playing/progress/stop + ping/logout + admin revoke (`DELETE /Sessions/{id}`, `/api/v1/sessions/{id}`) with token invalidation + `ForceLogout` + test |
+| Sessions/remote control | Done | list/detail + playing/progress/stop + ping/logout + admin revoke (`DELETE /Sessions/{id}`, `/api/v1/sessions/{id}`) with token invalidation + `ForceLogout` + test + Settings > Sessions UI |
 | Sync/offline | Done | manifest + download + Jellyfin Download + test |
 | SyncPlay (group watch) | Partial | New/Join/Leave + Pause/Unpause/Seek fan-out over the session broadcast bus; behind `syncplay` feature flag. No shared queue, buffering negotiation, or ping compensation; see gap 10 |
 
@@ -145,7 +145,7 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 | Feature | Status | Notes |
 |---|---|---|
 | Local users/roles | Done | users CRUD + roles + argon2 password + test |
-| Per-user permissions | Done | `allow_delete_media` + `allow_download` on top of the role; `/api/v1/users/{user}/permissions` + enforced on delete/download + test |
+| Per-user permissions | Done | `allow_delete_media` + `allow_download` on top of the role; `/api/v1/users/{user}/permissions` + enforced on delete/download + test + Settings > Users UI |
 | Libraries per user | Done | table + API + test |
 | Parental controls | Done | max_rating + API + test |
 | Password reset/Quick Connect | Done | reset + Quick Connect + test |
@@ -170,8 +170,8 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 | Request from the library search | Done | Library search also asks TMDB once typing pauses; titles not on disk show their poster and a Request button (request + approve) + e2e |
 | Quotas | Done | table + API + enforcement + test |
 | Request quality/4K dimension | Done | `quality_profile_id` + `is_4k` columns + Seerr `qualityProfileId`/`is4k` + test |
-| Per-user request permissions | Done | `can_request`, `can_request_4k`, `max_quality_profile_id` in user settings, enforced on create + test |
-| Auto-approval | Done | `auto_approve` / `auto_approve_4k` in `/settings/requests`, auto-approved requests get `approved` + audit + test |
+| Per-user request permissions | Done | `can_request`, `can_request_4k`, `max_quality_profile_id` in user settings, enforced on create + test + Settings > Users UI |
+| Auto-approval | Done | `auto_approve` / `auto_approve_4k` in `/settings/requests`, auto-approved requests get `approved` + audit + test + Settings > Request rules UI |
 | Discovery (trending/popular) | Done | `/api/v1/discover` trending/popular + test |
 | Availability status | Done | Seerr `/media` status codes + test |
 | Notifications | Done | table + CRUD + dispatch + Settings UI + test |
@@ -205,13 +205,13 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 |---|---|---|
 | Multi-instance | Done | registry + per-grab selection + test |
 | Automations | Done | release-grab `automations` table + CRUD + run + test |
-| Torrent lifecycle rules | Done | `torrent_rules` table + CRUD + `/run?dry_run=` + 60s loop + tests; UI remaining |
+| Torrent lifecycle rules | Done | `torrent_rules` table + CRUD + `/run?dry_run=` + 60s loop + tests + Settings > Automation UI |
 | Cross-seed | Done | table + title matching + test |
 | Backups/restore | Done | CLI backup + tests |
 | Orphan scan | Done | `/orphans` + test |
-| Per-tracker stats | Done | `GET /api/v1/download-clients/{name}/tracker-stats` aggregates torrents, size and average ratio per tracker host, skipping `**` pseudo-trackers; admin-gated + test |
-| Instance health and torrent browsing | Done | `GET /api/v1/download-clients/{name}/health` (reachability, versions, speed) and `.../torrents` (live list, admin-gated); 400 for non-qBittorrent, 404 for unknown name + tests |
-| RSS feeds and rules | Done | qBittorrent `rss/*` client + `/download-clients/{name}/rss/feeds` and `/rss/rules` (list/add/remove, list/set/remove) + wiremock test; no UI yet |
+| Per-tracker stats | Done | `GET /api/v1/download-clients/{name}/tracker-stats` aggregates torrents, size and average ratio per tracker host, skipping `**` pseudo-trackers; admin-gated + test + Settings > Torrents UI |
+| Instance health and torrent browsing | Done | `GET /api/v1/download-clients/{name}/health` (reachability, versions, speed) and `.../torrents` (live list, admin-gated); 400 for non-qBittorrent, 404 for unknown name + tests + Settings > Torrents UI |
+| RSS feeds and rules | Done | qBittorrent `rss/*` client + `/download-clients/{name}/rss/feeds` and `/rss/rules` (list/add/remove, list/set/remove) + wiremock test + Settings > Automation UI |
 
 ## 13. Configarr/TRaSH sync
 
@@ -234,7 +234,7 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 | In-app log viewer | Done | bounded redacted tracing buffer + admin-only `/api/v1/debug/logs` with `level`/`tail` + Settings > Operations + tests |
 | Rate limiting/lockout | Done | per-IP 300 req/min middleware + unit test |
 | Metrics | Done | /metrics + tests |
-| Inbound webhooks (download client completion) | Done | `webhooks_in` feature flag (implies `arr`); `POST /api/v1/webhooks/download/{client_id}` + per-client token issued once on creation + test |
+| Inbound webhooks (download client completion) | Done | `webhooks_in` feature flag (implies `arr`); `POST /api/v1/webhooks/download/{client_id}` + per-client token issued once on creation + test + shown once in Settings > Downloads |
 
 ## 14. Interoperability (docs/interop.md)
 

@@ -160,6 +160,7 @@ pub fn router_with_state(state: JellyfinState) -> Router {
         // Alias under the onerarrt REST namespace for admin tooling that
         // otherwise talks to `/api/v1`, not the Jellyfin-compat surface.
         .route("/api/v1/sessions/{id}", delete(sessions::session_revoke))
+        .route("/api/v1/sessions", get(sessions::sessions_api))
         .route("/Sessions/{id}/Ping", post(session_ping))
         .route("/Sessions/Logout", post(session_logout))
         .route("/Users/{id}/PlayingItems", get(user_playing_items))

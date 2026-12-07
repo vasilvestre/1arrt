@@ -1400,14 +1400,30 @@ async fn add_download_client(
         .as_ref()
         .and_then(|c| c.proxy_token.clone())
         .unwrap_or_else(generate_proxy_token);
+    // The admin form resends the whole client but never receives the stored
+    // password, so an empty field keeps the current value. The same applies to
+    // `save_path` and `kind`.
+    let kind = req
+        .kind
+        .filter(|k| !k.is_empty())
+        .or_else(|| existing.as_ref().map(|c| c.kind.clone()))
+        .unwrap_or_else(|| "qbittorrent".to_string());
+    let password = req
+        .password
+        .filter(|p| !p.is_empty())
+        .or_else(|| existing.as_ref().and_then(|c| c.password.clone()));
+    let save_path = req
+        .save_path
+        .filter(|p| !p.is_empty())
+        .or_else(|| existing.as_ref().and_then(|c| c.save_path.clone()));
     let cfg = DownloadClientCfg {
         id: existing.as_ref().and_then(|c| c.id),
-        kind: req.kind.unwrap_or_else(|| "qbittorrent".to_string()),
+        kind,
         name,
         url: req.url.trim().to_string(),
         username: req.username,
-        password: req.password,
-        save_path: req.save_path,
+        password,
+        save_path,
         category: req.category,
         tags: req.tags,
         proxy_token: Some(proxy_token.clone()),
@@ -1523,41 +1539,58 @@ async fn delete_download_client(
 
 #[cfg(feature = "arr")]
 async fn test_download_client(
-    State(_s): State<AppState>,
+    State(s): State<AppState>,
     Json(req): Json<DownloadClientReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let kind = req.kind.as_deref().unwrap_or("qbittorrent");
+    // The admin form never receives the stored password or username, so an
+    // empty field falls back to the saved client with the same name.
+    let existing = s
+        .download_client_cfgs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|c| c.name == req.name.trim())
+        .cloned();
+    let username = req
+        .username
+        .filter(|u| !u.is_empty())
+        .or_else(|| existing.as_ref().and_then(|c| c.username.clone()));
+    let password = req
+        .password
+        .filter(|p| !p.is_empty())
+        .or_else(|| existing.as_ref().and_then(|c| c.password.clone()));
     if kind.eq_ignore_ascii_case("transmission") {
         let client = crate::download::transmission::TransmissionClient::new(
             req.url.trim().to_string(),
-            req.username.clone(),
-            req.password.clone(),
+            username.clone(),
+            password.clone(),
         );
         client.list().await.map_err(ApiError::from)?;
     } else if kind.eq_ignore_ascii_case("deluge") {
         let client = crate::download::deluge::DelugeClient::new(
             req.url.trim().to_string(),
-            req.password.clone().unwrap_or_default(),
+            password.clone().unwrap_or_default(),
         );
         client.list().await.map_err(ApiError::from)?;
     } else if kind.eq_ignore_ascii_case("sabnzbd") {
         let client = crate::download::sabnzbd::SabnzbdClient::new(
             req.url.trim().to_string(),
-            req.password.clone().unwrap_or_default(),
+            password.clone().unwrap_or_default(),
         );
         client.list().await.map_err(ApiError::from)?;
     } else if kind.eq_ignore_ascii_case("nzbget") {
         let client = crate::download::nzbget::NzbgetClient::new(
             req.url.trim().to_string(),
-            req.username.clone().unwrap_or_default(),
-            req.password.clone().unwrap_or_default(),
+            username.clone().unwrap_or_default(),
+            password.clone().unwrap_or_default(),
         );
         client.list().await.map_err(ApiError::from)?;
     } else {
         let client = crate::download::QBittorrentClient::new(
             req.url.trim().to_string(),
-            req.username.clone().unwrap_or_default(),
-            req.password.clone().unwrap_or_default(),
+            username.clone().unwrap_or_default(),
+            password.clone().unwrap_or_default(),
         );
         client.list().await.map_err(ApiError::from)?;
     }

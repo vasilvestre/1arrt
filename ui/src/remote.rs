@@ -41,27 +41,28 @@ fn basic_auth(user: &str, password: &str) -> Option<String> {
     Some(format!("Basic {token}"))
 }
 
-fn request(path: &str, body: Option<&str>) -> Result<String, String> {
+fn request(method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
     let (url, auth) = {
         let guard = SERVER.read().map_err(|e| e.to_string())?;
         let server = guard.as_ref().ok_or("not connected")?;
         let path = path.trim_start_matches('/');
         (format!("{}/{path}", server.api), server.auth.clone())
     };
+    let mut builder = ureq::http::Request::builder().method(method).uri(&url);
+    if let Some(auth) = &auth {
+        builder = builder.header("Authorization", auth);
+    }
     let mut response = match body {
         Some(body) => {
-            let mut req = ureq::post(&url).content_type("application/json");
-            if let Some(auth) = &auth {
-                req = req.header("Authorization", auth);
-            }
-            req.send(body)
+            let req = builder
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .map_err(|e| e.to_string())?;
+            ureq::run(req)
         }
         None => {
-            let mut req = ureq::get(&url);
-            if let Some(auth) = &auth {
-                req = req.header("Authorization", auth);
-            }
-            req.call()
+            let req = builder.body(()).map_err(|e| e.to_string())?;
+            ureq::run(req)
         }
     }
     .map_err(|e| match e {
@@ -81,9 +82,20 @@ pub fn spawn(
     body: Option<String>,
     done: impl FnOnce(&mut crate::State, String) + Send + 'static,
 ) {
+    spawn_method("GET", path, body, done);
+}
+
+/// Run one request with an explicit HTTP method and deliver its body to the UI state.
+pub fn spawn_method(
+    method: &str,
+    path: &str,
+    body: Option<String>,
+    done: impl FnOnce(&mut crate::State, String) + Send + 'static,
+) {
+    let method = method.to_string();
     let path = path.to_string();
     std::thread::spawn(move || {
-        let text = request(&path, body.as_deref()).unwrap_or_default();
+        let text = request(&method, &path, body.as_deref()).unwrap_or_default();
         crate::with_handle(move |s| done(s, text));
     });
 }
@@ -101,7 +113,7 @@ pub fn connect(
                 auth: basic_auth(&login.user, &login.password),
             })
         });
-        let result = request("version", None).map(|_| ());
+        let result = request("GET", "version", None).map(|_| ());
         match &result {
             Ok(()) => save(&login),
             Err(_) => {

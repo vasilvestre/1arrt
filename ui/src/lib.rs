@@ -305,6 +305,170 @@ pub struct LogRow {
     pub message: String,
 }
 
+/// One admin user row from `GET /users`.
+#[derive(Default, Clone)]
+pub struct UserRow {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub auth_source: String,
+    pub has_password: bool,
+}
+
+/// Per-user permissions from `GET /users/{id}/permissions`.
+#[derive(Default, Clone)]
+pub struct UserPermissionsRow {
+    pub user: String,
+    pub role: String,
+    pub allow_delete_media: bool,
+    pub allow_download: bool,
+}
+
+/// Per-user request settings from `GET /users/{id}/settings`.
+#[derive(Default, Clone)]
+pub struct UserSettingsRow {
+    pub user: String,
+    pub max_rating: Option<String>,
+    pub can_request: bool,
+    pub can_request_4k: bool,
+    pub max_quality_profile_id: Option<String>,
+}
+
+/// Per-user request quota from `GET /users/{id}/quota`.
+#[derive(Default, Clone)]
+pub struct UserQuotaRow {
+    pub user: String,
+    pub limit_per_period: i64,
+    pub period_days: i64,
+}
+
+/// Global request auto-approval flags from `GET /settings/requests`.
+#[derive(Default, Clone)]
+pub struct RequestSettingsRow {
+    pub auto_approve: bool,
+    pub auto_approve_4k: bool,
+}
+
+/// One loaded plugin from `GET /plugins`.
+#[derive(Default, Clone)]
+pub struct PluginInfo {
+    pub name: String,
+    pub loaded: bool,
+    pub error: Option<String>,
+}
+
+/// One plugin target from `GET /plugins`.
+#[derive(Default, Clone)]
+pub struct PluginTarget {
+    pub id: i64,
+    pub name: String,
+    pub plugin: Option<String>,
+}
+
+/// Download client health from `GET /download-clients/{name}/health`.
+#[derive(Default, Clone)]
+pub struct ClientHealth {
+    pub name: String,
+    pub reachable: bool,
+    pub app_version: Option<String>,
+    pub webapi_version: Option<String>,
+    pub dl_speed: u64,
+    pub up_speed: u64,
+    pub error: Option<String>,
+}
+
+/// One torrent from `GET /download-clients/{name}/torrents`.
+#[derive(Default, Clone)]
+pub struct TorrentRow {
+    pub hash: String,
+    pub name: String,
+    pub state: String,
+    pub progress: f64,
+    pub ratio: f64,
+    pub size: u64,
+    pub dlspeed: u64,
+    pub upspeed: u64,
+}
+
+/// One tracker aggregate from `GET /download-clients/{name}/tracker-stats`.
+#[derive(Default, Clone)]
+pub struct TrackerStatRow {
+    pub host: String,
+    pub torrents: u64,
+    pub size: u64,
+    pub average_ratio: f64,
+}
+
+/// One RSS feed from `GET /download-clients/{name}/rss/feeds`.
+#[derive(Default, Clone)]
+pub struct RssFeedRow {
+    pub path: String,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub last_build_date: Option<String>,
+    pub is_loading: bool,
+    pub has_error: bool,
+}
+
+/// One RSS download rule from `GET /download-clients/{name}/rss/rules`.
+#[derive(Default, Clone, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RssRule {
+    pub enabled: bool,
+    pub must_contain: String,
+    pub must_not_contain: String,
+    pub use_regex: bool,
+    pub episode_filter: String,
+    pub smart_filter: bool,
+    pub previously_matched_episodes: Vec<String>,
+    pub affected_feeds: Vec<String>,
+    pub ignore_days: i64,
+    pub last_match: String,
+    pub add_paused: Option<bool>,
+    pub assigned_category: String,
+    pub save_path: String,
+    pub torrent_content_layout: Option<String>,
+}
+
+/// One RSS rule entry, pairing the rule name with its payload.
+#[derive(Default, Clone)]
+pub struct RssRuleRow {
+    pub name: String,
+    pub rule: RssRule,
+}
+
+/// One torrent rule from `GET /torrent-rules`.
+#[derive(Default, Clone)]
+pub struct TorrentRuleRow {
+    pub id: i64,
+    pub name: String,
+    pub conditions: TorrentRuleConditions,
+    pub action: String,
+    pub action_param: Option<String>,
+    pub enabled: bool,
+    pub download_client: Option<String>,
+}
+
+/// Torrent rule conditions, each omitted when unset.
+#[derive(Default, Clone)]
+pub struct TorrentRuleConditions {
+    pub older_than_days: Option<i64>,
+    pub completed_before_days: Option<i64>,
+    pub seeding_time_hours: Option<i64>,
+    pub ratio_at_least: Option<f64>,
+}
+
+/// One playback session from `GET /sessions`.
+#[derive(Default, Clone)]
+pub struct SessionRow {
+    pub id: String,
+    pub user_id: String,
+    pub user_name: String,
+    pub item_id: String,
+    pub position_ticks: i64,
+    pub is_paused: bool,
+}
+
 /// An episode TMDB lists for a series that has no file on disk yet.
 #[derive(Default, Clone)]
 pub struct MissingEpisode {
@@ -644,6 +808,7 @@ pub struct State {
     pub indexer_name: TextEdit,
     pub indexer_url: TextEdit,
     pub indexer_key: TextEdit,
+    pub qbit_name: TextEdit,
     pub qbit_url: TextEdit,
     pub qbit_user: TextEdit,
     pub qbit_pass: TextEdit,
@@ -684,6 +849,51 @@ pub struct State {
     pub request_year: TextEdit,
     pub request_kind: String,
     pub indexer_kind: String,
+    // admin: users and requests
+    pub users: Vec<UserRow>,
+    /// The user id selected in the Users screen.
+    pub admin_user: String,
+    pub user_permissions: Option<UserPermissionsRow>,
+    pub user_settings: Option<UserSettingsRow>,
+    pub user_quota: Option<UserQuotaRow>,
+    pub request_settings: RequestSettingsRow,
+    pub profiles: Vec<String>,
+    // admin: plugins
+    pub plugins: Vec<PluginInfo>,
+    pub plugin_targets: Vec<PluginTarget>,
+    // admin: download clients and torrents
+    /// The download client name selected on the Torrents screen.
+    pub admin_client: String,
+    pub client_health: Option<ClientHealth>,
+    pub torrents: Vec<TorrentRow>,
+    pub tracker_stats: Vec<TrackerStatRow>,
+    pub rss_feeds: Vec<RssFeedRow>,
+    pub rss_rules: Vec<RssRuleRow>,
+    pub torrent_rules: Vec<TorrentRuleRow>,
+    pub rule_run_summary: String,
+    // admin: sessions
+    pub sessions: Vec<SessionRow>,
+    // admin: editable inputs
+    pub new_user: TextEdit,
+    pub new_user_password: TextEdit,
+    pub new_user_role: String,
+    pub quota_limit: TextEdit,
+    pub quota_days: TextEdit,
+    /// Empty means no quality cap.
+    pub max_profile: String,
+    pub rss_feed_url: TextEdit,
+    pub rss_feed_path: TextEdit,
+    pub rss_rule_name: TextEdit,
+    pub rule_name: TextEdit,
+    pub rule_action: String,
+    pub rule_param: TextEdit,
+    pub rule_older_than: TextEdit,
+    pub rule_completed_before: TextEdit,
+    pub rule_seeding_hours: TextEdit,
+    pub rule_ratio: TextEdit,
+    pub client_webhook_token: String,
+    pub client_proxy_url: String,
+    pub client_proxy_token: String,
 }
 
 impl Default for State {
@@ -776,6 +986,7 @@ impl Default for State {
             indexer_name: TextEdit::new(""),
             indexer_url: TextEdit::new(""),
             indexer_key: TextEdit::new(""),
+            qbit_name: TextEdit::new("qBittorrent"),
             qbit_url: TextEdit::new("http://127.0.0.1:8080"),
             qbit_user: TextEdit::new("admin"),
             qbit_pass: TextEdit::new(""),
@@ -812,6 +1023,43 @@ impl Default for State {
             request_year: TextEdit::new(""),
             request_kind: "movie".to_string(),
             indexer_kind: "torznab".to_string(),
+            users: Vec::new(),
+            admin_user: String::new(),
+            user_permissions: None,
+            user_settings: None,
+            user_quota: None,
+            request_settings: RequestSettingsRow::default(),
+            profiles: Vec::new(),
+            plugins: Vec::new(),
+            plugin_targets: Vec::new(),
+            admin_client: String::new(),
+            client_health: None,
+            torrents: Vec::new(),
+            tracker_stats: Vec::new(),
+            rss_feeds: Vec::new(),
+            rss_rules: Vec::new(),
+            torrent_rules: Vec::new(),
+            rule_run_summary: String::new(),
+            sessions: Vec::new(),
+            new_user: TextEdit::new(""),
+            new_user_password: TextEdit::new(""),
+            new_user_role: "user".to_string(),
+            quota_limit: TextEdit::new(""),
+            quota_days: TextEdit::new(""),
+            max_profile: String::new(),
+            rss_feed_url: TextEdit::new(""),
+            rss_feed_path: TextEdit::new(""),
+            rss_rule_name: TextEdit::new(""),
+            rule_name: TextEdit::new(""),
+            rule_action: "pause".to_string(),
+            rule_param: TextEdit::new(""),
+            rule_older_than: TextEdit::new(""),
+            rule_completed_before: TextEdit::new(""),
+            rule_seeding_hours: TextEdit::new(""),
+            rule_ratio: TextEdit::new(""),
+            client_webhook_token: String::new(),
+            client_proxy_url: String::new(),
+            client_proxy_token: String::new(),
         }
     }
 }

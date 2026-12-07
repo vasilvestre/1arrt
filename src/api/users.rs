@@ -91,9 +91,13 @@ pub(crate) async fn set_user_settings(
     let current = request_permissions(pool, &user).await?;
     let can_request = req.can_request.unwrap_or(current.can_request);
     let can_request_4k = req.can_request_4k.unwrap_or(current.can_request_4k);
-    let max_quality_profile_id = req
-        .max_quality_profile_id
-        .or(current.max_quality_profile_id);
+    // An empty string clears the cap so the admin UI can remove it; an
+    // absent key keeps the stored value.
+    let max_quality_profile_id = match req.max_quality_profile_id {
+        Some(id) if id.is_empty() => None,
+        Some(id) => Some(id),
+        None => current.max_quality_profile_id,
+    };
     sqlx::query(
         "INSERT INTO user_settings (user_id, max_rating, can_request, can_request_4k, max_quality_profile_id, updated_at)
          VALUES (?, ?, ?, ?, ?, datetime('now'))
@@ -160,7 +164,11 @@ pub(crate) async fn request_permissions(
         Some(r) => RequestPermissions {
             can_request: r.get::<i64, _>("can_request") != 0,
             can_request_4k: r.get::<i64, _>("can_request_4k") != 0,
-            max_quality_profile_id: r.try_get("max_quality_profile_id").ok(),
+            max_quality_profile_id: r
+                .try_get::<Option<String>, _>("max_quality_profile_id")
+                .ok()
+                .flatten()
+                .filter(|id| !id.is_empty()),
         },
         None => RequestPermissions::default(),
     })

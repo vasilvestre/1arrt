@@ -146,13 +146,7 @@ pub fn apply_download_clients(state: &mut State, body: &str) {
             }
             let list: Vec<String> = arr
                 .iter()
-                .map(|r| {
-                    format!(
-                        "{}\t{}",
-                        r["name"].as_str().unwrap_or("client"),
-                        r["url"].as_str().unwrap_or("")
-                    )
-                })
+                .map(|r| r["name"].as_str().unwrap_or("client").to_string())
                 .collect();
             state.download_clients = list;
         }
@@ -673,4 +667,323 @@ pub fn apply_downloads(state: &mut State, body: &str) {
             }
         })
         .collect();
+}
+
+/// Fill the user list from `GET /users`.
+pub fn apply_users(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.users = items
+        .iter()
+        .map(|u| UserRow {
+            id: u["id"].as_str().unwrap_or_default().to_string(),
+            name: u["name"].as_str().unwrap_or_default().to_string(),
+            role: u["role"].as_str().unwrap_or_default().to_string(),
+            auth_source: u["auth_source"].as_str().unwrap_or_default().to_string(),
+            has_password: u["has_password"].as_bool().unwrap_or(false),
+        })
+        .collect();
+}
+
+/// Fill one user's permissions from `GET /users/{id}/permissions`.
+pub fn apply_user_permissions(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    if !v.is_object() {
+        return;
+    }
+    if v.get("error").is_some() {
+        return;
+    }
+    state.user_permissions = Some(UserPermissionsRow {
+        user: v["user"].as_str().unwrap_or_default().to_string(),
+        role: v["role"].as_str().unwrap_or_default().to_string(),
+        allow_delete_media: v["allow_delete_media"].as_bool().unwrap_or(false),
+        allow_download: v["allow_download"].as_bool().unwrap_or(false),
+    });
+}
+
+/// Fill one user's request settings from `GET`/`POST /users/{id}/settings`.
+pub fn apply_user_settings(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    if !v.is_object() {
+        return;
+    }
+    if v.get("error").is_some() {
+        return;
+    }
+    state.user_settings = Some(UserSettingsRow {
+        user: v["user"].as_str().unwrap_or_default().to_string(),
+        max_rating: v["max_rating"].as_str().map(str::to_string),
+        can_request: v["can_request"].as_bool().unwrap_or(false),
+        can_request_4k: v["can_request_4k"].as_bool().unwrap_or(false),
+        max_quality_profile_id: v["max_quality_profile_id"].as_str().map(str::to_string),
+    });
+}
+
+/// Fill one user's quota from `GET /users/{id}/quota`.
+pub fn apply_user_quota(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    if !v.is_object() {
+        return;
+    }
+    if v.get("error").is_some() {
+        return;
+    }
+    state.user_quota = Some(UserQuotaRow {
+        user: v["user"].as_str().unwrap_or_default().to_string(),
+        limit_per_period: v["limit_per_period"].as_i64().unwrap_or(0),
+        period_days: v["period_days"].as_i64().unwrap_or(0),
+    });
+}
+
+/// Fill the global request auto-approval flags from `GET /settings/requests`.
+pub fn apply_request_settings(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    if v.get("error").is_some() {
+        return;
+    }
+    state.request_settings = RequestSettingsRow {
+        auto_approve: v["auto_approve"].as_bool().unwrap_or(false),
+        auto_approve_4k: v["auto_approve_4k"].as_bool().unwrap_or(false),
+    };
+}
+
+/// Fill loaded plugins and targets from `GET /plugins`.
+pub fn apply_plugins(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.plugins = v["plugins"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|p| PluginInfo {
+                    name: p["name"].as_str().unwrap_or_default().to_string(),
+                    loaded: p["loaded"].as_bool().unwrap_or(false),
+                    error: p["error"].as_str().map(str::to_string),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    state.plugin_targets = v["targets"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|t| PluginTarget {
+                    id: t["id"].as_i64().unwrap_or(0),
+                    name: t["name"].as_str().unwrap_or_default().to_string(),
+                    plugin: t["plugin"].as_str().map(str::to_string),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+}
+
+/// Fill one client's health from `GET /download-clients/{name}/health`.
+pub fn apply_client_health(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    if !v.is_object() {
+        return;
+    }
+    state.client_health = Some(ClientHealth {
+        name: v["name"].as_str().unwrap_or_default().to_string(),
+        reachable: v["reachable"].as_bool().unwrap_or(false),
+        app_version: v["app_version"].as_str().map(str::to_string),
+        webapi_version: v["webapi_version"].as_str().map(str::to_string),
+        dl_speed: v["dl_speed"].as_u64().unwrap_or(0),
+        up_speed: v["up_speed"].as_u64().unwrap_or(0),
+        error: v["error"].as_str().map(str::to_string),
+    });
+}
+
+/// Fill the torrent list from `GET /download-clients/{name}/torrents`.
+pub fn apply_torrents(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.torrents = v["torrents"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|t| TorrentRow {
+                    hash: t["hash"].as_str().unwrap_or_default().to_string(),
+                    name: t["name"].as_str().unwrap_or_default().to_string(),
+                    state: t["state"].as_str().unwrap_or_default().to_string(),
+                    progress: t["progress"].as_f64().unwrap_or(0.0),
+                    ratio: t["ratio"].as_f64().unwrap_or(0.0),
+                    size: t["size"].as_u64().unwrap_or(0),
+                    dlspeed: t["dlspeed"].as_u64().unwrap_or(0),
+                    upspeed: t["upspeed"].as_u64().unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+}
+
+/// Fill the tracker aggregates from `GET /download-clients/{name}/tracker-stats`.
+pub fn apply_tracker_stats(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.tracker_stats = v["trackers"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|t| TrackerStatRow {
+                    host: t["host"].as_str().unwrap_or_default().to_string(),
+                    torrents: t["torrents"].as_u64().unwrap_or(0),
+                    size: t["size"].as_u64().unwrap_or(0),
+                    average_ratio: t["average_ratio"].as_f64().unwrap_or(0.0),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+}
+
+/// Fill the RSS feeds from `GET /download-clients/{name}/rss/feeds`.
+pub fn apply_rss_feeds(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.rss_feeds = items
+        .iter()
+        .map(|f| RssFeedRow {
+            path: f["path"].as_str().unwrap_or_default().to_string(),
+            url: f["url"].as_str().map(str::to_string),
+            title: f["title"].as_str().map(str::to_string),
+            last_build_date: f["last_build_date"].as_str().map(str::to_string),
+            is_loading: f["is_loading"].as_bool().unwrap_or(false),
+            has_error: f["has_error"].as_bool().unwrap_or(false),
+        })
+        .collect();
+}
+
+/// Fill the RSS rules from `GET /download-clients/{name}/rss/rules`.
+pub fn apply_rss_rules(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.rss_rules = items
+        .iter()
+        .map(|r| RssRuleRow {
+            name: r["name"].as_str().unwrap_or_default().to_string(),
+            rule: serde_json::from_value(r["rule"].clone()).unwrap_or_default(),
+        })
+        .collect();
+}
+
+/// Fill the torrent rules from `GET /torrent-rules`.
+pub fn apply_torrent_rules(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.torrent_rules = items
+        .iter()
+        .map(|r| {
+            let c = &r["conditions"];
+            TorrentRuleRow {
+                id: r["id"].as_i64().unwrap_or(0),
+                name: r["name"].as_str().unwrap_or_default().to_string(),
+                conditions: TorrentRuleConditions {
+                    older_than_days: c["older_than_days"].as_i64(),
+                    completed_before_days: c["completed_before_days"].as_i64(),
+                    seeding_time_hours: c["seeding_time_hours"].as_i64(),
+                    ratio_at_least: c["ratio_at_least"].as_f64(),
+                },
+                action: r["action"].as_str().unwrap_or_default().to_string(),
+                action_param: r["action_param"].as_str().map(str::to_string),
+                enabled: r["enabled"].as_bool().unwrap_or(false),
+                download_client: r["download_client"].as_str().map(str::to_string),
+            }
+        })
+        .collect();
+}
+
+/// Report a rule dry run from `POST /torrent-rules/{id}/run`.
+pub fn apply_rule_run(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let matched = v["matched"].as_i64().unwrap_or(0);
+    let actions = v["actions"].as_array().map_or(0, |a| a.len());
+    state.rule_run_summary = if matched == 0 {
+        "no torrent matched".to_string()
+    } else {
+        format!("{matched} matched, {actions} actions")
+    };
+}
+
+/// Fill the playback sessions from `GET /sessions`.
+pub fn apply_sessions(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.sessions = items
+        .iter()
+        .map(|s| SessionRow {
+            id: s["id"].as_str().unwrap_or_default().to_string(),
+            user_id: s["user_id"].as_str().unwrap_or_default().to_string(),
+            user_name: s["user_name"].as_str().unwrap_or_default().to_string(),
+            item_id: s["item_id"].as_str().unwrap_or_default().to_string(),
+            position_ticks: s["position_ticks"].as_i64().unwrap_or(0),
+            is_paused: s["is_paused"].as_bool().unwrap_or(false),
+        })
+        .collect();
+}
+
+/// Fill the quality profile names from `GET /profiles`.
+pub fn apply_profiles(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.profiles = items
+        .iter()
+        .filter_map(|p| p["name"].as_str().map(str::to_string))
+        .collect();
+}
+
+/// Remember the saved client's tokens from `POST /download-clients`.
+pub fn apply_client_saved(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    if v.get("error").is_some() {
+        return;
+    }
+    state.client_webhook_token = v["webhook_token"].as_str().unwrap_or_default().to_string();
+    state.client_proxy_url = v["proxy_url"].as_str().unwrap_or_default().to_string();
+    state.client_proxy_token = v["proxy_token"].as_str().unwrap_or_default().to_string();
 }
