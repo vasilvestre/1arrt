@@ -25,12 +25,13 @@ git push origin v0.1.0
 
 The release contains:
 
+**Server** (`onerarrt-<version>-<target>`):
+
 - Linux on x86-64 and ARM64, linked with glibc and with musl.
 - macOS on Intel and Apple silicon.
 - Windows on x86-64.
-- `SHA256SUMS` for every archive.
 
-Each platform ships two archives:
+Each platform ships two server archives:
 
 - `onerarrt-<version>-<target>` is the media build. It has the library, the
   player, transcoding, DLNA and the Jellyfin/Emby API.
@@ -41,8 +42,16 @@ The media build leaves the *arr routes out. The UI reads `/api/v1/capabilities`
 and hides the screens whose routes are missing. Fill its library with an
 existing *arr stack or by hand, then run `onerarrt scan`.
 
-Each archive holds the `onerarrt` binary, `config.example.toml` and the README.
+Each server archive holds the `onerarrt` binary, `config.example.toml` and the README.
 Install `ffmpeg` on `PATH` before you run the binary.
+
+**Native client** (`onerarrt-ui-<version>-<target>`, see [Development](#development)):
+
+- Desktop: Linux (x86-64), macOS (Intel and Apple silicon), Windows (x86-64).
+- Android: `onerarrt-ui-<version>-<abi>.apk` for `arm64-v8a` and `x86_64`, debug-signed only
+  (sideload it; it is not a Play Store release). No TV build: Rune has no D-pad/remote
+  navigation yet, so the Android app is not usable with a remote control.
+- `SHA256SUMS` covers every archive and APK.
 
 ## Run
 
@@ -167,6 +176,28 @@ Run the server against the built assets:
 ```bash
 cargo run -- serve
 ```
+
+Native desktop client (talks to a remote server, see `ui/src/screens/system_views/login.rs`):
+
+```bash
+cargo run -p onerarrt-ui --bin onerarrt-ui
+```
+
+### Android
+
+The native client also runs on Android through Rune's own Android backend (no Dioxus, no
+Gradle). Build a debug-signed APK with the Android SDK (platform, build-tools: `aapt2`, `d8`,
+`zipalign`, `apksigner`), the NDK, and `kotlinc` on `PATH`:
+
+```bash
+scripts/android-build.sh                 # arm64-v8a, into dist/
+scripts/android-build.sh --abi x86_64 --install   # emulator, then adb install + launch
+```
+
+The manifest is `ui/android/AndroidManifest.xml`; Rune's Kotlin host
+(`dev.rune.RuneActivity`) is compiled straight from the pinned `rune` checkout, so nothing of
+it is vendored here. The release workflow builds and ships both ABIs; it is debug-signed only,
+not a Play Store release.
 
 ### Dev server
 

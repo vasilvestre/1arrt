@@ -210,9 +210,110 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  client:
+    name: onerarrt-ui (${{ matrix.target.target }})
+    needs: prepare
+    runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          # Native desktop builds only: the ui crate's winit/wgpu stack needs no
+          # cross-compiled system libraries on these runners, unlike the server's
+          # cross+musl/aarch64 targets above.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.target.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: client-${{ matrix.target.target }}
+      - name: Build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target.target }}
+        run: cargo build --release --locked -p onerarrt-ui --bin onerarrt-ui --target "$TARGET"
+      - name: Package
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target.target }}
+        run: |
+          ext=""
+          [[ "$TARGET" == *windows* ]] && ext=".exe"
+          name="onerarrt-ui-${TAG}-${TARGET}"
+          stage=$(mktemp -d)
+          mkdir -p "$stage/$name"
+          cp "target/$TARGET/release/onerarrt-ui$ext" "$stage/$name/"
+          mkdir -p dist
+          if [[ "$TARGET" == *windows* ]]; then
+            (cd "$stage" && 7z a -tzip "$OLDPWD/dist/$name.zip" "$name" >/dev/null)
+          else
+            tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: onerarrt-ui-${{ matrix.target.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  android:
+    name: onerarrt-ui (android-${{ matrix.abi }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-${{ matrix.abi }}
+      - name: Install kotlinc
+        env:
+          KOTLIN_VERSION: "2.1.0"
+        run: |
+          curl -fsSL -o kotlin.zip "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
+          unzip -q kotlin.zip
+          echo "$PWD/kotlinc/bin" >> "$GITHUB_PATH"
+      - name: Build APK
+        # GitHub's ubuntu-latest image ships the Android SDK, build-tools and NDK with
+        # ANDROID_HOME / ANDROID_NDK_LATEST_HOME already set and licenses pre-accepted.
+        run: scripts/android-build.sh --abi ${{ matrix.abi }} --out dist
+      - name: Add the version to the filename
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: mv "dist/onerarrt-ui-${{ matrix.abi }}.apk" "dist/onerarrt-ui-${TAG}-${{ matrix.abi }}.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: onerarrt-android-${{ matrix.abi }}
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: Publish release
-    needs: [prepare, build, check]
+    needs: [prepare, build, client, android, check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -241,6 +342,11 @@ jobs:
 
             The trimmed build registers no *arr routes, and the UI hides the screens that are not there.
             Feed it with an existing *arr stack or by hand, then run `onerarrt scan`.
+
+            `onerarrt-ui-<tag>-<target>` is the native desktop client (Linux, macOS, Windows):
+            run it and sign in to a running server from its login screen. `onerarrt-ui-<tag>-<abi>.apk`
+            is the same client for Android. The APK is debug-signed only: sideload it, it is not
+            a Play Store release.
 
             See `CHANGELOG.md` for the changes in this release.
           prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}

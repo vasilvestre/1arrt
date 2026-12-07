@@ -1511,3 +1511,7 @@ pub fn start() {
     }
     app.run();
 }
+
+// No-op on every target except Android, where it exports the `JNI_OnLoad` that
+// `dev.rune.RuneView` loads via `System.loadLibrary` (see `ui/android/`).
+rune::android_main!(start);
