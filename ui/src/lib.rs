@@ -14,7 +14,7 @@ pub mod theme;
 
 use client::Client;
 use rune::{Cx, El, ScrollSpec, TextEdit, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
 use screens::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use theme::tokens;
@@ -88,6 +88,23 @@ impl Screen {
                 | Screen::Requests
         )
     }
+
+    /// Watching and browsing the library, versus acquiring, organizing or configuring
+    /// it. Drives which nav groups show and what the sidebar's area toggle does; a
+    /// server used only as a Jellyfin-compatible backend has nothing to show for
+    /// [`Area::Watch`], since playback happens in a real Jellyfin client instead.
+    pub fn area(self) -> Area {
+        match self {
+            Screen::Home | Screen::Library | Screen::ItemDetail | Screen::Seasons => Area::Watch,
+            _ => Area::Manage,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Watch,
+    Manage,
 }
 
 /// What the server says it can do, from `/api/v1/capabilities`.
@@ -685,6 +702,11 @@ static INITIAL_ITEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(No
 static INITIAL_SECTION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// The address named a screen, so the first-run setup does not take over.
 static URL_SCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `?screen=` was in the address that loaded the page.
+pub(crate) fn screen_from_url() -> bool {
+    URL_SCREEN.load(Ordering::Relaxed)
+}
 /// `?play=`: the item the player was showing when the page was reloaded.
 static INITIAL_PLAY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -736,6 +758,10 @@ pub struct State {
     pub lang: i18n::Lang,
     pub ui_theme: String,
     pub ui_dark: bool,
+    pub ui_layout: String,
+    /// "full" shows Watch and Manage with a toggle; "admin" hides Watch entirely, for a
+    /// server whose viewers play through a real Jellyfin client instead of this one.
+    pub ui_mode: String,
     pub client: Client,
     pub seq: AtomicU64,
     // data
@@ -915,6 +941,8 @@ impl Default for State {
             },
             ui_theme: theme::DEFAULT_THEME.to_string(),
             ui_dark: true,
+            ui_layout: crate::theme::DEFAULT_LAYOUT.to_string(),
+            ui_mode: crate::theme::DEFAULT_MODE.to_string(),
             client: Client::default(),
             seq: std::sync::atomic::AtomicU64::new(0),
             search_query: String::new(),
@@ -1077,6 +1105,13 @@ impl State {
             .then(|| crate::catalog::poster_of(&self.library, item))
     }
 
+    /// The backdrop for a library item, for a hero banner, when TMDB can provide one.
+    pub fn backdrop(&self, item: &LibraryItem) -> Option<String> {
+        self.caps
+            .tmdb
+            .then(|| crate::catalog::backdrop_of(&self.library, item))
+    }
+
     pub fn next(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -1122,31 +1157,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             .child(login::view(state, cx, &kit));
     }
 
-    let brand = col()
-        .gap(2.0)
-        .child(
-            text("onerarrt".to_string())
-                .font(kit.ty.body_medium)
-                .color(kit.c.text_base),
-        )
-        .child(
-            text("media server".to_string())
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        );
-
-    let mut sidebar = col()
-        .w(tokens::SIDEBAR_W)
-        .h_full()
-        .padding(tokens::SPACE_2)
-        .gap(tokens::SPACE_1)
-        .fill(kit.c.layer_01)
-        .role("navigation")
-        .label("Main navigation")
-        .child(brand);
-    for (title, items) in nav_groups() {
-        sidebar = sidebar.child(nav_group(&kit, state, title, items));
-    }
+    let area = state.screen.area();
 
     // The server decides which slices this build runs. A screen whose routes are
     // not registered falls back to Home instead of rendering empty panels.
@@ -1204,15 +1215,119 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let main = main.child(content);
 
-    row().w_full().h_full().child(sidebar).child(main)
+    match area {
+        Area::Watch => col()
+            .w_full()
+            .h_full()
+            .child(watch_navbar(&kit, state))
+            .child(main),
+        Area::Manage => row()
+            .w_full()
+            .h_full()
+            .child(manage_sidebar(&kit, state))
+            .child(main),
+    }
 }
 
-fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 4] {
+/// Home and every library category share this top bar instead of sidebar entries of
+/// their own, so jumping straight to Movies or Series never feels like leaving for a
+/// different screen, and never needs a scroll past Home's own shelves first. The menu
+/// icon leads into Manage, which carries the server's full navigation (see
+/// [`manage_sidebar`]) — the only way back to it, so it always shows here.
+fn watch_navbar(kit: &Kit, state: &State) -> El {
+    let home = Button::new("Home")
+        .variant(if state.screen == Screen::Home {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .on_press(|s: &mut State| s.screen = Screen::Home)
+        .build(kit);
+    let mut bar = row()
+        .w_full()
+        .items_center()
+        .gap(tokens::SPACE_2)
+        .padding(tokens::SPACE_2)
+        .fill(kit.c.layer_01)
+        .role("navigation")
+        .label("Main navigation")
+        .child(
+            IconButton::new(&icons::MENU)
+                .variant(IconButtonVariant::Ghost)
+                .label("Menu")
+                .on_press(|s: &mut State| s.screen = Screen::Settings)
+                .build(kit),
+        )
+        .child(
+            text("onerarrt".to_string())
+                .font(kit.ty.body_medium)
+                .color(kit.c.text_base),
+        )
+        .child(home);
+    for kind in catalog::KINDS {
+        let active = state.screen == Screen::Library && state.library_filter == kind;
+        bar = bar.child(
+            Button::new(kind)
+                .variant(if active {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |s: &mut State| {
+                    s.library_filter = kind.to_string();
+                    s.screen = Screen::Library;
+                })
+                .build(kit),
+        );
+    }
+    bar
+}
+
+/// The admin sidebar: every Manage nav group, and a toggle back to Watch when the
+/// server also watches here (hidden in admin-only mode, since Watch is unreachable from
+/// normal nav then).
+fn manage_sidebar(kit: &Kit, state: &State) -> El {
+    let brand = col()
+        .gap(2.0)
+        .child(
+            text("onerarrt".to_string())
+                .font(kit.ty.body_medium)
+                .color(kit.c.text_base),
+        )
+        .child(
+            text("media server".to_string())
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    let mut header = row().w_full().items_center().child(brand.grow(1.0));
+    if state.ui_mode == "full" {
+        header = header.child(
+            IconButton::new(&icons::PLAY)
+                .variant(IconButtonVariant::Ghost)
+                .label("Switch to Watch")
+                .on_press(|s: &mut State| s.screen = Screen::Home)
+                .build(kit),
+        );
+    }
+    let mut sidebar = col()
+        .w(tokens::SIDEBAR_W)
+        .h_full()
+        .padding(tokens::SPACE_2)
+        .gap(tokens::SPACE_1)
+        .fill(kit.c.layer_01)
+        .role("navigation")
+        .label("Main navigation")
+        .child(header);
+    for (title, items) in nav_groups() {
+        sidebar = sidebar.child(nav_group(kit, state, title, items));
+    }
+    sidebar
+}
+
+/// Nav groups for the Manage sidebar. Watch has no sidebar of its own: see
+/// [`watch_navbar`].
+fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 3] {
     [
-        (
-            "Watch",
-            &[("Home", Screen::Home), ("Library", Screen::Library)],
-        ),
         (
             "Get media",
             &[

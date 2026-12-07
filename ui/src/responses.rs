@@ -69,6 +69,22 @@ pub fn apply_general_settings(state: &mut State, body: &str) {
         .unwrap_or(crate::theme::DEFAULT_THEME)
         .to_string();
     state.ui_dark = v["ui_appearance"].as_str() != Some("light");
+    state.ui_layout = v["ui_layout"]
+        .as_str()
+        .filter(|name| crate::theme::LAYOUTS.contains(name))
+        .unwrap_or(crate::theme::DEFAULT_LAYOUT)
+        .to_string();
+    state.ui_mode = v["ui_mode"]
+        .as_str()
+        .filter(|name| crate::theme::MODES.contains(name))
+        .unwrap_or(crate::theme::DEFAULT_MODE)
+        .to_string();
+    // Admin-only servers have nothing to watch here: land on Manage instead of the
+    // default Home, unless the address itself asked for a screen.
+    if state.ui_mode == "admin" && state.screen == crate::Screen::Home && !crate::screen_from_url()
+    {
+        state.screen = crate::Screen::Settings;
+    }
 }
 
 /// Fill the Remote access card from `GET /settings/access`.

@@ -147,6 +147,7 @@ fn candidate(
         year,
         overview: None,
         poster: None,
+        backdrop: None,
         vote_average: None,
     }
 }

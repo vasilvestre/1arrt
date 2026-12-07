@@ -23,6 +23,7 @@ const SEARCH_MOVIE_JSON: &str = r#"{
             "release_date": "1998-03-31",
             "overview": "A hacker learns the truth.",
             "poster_path": "/poster.jpg",
+            "backdrop_path": "/backdrop.jpg",
             "vote_average": 8.2
         }
     ],
@@ -424,6 +425,67 @@ async fn item_poster_is_looked_up_once_then_served_from_the_saved_match() {
         .unwrap();
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["tmdb_id"], 603);
+}
+
+#[tokio::test]
+async fn item_backdrop_shares_the_poster_endpoint_s_saved_match() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(SEARCH_MOVIE_JSON, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/w780/backdrop.jpg"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("JPEG", "image/jpeg"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
+         VALUES ('m1', 'Movie', 'The Matrix (1999)', NULL, '/movies/The Matrix (1999)/The Matrix (1999).mkv', 1, '2024-01-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_image_base(server.uri());
+    state.set_tmdb(Some(Arc::new(provider)));
+    let app = router_with_state(state);
+
+    // One TMDB search serves both the poster and the backdrop: the lookup is shared.
+    let response = app
+        .clone()
+        .oneshot(get("/api/v1/items/m1/backdrop"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&bytes[..], b"JPEG");
+
+    let saved: String = sqlx::query_scalar("SELECT metadata_json FROM media_items WHERE id = 'm1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert!(
+        saved["poster_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/poster.jpg")
+    );
+    assert!(
+        saved["backdrop_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/backdrop.jpg")
+    );
 }
 
 #[tokio::test]

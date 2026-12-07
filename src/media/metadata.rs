@@ -124,6 +124,7 @@ pub struct SearchCandidate {
     pub year: Option<i32>,
     pub overview: Option<String>,
     pub poster: Option<ImageRef>,
+    pub backdrop: Option<ImageRef>,
     pub vote_average: Option<f32>,
 }
 
@@ -604,6 +605,7 @@ impl TmdbProvider {
             year: result.release_date.as_deref().and_then(year_from_date),
             overview: result.overview,
             poster: self.image_ref(result.poster_path, POSTER_SIZE),
+            backdrop: self.image_ref(result.backdrop_path, BACKDROP_SIZE),
             vote_average: result.vote_average,
         }
     }
@@ -620,6 +622,7 @@ impl TmdbProvider {
             year: result.first_air_date.as_deref().and_then(year_from_date),
             overview: result.overview,
             poster: self.image_ref(result.poster_path, POSTER_SIZE),
+            backdrop: self.image_ref(result.backdrop_path, BACKDROP_SIZE),
             vote_average: result.vote_average,
         }
     }
@@ -874,6 +877,8 @@ struct TmdbMovieResult {
     #[serde(default)]
     poster_path: Option<String>,
     #[serde(default)]
+    backdrop_path: Option<String>,
+    #[serde(default)]
     vote_average: Option<f32>,
 }
 
@@ -904,6 +909,8 @@ struct TmdbSeriesResult {
     overview: Option<String>,
     #[serde(default)]
     poster_path: Option<String>,
+    #[serde(default)]
+    backdrop_path: Option<String>,
     #[serde(default)]
     vote_average: Option<f32>,
 }

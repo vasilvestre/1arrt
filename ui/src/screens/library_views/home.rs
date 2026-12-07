@@ -69,6 +69,25 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     }
 
     let mut body = col().w_full().gap(32.0);
+    if state.ui_layout == "Streaming" {
+        if let Some(item) = catalog::continue_watching(&state.library)
+            .into_iter()
+            .next()
+            .or_else(|| catalog::next_up(&state.library).into_iter().next())
+            .or_else(|| state.library.first())
+        {
+            let title = item.series_name().unwrap_or_else(|| item.title.clone());
+            let caption = item.caption();
+            let id = item.id.clone();
+            body = body.child(components::hero_banner(
+                kit,
+                &title,
+                caption,
+                state.backdrop(item).as_deref(),
+                move |s: &mut State| crate::screens::player::open(s, id.clone()),
+            ));
+        }
+    }
     for (title, cards) in [
         ("Continue watching", resume),
         ("Next up", next),
@@ -79,16 +98,27 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         }
     }
 
-    // A first visit has nothing to resume: show the library itself.
-    if catalog::continue_watching(&state.library).is_empty()
-        && catalog::next_up(&state.library).is_empty()
-    {
-        let all: Vec<El> = catalog::entries(&state.library)
+    // One row per media type, posters first; its "See all" carries on into Library
+    // already filtered to it, so browsing a category never feels like a different screen.
+    let entries = catalog::entries(&state.library);
+    for kind in catalog::KINDS {
+        let cards: Vec<El> = entries
             .iter()
-            .take(18)
+            .filter(|entry| catalog::matches_kind(entry, kind))
+            .take(12)
             .map(|entry| entry_card(state, kit, entry, false))
             .collect();
-        body = body.child(shelf(kit, &t("Library"), all));
+        if !cards.is_empty() {
+            body = body.child(components::shelf_linked(
+                kit,
+                kind,
+                cards,
+                move |s: &mut State| {
+                    s.library_filter = kind.to_string();
+                    s.screen = crate::Screen::Library;
+                },
+            ));
+        }
     }
     body
 }

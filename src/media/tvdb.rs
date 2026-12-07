@@ -90,6 +90,7 @@ impl TvdbProvider {
                 year: item["year"].as_str().and_then(|y| y.parse().ok()),
                 overview: item["overview"].as_str().map(str::to_string),
                 poster: None,
+                backdrop: None,
                 vote_average: None,
             });
         }

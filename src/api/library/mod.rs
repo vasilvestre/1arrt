@@ -362,6 +362,7 @@ pub(crate) fn routes() -> Router<AppState> {
             )
             .route("/api/v1/metadata/match", post(metadata_match))
             .route("/api/v1/items/{id}/poster", get(item_poster))
+            .route("/api/v1/items/{id}/backdrop", get(item_backdrop))
             .route("/api/v1/items/{id}/missing-episodes", get(missing_episodes))
             .route("/api/v1/metadata/find", get(metadata_find))
             .route("/api/v1/metadata/tvdb/search", get(tvdb_search))

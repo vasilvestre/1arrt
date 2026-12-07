@@ -310,6 +310,34 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 ],
             ),
         ))
+        .child(story(
+            &kit,
+            "Linked shelf",
+            components::shelf_linked(
+                &kit,
+                "Movies",
+                vec![components::media_card(
+                    &kit,
+                    "Test Movie",
+                    "2024",
+                    false,
+                    None,
+                    |_: &mut State| {},
+                )],
+                |_: &mut State| {},
+            ),
+        ))
+        .child(story(
+            &kit,
+            "Hero banner",
+            components::hero_banner(
+                &kit,
+                "Test Movie",
+                "2024 · Action",
+                None,
+                |_: &mut State| {},
+            ),
+        ))
         .child(story(&kit, "Empty state", empty))
         .child(story(&kit, "Reload banner", banner))
         .child(story(&kit, "Divider", Divider::horizontal().build(&kit)));

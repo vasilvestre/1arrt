@@ -12,7 +12,9 @@ pub fn view(state: &State, kit: &Kit) -> El {
             group(kit, "Interface", "")
                 .child(language(state, kit))
                 .child(theme_picker(state, kit))
-                .child(appearance_picker(state, kit)),
+                .child(appearance_picker(state, kit))
+                .child(layout_picker(state, kit))
+                .child(mode_picker(state, kit)),
         )
         .child(
             group(
@@ -61,8 +63,13 @@ pub fn theme_picker(state: &State, kit: &Kit) -> El {
         kit,
         "Theme",
         crate::theme::THEMES.map(|name| {
-            let dark = state.ui_dark;
-            let action: ChipAction = Box::new(move |s: &mut State| save_appearance(s, name, dark));
+            let (dark, layout, mode) = (
+                state.ui_dark,
+                state.ui_layout.clone(),
+                state.ui_mode.clone(),
+            );
+            let action: ChipAction =
+                Box::new(move |s: &mut State| save_appearance(s, name, dark, &layout, &mode));
             (name.to_string(), state.ui_theme == name, action)
         }),
     )
@@ -74,24 +81,67 @@ pub fn appearance_picker(state: &State, kit: &Kit) -> El {
         kit,
         "Appearance",
         [("Dark", true), ("Light", false)].map(|(label, dark)| {
-            let theme = state.ui_theme.clone();
+            let (theme, layout, mode) = (
+                state.ui_theme.clone(),
+                state.ui_layout.clone(),
+                state.ui_mode.clone(),
+            );
             let action: ChipAction =
-                Box::new(move |s: &mut State| save_appearance(s, &theme, dark));
+                Box::new(move |s: &mut State| save_appearance(s, &theme, dark, &layout, &mode));
             (label.to_string(), state.ui_dark == dark, action)
         }),
     )
 }
 
-/// Apply `theme` and `dark` at once and persist them with the rest of the branding.
-fn save_appearance(state: &mut State, theme: &str, dark: bool) {
+/// Home layout, applied at once and persisted alongside branding.
+pub fn layout_picker(state: &State, kit: &Kit) -> El {
+    chips(
+        kit,
+        "Home layout",
+        crate::theme::LAYOUTS.map(|name| {
+            let (theme, dark, mode) =
+                (state.ui_theme.clone(), state.ui_dark, state.ui_mode.clone());
+            let action: ChipAction =
+                Box::new(move |s: &mut State| save_appearance(s, &theme, dark, name, &mode));
+            (name.to_string(), state.ui_layout == name, action)
+        }),
+    )
+}
+
+/// Whether this server is also watched here, or only ever through a real Jellyfin
+/// client, applied at once and persisted alongside branding.
+pub fn mode_picker(state: &State, kit: &Kit) -> El {
+    chips(
+        kit,
+        "Point of entry",
+        [("Watch here", "full"), ("Manage only", "admin")].map(|(label, mode)| {
+            let (theme, dark, layout) = (
+                state.ui_theme.clone(),
+                state.ui_dark,
+                state.ui_layout.clone(),
+            );
+            let action: ChipAction =
+                Box::new(move |s: &mut State| save_appearance(s, &theme, dark, &layout, mode));
+            (label.to_string(), state.ui_mode == mode, action)
+        }),
+    )
+}
+
+/// Apply `theme`, `dark`, `layout` and `mode` at once and persist them with the rest of
+/// the branding.
+fn save_appearance(state: &mut State, theme: &str, dark: bool, layout: &str, mode: &str) {
     state.ui_theme = theme.to_string();
     state.ui_dark = dark;
+    state.ui_layout = layout.to_string();
+    state.ui_mode = mode.to_string();
     let body = serde_json::json!({
         "server_name": state.server_name.text.trim(),
         "server_slogan": state.server_slogan.text.trim(),
         "login_disclaimer": state.login_disclaimer.text.trim(),
         "ui_theme": theme,
         "ui_appearance": if dark { "dark" } else { "light" },
+        "ui_layout": layout,
+        "ui_mode": mode,
     })
     .to_string();
     crate::client::spawn_post_json("settings/general", body, |s, resp| {

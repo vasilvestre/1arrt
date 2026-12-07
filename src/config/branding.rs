@@ -23,6 +23,15 @@ pub struct Branding {
     /// UI appearance: `"light"` or `"dark"`; empty or unset falls back to dark.
     #[serde(default)]
     pub ui_appearance: Option<String>,
+    /// Home layout name (one of `onerarrt_ui::theme::LAYOUTS`); empty or unset falls
+    /// back to the default layout.
+    #[serde(default)]
+    pub ui_layout: Option<String>,
+    /// UI mode (one of `onerarrt_ui::theme::MODES`): `"full"` shows Watch and Manage
+    /// with a toggle, `"admin"` hides Watch for a server watched through a real
+    /// Jellyfin client instead. Empty or unset falls back to `"full"`.
+    #[serde(default)]
+    pub ui_mode: Option<String>,
 }
 
 async fn get(pool: &SqlitePool, key: &str) -> Option<String> {
@@ -71,6 +80,8 @@ pub async fn load(pool: Option<&SqlitePool>) -> Branding {
         login_disclaimer: get(pool, "login_disclaimer").await,
         ui_theme: get(pool, "ui_theme").await,
         ui_appearance: get(pool, "ui_appearance").await,
+        ui_layout: get(pool, "ui_layout").await,
+        ui_mode: get(pool, "ui_mode").await,
     }
 }
 
@@ -105,6 +116,18 @@ pub async fn save(pool: &SqlitePool, branding: &Branding) -> Result<(), sqlx::Er
         pool,
         "ui_appearance",
         branding.ui_appearance.as_deref().unwrap_or("").trim(),
+    )
+    .await?;
+    set(
+        pool,
+        "ui_layout",
+        branding.ui_layout.as_deref().unwrap_or("").trim(),
+    )
+    .await?;
+    set(
+        pool,
+        "ui_mode",
+        branding.ui_mode.as_deref().unwrap_or("").trim(),
     )
     .await?;
     Ok(())

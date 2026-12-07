@@ -73,6 +73,22 @@ pub const THEMES: [&str; 8] = [
 /// The theme used when no theme is stored, or a stored name is no longer valid.
 pub const DEFAULT_THEME: &str = "Default";
 
+/// Home layout names a user can pick in Settings > General. `Classic` is the existing
+/// shelves-only Home; `Streaming` adds a hero banner above them (see
+/// `components::hero_banner` and `screens::library_views::home`).
+pub const LAYOUTS: [&str; 2] = ["Classic", "Streaming"];
+
+/// The layout used when no layout is stored, or a stored name is no longer valid.
+pub const DEFAULT_LAYOUT: &str = "Classic";
+
+/// UI mode names a user can pick in Settings > General. `full` shows both Watch and
+/// Manage with a toggle; `admin` hides Watch, for a server whose viewers play through a
+/// real Jellyfin client instead of this one.
+pub const MODES: [&str; 2] = ["full", "admin"];
+
+/// The mode used when no mode is stored, or a stored name is no longer valid.
+pub const DEFAULT_MODE: &str = "full";
+
 /// Resolve the kit for `theme` (a name from [`THEMES`], falling back to
 /// [`DEFAULT_THEME`] when unknown) in `dark` or light appearance.
 ///

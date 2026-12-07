@@ -146,11 +146,85 @@ pub fn media_card<S: 'static>(
         )
 }
 
+/// Height of the backdrop photo in [`hero_banner`].
+pub const HERO_H: f32 = 320.0;
+
+/// A streaming-style hero: a wide backdrop photo with the title, a caption and a Play
+/// button in a panel directly below it. `web_image_fit`'s picture is a web DOM layer that
+/// always paints above anything drawn on the canvas, so unlike a real streaming app's
+/// hero the text cannot sit over the photo itself — it sits in the panel under it instead.
+pub fn hero_banner<S: 'static>(
+    kit: &Kit,
+    title: &str,
+    caption: impl Into<String>,
+    backdrop: Option<&str>,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let mut picture = el()
+        .w_full()
+        .h(HERO_H)
+        .radius(kit.radius.lg)
+        .fill(kit.c.layer_03);
+    if let Some(url) = backdrop {
+        picture = picture.web_image_fit(url, SurfaceFit::Fill);
+    }
+    let play = Button::new("Play")
+        .variant(ButtonVariant::Submit)
+        .on_press(on_press)
+        .build(kit);
+    col().w_full().gap(0.0).child(picture).child(
+        col()
+            .w_full()
+            .gap(t::SPACE_1)
+            .padding(t::SPACE_3)
+            .fill(kit.c.layer_02)
+            .radius(kit.radius.lg)
+            .child(
+                text(title.to_string())
+                    .font(TextStyle::new(28.0, 700.0))
+                    .color(kit.c.text_base),
+            )
+            .child(
+                text(caption.into())
+                    .font(kit.ty.body)
+                    .color(kit.c.text_muted),
+            )
+            .child(row().child(play)),
+    )
+}
+
 /// A titled row of cards that wraps onto more lines.
 pub fn shelf(kit: &Kit, title: &str, cards: Vec<El>) -> El {
     col()
         .w_full()
         .gap(12.0)
         .child(section_title(kit, title))
+        .child(row().w_full().flex_wrap().gap(16.0).children(cards))
+}
+
+/// A [`shelf`] whose title carries a "See all" link to a fuller listing, such as Home's
+/// per-category rows into Library: same card style throughout, so following it never
+/// feels like leaving for a different screen.
+pub fn shelf_linked<S: 'static>(
+    kit: &Kit,
+    title: &str,
+    cards: Vec<El>,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            row()
+                .gap(t::SPACE_1)
+                .items_center()
+                .child(section_title(kit, title))
+                .child(
+                    Button::new("See all")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(on_press)
+                        .build(kit),
+                ),
+        )
         .child(row().w_full().flex_wrap().gap(16.0).children(cards))
 }

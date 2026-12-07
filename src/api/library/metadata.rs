@@ -390,17 +390,14 @@ fn series_folder(path: &str) -> Option<String> {
     if season { folders.next() } else { Some(parent) }
 }
 
-/// `GET /api/v1/items/{id}/poster`: the item's TMDB poster. The first request looks the
-/// title up (the series folder for an episode) and remembers the match in
-/// `metadata_json`, including "no poster", so TMDB is asked once per item.
+/// Looks `id`'s title up on TMDB (the series folder for an episode) the first time
+/// either image is asked for, and remembers the match (poster and backdrop, including
+/// "no poster"/"no backdrop") in `metadata_json`, so TMDB is asked once per item.
 #[cfg(feature = "media")]
-pub(crate) async fn item_poster(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Response, ApiError> {
-    let pool = db_pool(&state)?;
+async fn tmdb_match(state: &AppState, id: &str) -> Result<serde_json::Value, ApiError> {
+    let pool = db_pool(state)?;
     let row = sqlx::query("SELECT kind, title, path, metadata_json FROM media_items WHERE id = ?")
-        .bind(&id)
+        .bind(id)
         .fetch_optional(pool)
         .await
         .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
@@ -412,7 +409,7 @@ pub(crate) async fn item_poster(
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| json!({}));
     if meta.get("poster_url").is_none() {
-        let client = tmdb(&state)?;
+        let client = tmdb(state)?;
         let kind: String = row.get("kind");
         let series = kind.eq_ignore_ascii_case("series") || kind.eq_ignore_ascii_case("anime");
         let name = if series {
@@ -429,17 +426,45 @@ pub(crate) async fn item_poster(
         };
         let best = found.into_iter().next();
         meta["tmdb_id"] = json!(best.as_ref().and_then(|c| c.ids.tmdb));
-        meta["poster_url"] = json!(best.and_then(|c| c.poster).and_then(|p| p.url));
+        meta["poster_url"] = json!(
+            best.as_ref()
+                .and_then(|c| c.poster.clone())
+                .and_then(|p| p.url)
+        );
+        meta["backdrop_url"] = json!(best.and_then(|c| c.backdrop).and_then(|p| p.url));
         sqlx::query("UPDATE media_items SET metadata_json = ? WHERE id = ?")
             .bind(meta.to_string())
-            .bind(&id)
+            .bind(id)
             .execute(pool)
             .await
             .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
     }
+    Ok(meta)
+}
+
+/// `GET /api/v1/items/{id}/poster`: the item's TMDB poster.
+#[cfg(feature = "media")]
+pub(crate) async fn item_poster(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let meta = tmdb_match(&state, &id).await?;
     match meta["poster_url"].as_str() {
         Some(url) => fetch_image(url).await,
         None => Err(ApiError::not_found("no poster for this item")),
+    }
+}
+
+/// `GET /api/v1/items/{id}/backdrop`: the item's TMDB backdrop, for a hero banner.
+#[cfg(feature = "media")]
+pub(crate) async fn item_backdrop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let meta = tmdb_match(&state, &id).await?;
+    match meta["backdrop_url"].as_str() {
+        Some(url) => fetch_image(url).await,
+        None => Err(ApiError::not_found("no backdrop for this item")),
     }
 }
 

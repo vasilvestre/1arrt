@@ -3,6 +3,9 @@
 
 use crate::LibraryItem;
 
+/// Library categories, matching [`matches_kind`]'s filter names.
+pub const KINDS: [&str; 4] = ["Movies", "Series", "Anime", "Music"];
+
 /// One tile of the library: a single file, or every episode of one series.
 pub enum Entry<'a> {
     Item(&'a LibraryItem),
@@ -31,6 +34,13 @@ impl Entry<'_> {
 pub fn poster_of(items: &[LibraryItem], item: &LibraryItem) -> String {
     let id = series_of(items, &item.id).map_or(&item.id, |series| &series.episodes[0].id);
     format!("api/v1/items/{id}/poster")
+}
+
+/// The backdrop the server finds for `item`, for a hero banner. Same sharing rule as
+/// [`poster_of`].
+pub fn backdrop_of(items: &[LibraryItem], item: &LibraryItem) -> String {
+    let id = series_of(items, &item.id).map_or(&item.id, |series| &series.episodes[0].id);
+    format!("api/v1/items/{id}/backdrop")
 }
 
 /// The episodes of one series, in season and episode order.

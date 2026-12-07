@@ -29,6 +29,44 @@ fn save_with_appearance(
     ui_theme: &str,
     ui_appearance: &str,
 ) -> Request<Body> {
+    save_with_layout(
+        server_name,
+        server_slogan,
+        login_disclaimer,
+        ui_theme,
+        ui_appearance,
+        "",
+    )
+}
+
+fn save_with_layout(
+    server_name: &str,
+    server_slogan: &str,
+    login_disclaimer: &str,
+    ui_theme: &str,
+    ui_appearance: &str,
+    ui_layout: &str,
+) -> Request<Body> {
+    save_with_mode(
+        server_name,
+        server_slogan,
+        login_disclaimer,
+        ui_theme,
+        ui_appearance,
+        ui_layout,
+        "",
+    )
+}
+
+fn save_with_mode(
+    server_name: &str,
+    server_slogan: &str,
+    login_disclaimer: &str,
+    ui_theme: &str,
+    ui_appearance: &str,
+    ui_layout: &str,
+    ui_mode: &str,
+) -> Request<Body> {
     Request::builder()
         .method(Method::POST)
         .uri("/api/v1/settings/general")
@@ -40,6 +78,8 @@ fn save_with_appearance(
                 "login_disclaimer": login_disclaimer,
                 "ui_theme": ui_theme,
                 "ui_appearance": ui_appearance,
+                "ui_layout": ui_layout,
+                "ui_mode": ui_mode,
             })
             .to_string(),
         ))
@@ -213,6 +253,48 @@ async fn ui_appearance_round_trips_and_clears() {
 
     let cleared = json(app.oneshot(save("", "", "")).await.unwrap()).await;
     assert_eq!(cleared["ui_appearance"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn ui_layout_round_trips_and_clears() {
+    let pool = test_pool().await;
+    let app = router_with_state(AppState::from_pool(pool).await.unwrap());
+
+    let saved = json(
+        app.clone()
+            .oneshot(save_with_layout("", "", "", "", "", "Streaming"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(saved["ui_layout"], "Streaming");
+
+    let got = json(app.clone().oneshot(get()).await.unwrap()).await;
+    assert_eq!(got["ui_layout"], "Streaming");
+
+    let cleared = json(app.oneshot(save("", "", "")).await.unwrap()).await;
+    assert_eq!(cleared["ui_layout"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn ui_mode_round_trips_and_clears() {
+    let pool = test_pool().await;
+    let app = router_with_state(AppState::from_pool(pool).await.unwrap());
+
+    let saved = json(
+        app.clone()
+            .oneshot(save_with_mode("", "", "", "", "", "", "admin"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(saved["ui_mode"], "admin");
+
+    let got = json(app.clone().oneshot(get()).await.unwrap()).await;
+    assert_eq!(got["ui_mode"], "admin");
+
+    let cleared = json(app.oneshot(save("", "", "")).await.unwrap()).await;
+    assert_eq!(cleared["ui_mode"], serde_json::Value::Null);
 }
 
 #[tokio::test]

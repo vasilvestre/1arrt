@@ -73,6 +73,11 @@ icon!(
     )
 );
 icon!(
+    MENU,
+    "onerarrt-menu",
+    concat!(r#"<path d="M4 6.5H20M4 12H20M4 17.5H20" "#, stroke!(), "/>")
+);
+icon!(
     FULLSCREEN,
     "onerarrt-fullscreen",
     concat!(
