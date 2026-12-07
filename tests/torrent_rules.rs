@@ -172,7 +172,7 @@ async fn pool_with_rule(
         .await
         .unwrap();
     sqlx::raw_sql(
-        "CREATE TABLE download_clients (id INTEGER PRIMARY KEY, kind TEXT, name TEXT, url TEXT, username TEXT, password TEXT, save_path TEXT, category TEXT, tags TEXT);",
+        "CREATE TABLE download_clients (id INTEGER PRIMARY KEY, kind TEXT, name TEXT, url TEXT, username TEXT, password TEXT, save_path TEXT, category TEXT, tags TEXT, webhook_token TEXT, proxy_token TEXT);",
     )
     .execute(&pool)
     .await
