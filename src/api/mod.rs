@@ -1749,27 +1749,9 @@ pub(crate) async fn import_completed(
                 .ok()
                 .map(chrono::DateTime::<chrono::Utc>::from)
                 .unwrap_or_else(chrono::Utc::now);
-            let id = crate::domain::MediaItem::stable_id(&dest.to_string_lossy());
-            let kind_name = match kind {
-                crate::domain::MediaKind::Series => "Series",
-                _ => "Movie",
-            };
-            let _ = sqlx::query(
-                "INSERT INTO media_items (id, kind, title, year, path, size, mtime, content_hash, metadata_json)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
-                 ON CONFLICT(path) DO UPDATE SET
-                   id=excluded.id, kind=excluded.kind, title=excluded.title, year=excluded.year,
-                   size=excluded.size, mtime=excluded.mtime, updated_at=datetime('now')",
-            )
-            .bind(id.to_string())
-            .bind(kind_name)
-            .bind(meta.series_title.clone().unwrap_or_else(|| meta.title.clone()))
-            .bind(meta.year)
-            .bind(dest.to_string_lossy().to_string())
-            .bind(file.len() as i64)
-            .bind(mtime.to_rfc3339())
-            .execute(pool)
-            .await;
+            if let Err(e) = crate::media::scan::index_file(pool, dest, file.len(), mtime).await {
+                tracing::warn!(path = %dest.display(), error = %e, "imported file not indexed");
+            }
             tracing::info!(source = %path.display(), destination = %dest.display(), "imported");
         }
         reports.push(serde_json::json!({

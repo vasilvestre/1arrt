@@ -1530,11 +1530,18 @@ async fn completed_download_scan_imports_files() {
     tokio::fs::write(completed.join("Movie.MKV"), b"bytes")
         .await
         .unwrap();
+    tokio::fs::write(
+        completed.join("Some.Show.S02E05.720p.WEB-GRP.mkv"),
+        b"episode",
+    )
+    .await
+    .unwrap();
 
     let mut state = AppState::from_pool(pool.clone()).await.unwrap();
     state.completed_downloads = Arc::new(Mutex::new(Some(completed.clone())));
     state.roots = Arc::new(Mutex::new(Roots {
         movies: Some(dir.path().join("library")),
+        tv: Some(dir.path().join("tv")),
         ..Default::default()
     }));
     let app = router_with_state(state);
@@ -1547,13 +1554,31 @@ async fn completed_download_scan_imports_files() {
     let res = app.clone().oneshot(scan).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let reports = body_json(res).await;
-    assert_eq!(reports[0]["status"], "Imported");
+    assert!(
+        reports
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "Imported"),
+        "{reports}"
+    );
 
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imports WHERE status = 'imported'")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(count, 2);
+    // The episode lands under the TV root with its season and episode numbers.
+    let (season, episode, path): (i64, i64, String) =
+        sqlx::query_as("SELECT season, episode, path FROM episodes")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((season, episode), (2, 5));
+    assert!(
+        path.ends_with("tv/Some Show/Season 02/Some Show - S02E05.mkv"),
+        "{path}"
+    );
 }
 
 #[tokio::test]

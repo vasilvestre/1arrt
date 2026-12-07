@@ -110,117 +110,7 @@ pub async fn run_with_progress(
                 continue;
             }
 
-            // determine kind from path heuristics
-            let kind = classify(path);
-            let title = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let id = MediaItem::stable_id(&path.to_string_lossy());
-            let item = MediaItem {
-                id,
-                kind,
-                title: title.clone(),
-                year: None,
-                path: path.to_path_buf(),
-                size,
-                mtime,
-                content_hash: None,
-                metadata_json: None,
-            };
-
-            sqlx::query(
-                "INSERT INTO media_items (id, kind, title, year, path, size, mtime, content_hash, metadata_json)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(path) DO UPDATE SET
-                   id=excluded.id, kind=excluded.kind, title=excluded.title, year=excluded.year,
-                   size=excluded.size, mtime=excluded.mtime, content_hash=excluded.content_hash,
-                   metadata_json=COALESCE(excluded.metadata_json, media_items.metadata_json), updated_at=datetime('now')",
-            )
-            .bind(item.id.to_string())
-            .bind(format!("{:?}", item.kind))
-            .bind(&item.title)
-            .bind(item.year)
-            .bind(item.path.to_string_lossy().to_string())
-            .bind(item.size as i64)
-            .bind(item.mtime.to_rfc3339())
-            .bind(&item.content_hash)
-            .bind(&item.metadata_json)
-            .execute(pool)
-            .await
-            .map_err(|e| Error::Db(e.to_string()))?;
-
-            if matches!(item.kind, MediaKind::Series | MediaKind::Anime)
-                && let Some((season, episode)) = parse_episode_number(&item.title)
-            {
-                let parent = path.parent().unwrap_or(path);
-                let series_id = MediaItem::stable_id(&parent.to_string_lossy()).to_string();
-                let episode_id = MediaItem::stable_id(&format!("{}:{}", series_id, item.title));
-                let _ = sqlx::query(
-                    "INSERT INTO episodes (id, series_id, season, episode, title, path)
-                     VALUES (?, ?, ?, ?, ?, ?)
-                     ON CONFLICT(id) DO UPDATE SET
-                       series_id=excluded.series_id, season=excluded.season,
-                       episode=excluded.episode, title=excluded.title",
-                )
-                .bind(episode_id.to_string())
-                .bind(series_id)
-                .bind(season)
-                .bind(episode)
-                .bind(&item.title)
-                .bind(item.path.to_string_lossy().to_string())
-                .execute(pool)
-                .await;
-            }
-            let nfo_name = if matches!(item.kind, MediaKind::Series | MediaKind::Anime) {
-                "tvshow.nfo"
-            } else {
-                "movie.nfo"
-            };
-            let nfo_path = path.parent().unwrap_or(path).join(nfo_name);
-            if let Ok(xml) = std::fs::read_to_string(&nfo_path) {
-                let meta = crate::media::nfo::parse(&xml);
-                for genre in &meta.genres {
-                    let _ = sqlx::query("INSERT OR IGNORE INTO genres (name) VALUES (?)")
-                        .bind(genre)
-                        .execute(pool)
-                        .await;
-                    if let Ok(Some(id)) =
-                        sqlx::query_scalar::<_, i64>("SELECT id FROM genres WHERE name = ?")
-                            .bind(genre)
-                            .fetch_optional(pool)
-                            .await
-                    {
-                        let _ = sqlx::query(
-                            "INSERT OR IGNORE INTO item_genres (item_id, genre_id) VALUES (?, ?)",
-                        )
-                        .bind(item.id.to_string())
-                        .bind(id)
-                        .execute(pool)
-                        .await;
-                    }
-                }
-                for person in &meta.people {
-                    let _ = sqlx::query("INSERT OR IGNORE INTO persons (name) VALUES (?)")
-                        .bind(person)
-                        .execute(pool)
-                        .await;
-                    if let Ok(Some(id)) =
-                        sqlx::query_scalar::<_, i64>("SELECT id FROM persons WHERE name = ?")
-                            .bind(person)
-                            .fetch_optional(pool)
-                            .await
-                    {
-                        let _ = sqlx::query(
-                            "INSERT OR IGNORE INTO item_persons (item_id, person_id, role) VALUES (?, ?, 'actor')",
-                        )
-                        .bind(item.id.to_string())
-                        .bind(id)
-                        .execute(pool)
-                        .await;
-                    }
-                }
-            }
+            index_file(pool, path, size, mtime).await?;
             files_changed += 1;
         }
 
@@ -267,6 +157,128 @@ fn classify(path: &Path) -> MediaKind {
     } else {
         MediaKind::Movie
     }
+}
+
+/// Record one media file: its library item, its episode row for series, and the
+/// genres and people of a neighbouring NFO. The scan and the importer share it.
+pub async fn index_file(
+    pool: &SqlitePool,
+    path: &Path,
+    size: u64,
+    mtime: chrono::DateTime<Utc>,
+) -> Result<(), Error> {
+    // determine kind from path heuristics
+    let kind = classify(path);
+    let title = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let id = MediaItem::stable_id(&path.to_string_lossy());
+    let item = MediaItem {
+        id,
+        kind,
+        title: title.clone(),
+        year: None,
+        path: path.to_path_buf(),
+        size,
+        mtime,
+        content_hash: None,
+        metadata_json: None,
+    };
+
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime, content_hash, metadata_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(path) DO UPDATE SET
+           id=excluded.id, kind=excluded.kind, title=excluded.title, year=excluded.year,
+           size=excluded.size, mtime=excluded.mtime, content_hash=excluded.content_hash,
+           metadata_json=COALESCE(excluded.metadata_json, media_items.metadata_json), updated_at=datetime('now')",
+    )
+    .bind(item.id.to_string())
+    .bind(format!("{:?}", item.kind))
+    .bind(&item.title)
+    .bind(item.year)
+    .bind(item.path.to_string_lossy().to_string())
+    .bind(item.size as i64)
+    .bind(item.mtime.to_rfc3339())
+    .bind(&item.content_hash)
+    .bind(&item.metadata_json)
+    .execute(pool)
+    .await
+    .map_err(|e| Error::Db(e.to_string()))?;
+
+    if matches!(item.kind, MediaKind::Series | MediaKind::Anime)
+        && let Some((season, episode)) = parse_episode_number(&item.title)
+    {
+        let parent = path.parent().unwrap_or(path);
+        let series_id = MediaItem::stable_id(&parent.to_string_lossy()).to_string();
+        let episode_id = MediaItem::stable_id(&format!("{}:{}", series_id, item.title));
+        let _ = sqlx::query(
+            "INSERT INTO episodes (id, series_id, season, episode, title, path)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               series_id=excluded.series_id, season=excluded.season,
+               episode=excluded.episode, title=excluded.title",
+        )
+        .bind(episode_id.to_string())
+        .bind(series_id)
+        .bind(season)
+        .bind(episode)
+        .bind(&item.title)
+        .bind(item.path.to_string_lossy().to_string())
+        .execute(pool)
+        .await;
+    }
+    let nfo_name = if matches!(item.kind, MediaKind::Series | MediaKind::Anime) {
+        "tvshow.nfo"
+    } else {
+        "movie.nfo"
+    };
+    let nfo_path = path.parent().unwrap_or(path).join(nfo_name);
+    if let Ok(xml) = std::fs::read_to_string(&nfo_path) {
+        let meta = crate::media::nfo::parse(&xml);
+        for genre in &meta.genres {
+            let _ = sqlx::query("INSERT OR IGNORE INTO genres (name) VALUES (?)")
+                .bind(genre)
+                .execute(pool)
+                .await;
+            if let Ok(Some(id)) =
+                sqlx::query_scalar::<_, i64>("SELECT id FROM genres WHERE name = ?")
+                    .bind(genre)
+                    .fetch_optional(pool)
+                    .await
+            {
+                let _ = sqlx::query(
+                    "INSERT OR IGNORE INTO item_genres (item_id, genre_id) VALUES (?, ?)",
+                )
+                .bind(item.id.to_string())
+                .bind(id)
+                .execute(pool)
+                .await;
+            }
+        }
+        for person in &meta.people {
+            let _ = sqlx::query("INSERT OR IGNORE INTO persons (name) VALUES (?)")
+                .bind(person)
+                .execute(pool)
+                .await;
+            if let Ok(Some(id)) =
+                sqlx::query_scalar::<_, i64>("SELECT id FROM persons WHERE name = ?")
+                    .bind(person)
+                    .fetch_optional(pool)
+                    .await
+            {
+                let _ = sqlx::query(
+                    "INSERT OR IGNORE INTO item_persons (item_id, person_id, role) VALUES (?, ?, 'actor')",
+                )
+                .bind(item.id.to_string())
+                .bind(id)
+                .execute(pool)
+                .await;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Parse `S01E02` (case-insensitive) from a filename stem.
