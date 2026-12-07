@@ -28,10 +28,11 @@ pub fn section_title(kit: &Kit, title: impl Into<String>) -> El {
 pub fn empty_state(kit: &Kit, title: impl Into<String>, message: impl Into<String>) -> El {
     col()
         .w_full()
-        .padding(t::SPACE_4)
+        .py(40.0)
+        .px(t::SPACE_4)
         .gap(t::SPACE_1)
         .center()
-        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
         .radius(kit.radius.lg)
         .child(text(title).font(kit.ty.body_medium).color(kit.c.text_base))
         .child(text(message).font(kit.ty.small).color(kit.c.text_muted))

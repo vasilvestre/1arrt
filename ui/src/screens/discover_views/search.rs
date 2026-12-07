@@ -66,6 +66,20 @@ fn empty_state(kit: &Kit) -> El {
         )
 }
 
+/// Search releases for the current input text. An empty box searches the sample query,
+/// so the screen always has something to show on first open.
+pub fn run(state: &mut State) {
+    let q = if state.search_edit.text.trim().is_empty() {
+        "sample".to_string()
+    } else {
+        state.search_edit.text.clone()
+    };
+    state.status = format!("searching {q}...");
+    crate::client::spawn_get(&format!("search?q={}", urlencode(&q)), |s, body| {
+        crate::responses::apply_search_results(s, &body);
+    });
+}
+
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
     let input = TextInput::new(&state.search_edit)
@@ -76,17 +90,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .build(kit);
     let search_button = Button::new("Search")
         .variant(ButtonVariant::Submit)
-        .on_press(|s: &mut State| {
-            let q = if s.search_edit.text.trim().is_empty() {
-                "sample".to_string()
-            } else {
-                s.search_edit.text.clone()
-            };
-            s.status = format!("searching {q}...");
-            crate::client::spawn_get(&format!("search?q={}", urlencode(&q)), |s, body| {
-                crate::responses::apply_search_results(s, &body);
-            });
-        })
+        .on_press(run)
         .build(kit);
 
     let bar = row()

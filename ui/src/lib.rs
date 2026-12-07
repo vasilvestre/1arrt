@@ -13,8 +13,11 @@ pub mod screens;
 pub mod theme;
 
 use client::Client;
-use rune::{Cx, El, ScrollSpec, TextEdit, col, row, text};
-use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
+use rune::{Cx, El, ScrollSpec, TextEdit, col, icon, row, text};
+use rune_kit::{
+    IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, SegmentedControl, Sidebar,
+    SidebarRow, SidebarSection, TextInput, Toolbar, root,
+};
 use screens::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use theme::tokens;
@@ -116,6 +119,8 @@ pub struct Caps {
     pub rrffmpeg: bool,
     /// A TMDB key is set: posters and title searches can be asked for.
     pub tmdb: bool,
+    /// A TVDB key is set: an alternate to TMDB, selectable per kind.
+    pub tvdb: bool,
 }
 
 impl Default for Caps {
@@ -129,6 +134,7 @@ impl Default for Caps {
             rrffmpeg: true,
             // Off until the server says so: posters would only answer errors.
             tmdb: false,
+            tvdb: false,
         }
     }
 }
@@ -759,6 +765,10 @@ pub struct State {
     pub ui_theme: String,
     pub ui_dark: bool,
     pub ui_layout: String,
+    /// Which sidebar groups are expanded, in `nav_groups` order.
+    pub nav_open: [bool; 3],
+    /// The account menu under the toolbar's profile chip.
+    pub profile_open: bool,
     /// "full" shows Watch and Manage with a toggle; "admin" hides Watch entirely, for a
     /// server whose viewers play through a real Jellyfin client instead of this one.
     pub ui_mode: String,
@@ -796,6 +806,8 @@ pub struct State {
     pub wanted: Vec<LibraryItem>,
     /// Missing episodes of the series currently open on the Seasons screen.
     pub missing_episodes: Vec<MissingSeason>,
+    /// TMDB synopsis of the item or series currently open, if TMDB matched one.
+    pub overview: Option<String>,
     pub calendar_items: Vec<LibraryItem>,
     pub subtitles: Vec<String>,
     pub subtitle_query: TextEdit,
@@ -844,6 +856,9 @@ pub struct State {
     pub qbit_category: TextEdit,
     pub completed_dir: TextEdit,
     pub tmdb_key: TextEdit,
+    pub tvdb_key: TextEdit,
+    /// Which provider matches anime: "tmdb" or "tvdb".
+    pub anime_metadata_source: String,
     pub server_name: TextEdit,
     pub server_slogan: TextEdit,
     pub login_disclaimer: TextEdit,
@@ -942,6 +957,8 @@ impl Default for State {
             ui_theme: theme::DEFAULT_THEME.to_string(),
             ui_dark: true,
             ui_layout: crate::theme::DEFAULT_LAYOUT.to_string(),
+            nav_open: [true; 3],
+            profile_open: false,
             ui_mode: crate::theme::DEFAULT_MODE.to_string(),
             client: Client::default(),
             seq: std::sync::atomic::AtomicU64::new(0),
@@ -968,6 +985,7 @@ impl Default for State {
             latest: Vec::new(),
             wanted: Vec::new(),
             missing_episodes: Vec::new(),
+            overview: None,
             calendar_items: Vec::new(),
             subtitles: Vec::new(),
             subtitle_query: TextEdit::new(""),
@@ -1026,6 +1044,8 @@ impl Default for State {
             qbit_category: TextEdit::new(""),
             completed_dir: TextEdit::new(""),
             tmdb_key: TextEdit::new(""),
+            tvdb_key: TextEdit::new(""),
+            anime_metadata_source: "tmdb".to_string(),
             server_name: TextEdit::new(""),
             server_slogan: TextEdit::new(""),
             login_disclaimer: TextEdit::new(""),
@@ -1205,6 +1225,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .padding(tokens::SPACE_4)
         .fill(kit.c.bg_base)
+        .items_center()
         .role("main")
         .label("Content")
         .scroll(ScrollSpec::default());
@@ -1216,112 +1237,217 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let main = main.child(content);
 
     match area {
-        Area::Watch => col()
-            .w_full()
-            .h_full()
-            .child(watch_navbar(&kit, state))
-            .child(main),
-        Area::Manage => row()
-            .w_full()
-            .h_full()
-            .child(manage_sidebar(&kit, state))
-            .child(main),
+        Area::Watch => {
+            let mut layer = Vec::new();
+            let bar = watch_toolbar(&kit, state, &mut layer);
+            root(col().w_full().h_full().child(bar).child(main), layer)
+        }
+        Area::Manage => {
+            let mut layer = Vec::new();
+            let bar = manage_toolbar(&kit, state, &mut layer);
+            root(
+                row()
+                    .w_full()
+                    .h_full()
+                    .child(manage_sidebar(&kit, state))
+                    .child(col().w_full().h_full().grow(1.0).child(bar).child(main)),
+                layer,
+            )
+        }
     }
 }
 
-/// Home and every library category share this top bar instead of sidebar entries of
-/// their own, so jumping straight to Movies or Series never feels like leaving for a
-/// different screen, and never needs a scroll past Home's own shelves first. The menu
-/// icon leads into Manage, which carries the server's full navigation (see
-/// [`manage_sidebar`]) — the only way back to it, so it always shows here.
-fn watch_navbar(kit: &Kit, state: &State) -> El {
-    let home = Button::new("Home")
-        .variant(if state.screen == Screen::Home {
-            ButtonVariant::Contrast
-        } else {
-            ButtonVariant::Ghost
+/// Watch keeps the player-first chrome: one slim toolbar holding the Home/library
+/// switch, the door back into Manage and the account menu, so posters own the page.
+fn watch_toolbar(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
+    let mut labels: Vec<&str> = vec!["Home"];
+    labels.extend(catalog::KINDS.iter().copied());
+    let selected = if state.screen == Screen::Home {
+        0
+    } else {
+        catalog::KINDS
+            .iter()
+            .position(|kind| *kind == state.library_filter)
+            .map_or(0, |index| index + 1)
+    };
+    let kinds = SegmentedControl::new(&labels, Some(selected))
+        .fit()
+        .on_pick(|s: &mut State, index, _| {
+            if index == 0 {
+                s.screen = Screen::Home;
+            } else if let Some(kind) = catalog::KINDS.get(index - 1) {
+                s.library_filter = kind.to_string();
+                s.screen = Screen::Library;
+            }
         })
-        .on_press(|s: &mut State| s.screen = Screen::Home)
         .build(kit);
-    let mut bar = row()
-        .w_full()
-        .items_center()
-        .gap(tokens::SPACE_2)
-        .padding(tokens::SPACE_2)
-        .fill(kit.c.layer_01)
-        .role("navigation")
-        .label("Main navigation")
-        .child(
-            IconButton::new(&icons::MENU)
-                .variant(IconButtonVariant::Ghost)
-                .label("Menu")
-                .on_press(|s: &mut State| s.screen = Screen::Settings)
-                .build(kit),
-        )
-        .child(
-            text("onerarrt".to_string())
-                .font(kit.ty.body_medium)
-                .color(kit.c.text_base),
-        )
-        .child(home);
-    for kind in catalog::KINDS {
-        let active = state.screen == Screen::Library && state.library_filter == kind;
-        bar = bar.child(
-            Button::new(kind)
-                .variant(if active {
-                    ButtonVariant::Contrast
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .on_press(move |s: &mut State| {
-                    s.library_filter = kind.to_string();
-                    s.screen = Screen::Library;
-                })
-                .build(kit),
-        );
-    }
-    bar
+    let mut bar = Toolbar::new()
+        .center(kinds)
+        .trailing(account_menu(kit, state, layer));
+    // The old menu icon was the only way back to Manage, so it always shows, even in
+    // admin-only mode where the sidebar does not.
+    bar = bar.leading(
+        IconButton::new(&icons::SLIDERS)
+            .variant(IconButtonVariant::Ghost)
+            .label("Manage library")
+            .on_press(|s: &mut State| s.screen = Screen::Discover)
+            .build(kit),
+    );
+    bar_with_edge(kit, bar.build(kit))
 }
 
-/// The admin sidebar: every Manage nav group, and a toggle back to Watch when the
-/// server also watches here (hidden in admin-only mode, since Watch is unreachable from
-/// normal nav then).
-fn manage_sidebar(kit: &Kit, state: &State) -> El {
-    let brand = col()
-        .gap(2.0)
-        .child(
-            text("onerarrt".to_string())
-                .font(kit.ty.body_medium)
-                .color(kit.c.text_base),
-        )
-        .child(
-            text("media server".to_string())
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
+/// A toolbar band sitting on the page rather than in it: one elevation step up, closed by a
+/// hairline, so the canvas stops looking like the content's own background.
+fn bar_with_edge(kit: &Kit, bar: El) -> El {
+    col()
+        .w_full()
+        .child(bar.fill(kit.c.layer_01))
+        .child(row().w_full().h(1.0).fill(kit.c.border_muted))
+}
+
+/// The account chip both toolbars share: layout, appearance, and the way into Settings.
+fn account_menu(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
+    let trigger = IconButton::new(&icons::USER)
+        .variant(IconButtonVariant::Ghost)
+        .label("Account")
+        .expanded(state.profile_open)
+        .on_press(|s: &mut State| s.profile_open = !s.profile_open)
+        .build(kit);
+    let mut menu = Menu::new("account")
+        .label("Account")
+        .trigger(trigger)
+        .placement(Placement::BottomEnd)
+        .open(state.profile_open)
+        .on_close(|s: &mut State| s.profile_open = false)
+        .group_label("Layout");
+    for name in theme::LAYOUTS {
+        menu = menu.item(
+            MenuItem::new(name)
+                .checked(state.ui_layout == name)
+                .on_select(move |s: &mut State| s.ui_layout = name.to_string()),
         );
-    let mut header = row().w_full().items_center().child(brand.grow(1.0));
+    }
+    menu = menu.separator().group_label("Appearance");
+    for (label, dark) in [("Dark", true), ("Light", false)] {
+        menu = menu.item(
+            MenuItem::new(label)
+                .checked(state.ui_dark == dark)
+                .on_select(move |s: &mut State| s.ui_dark = dark),
+        );
+    }
+    menu.separator()
+        .item(
+            MenuItem::new("Settings")
+                .icon(&icons::SLIDERS)
+                .on_select(|s: &mut State| s.screen = Screen::Settings),
+        )
+        .build(kit, layer)
+}
+
+/// The Manage toolbar: release search in the middle, account menu on the right.
+fn manage_toolbar(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
+    let search = TextInput::new(&state.search_edit)
+        .on_edit(|s: &mut State| &mut s.search_edit)
+        .placeholder(i18n::t(state.lang, "Search releases"))
+        .leading_icon(&icons::SEARCH)
+        .plain()
+        .width(Some(420.0))
+        .on_submit(|s: &mut State, _| {
+            s.screen = Screen::Search;
+            search::run(s);
+        })
+        .build(kit);
+    let bar = Toolbar::new()
+        .center(search)
+        .trailing(account_menu(kit, state, layer))
+        .build(kit);
+    bar_with_edge(kit, bar)
+}
+
+/// The admin sidebar: rune-kit's own furniture, so groups, icons, the active row and
+/// collapsing behave the same as every other rune surface. The footer switches back to
+/// Watch when the server also watches here (hidden in admin-only mode, since Watch is
+/// unreachable from normal nav then).
+fn manage_sidebar(kit: &Kit, state: &State) -> El {
+    let mut sidebar = Sidebar::new()
+        .label("Main navigation")
+        .inset(10.0)
+        .row_gap(2.0)
+        .header(sidebar_brand(kit));
+    for (index, (title, items)) in nav_groups().iter().enumerate() {
+        let open = state.nav_open.get(index).copied().unwrap_or(true);
+        sidebar = sidebar.section(
+            SidebarSection::new(*title)
+                .collapsed(!open)
+                .on_toggle(move |s: &mut State, _| {
+                    if let Some(open) = s.nav_open.get_mut(index) {
+                        *open = !*open;
+                    }
+                })
+                .rows(
+                    items
+                        .iter()
+                        .filter(|item| state.available(item.1))
+                        .map(|item| nav_row(kit, state, item.0, item.1)),
+                ),
+        );
+    }
     if state.ui_mode == "full" {
-        header = header.child(
-            IconButton::new(&icons::PLAY)
-                .variant(IconButtonVariant::Ghost)
-                .label("Switch to Watch")
-                .on_press(|s: &mut State| s.screen = Screen::Home)
+        sidebar = sidebar.footer(
+            SidebarRow::new("Watch")
+                .icon(&icons::PLAY)
+                .on_select(|s: &mut State, _| s.screen = Screen::Home)
                 .build(kit),
         );
     }
-    let mut sidebar = col()
+    col()
         .w(tokens::SIDEBAR_W)
         .h_full()
-        .padding(tokens::SPACE_2)
-        .gap(tokens::SPACE_1)
         .fill(kit.c.layer_01)
-        .role("navigation")
-        .label("Main navigation")
-        .child(header);
-    for (title, items) in nav_groups() {
-        sidebar = sidebar.child(nav_group(kit, state, title, items));
+        .child(sidebar.build(kit))
+}
+
+fn sidebar_brand(kit: &Kit) -> El {
+    row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(icon(&icons::PLAY, 16.0).color(kit.c.bg_accent))
+        .child(
+            text("onerarrt".to_string())
+                .font(kit.ty.body_medium)
+                .color(kit.c.text_base),
+        )
+}
+
+fn nav_row(kit: &Kit, state: &State, label: &'static str, screen: Screen) -> El {
+    SidebarRow::new(i18n::t(state.lang, label))
+        .icon(nav_icon(screen))
+        .selected(state.screen == screen)
+        .on_select(move |s: &mut State, _| s.screen = screen)
+        .build(kit)
+}
+
+fn nav_icon(screen: Screen) -> &'static rune::Icon {
+    match screen {
+        Screen::Home => &icons::HOME,
+        Screen::ItemDetail | Screen::Library => &icons::FILM,
+        Screen::Seasons => &icons::SERIES,
+        Screen::Search => &icons::SEARCH,
+        Screen::Discover => &icons::COMPASS,
+        Screen::Calendar => &icons::CALENDAR,
+        Screen::Wanted => &icons::MAGNET,
+        Screen::Subtitles => &icons::SUBTITLES,
+        Screen::Collections => &icons::STACK,
+        Screen::Studios => &icons::BUILDING,
+        Screen::ImportLists => &icons::LIST,
+        Screen::Downloads => &icons::DOWNLOAD,
+        Screen::Requests => &icons::INBOX,
+        Screen::Tasks => &icons::CHECKLIST,
+        Screen::History => &icons::CLOCK,
+        Screen::Settings | Screen::Setup => &icons::SLIDERS,
+        Screen::Login => &icons::USER,
     }
-    sidebar
 }
 
 /// Nav groups for the Manage sidebar. Watch has no sidebar of its own: see
@@ -1357,37 +1483,6 @@ fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 3] {
             ],
         ),
     ]
-}
-
-fn nav_group(kit: &Kit, state: &State, title: &str, items: &[(&str, Screen)]) -> El {
-    let visible: Vec<(&str, Screen)> = items
-        .iter()
-        .copied()
-        .filter(|(_, screen)| state.available(*screen))
-        .collect();
-    if visible.is_empty() {
-        return col().w_full();
-    }
-    let mut group = col().gap(6.0).w_full().mt(tokens::SPACE_2).child(
-        text(i18n::t(state.lang, title).to_uppercase())
-            .font(kit.ty.small)
-            .color(kit.c.text_faint),
-    );
-    for (label, screen) in visible {
-        let label = i18n::t(state.lang, label);
-        let variant = if state.screen == screen {
-            ButtonVariant::Contrast
-        } else {
-            ButtonVariant::Ghost
-        };
-        let button = Button::new(label)
-            .variant(variant)
-            .on_press(move |s: &mut State| s.screen = screen)
-            .build(kit)
-            .w_full();
-        group = group.child(button);
-    }
-    group
 }
 
 fn page_title(s: Screen) -> &'static str {
@@ -1718,6 +1813,9 @@ pub fn load_all() {
         if s.caps.media {
             crate::client::spawn_get("settings/transcode", |s, body| {
                 crate::screens::settings::apply_transcode(s, &body);
+            });
+            crate::client::spawn_get("settings/metadata", |s, body| {
+                crate::responses::apply_metadata_settings(s, &body);
             });
         }
         if !s.caps.arr {

@@ -8,11 +8,12 @@
 
 use onerarrt_ui::theme::{self, tokens};
 use onerarrt_ui::{components, icons};
-use rune::{Cx, El, ScrollSpec, TextEdit, col, row};
+use rune::{Cx, El, ScrollSpec, TextEdit, col, icon, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Card, ControlSize, Divider, Field, IconButton,
     IconButtonVariant, Kit, Menu, MenuEntry, MenuItem, Placement, Progress, SegmentedControl,
-    Select, SelectAppearance, Slider, TextInput, root,
+    Select, SelectAppearance, Sidebar, SidebarRow, SidebarSection, Slider, TextInput, Toolbar,
+    root,
 };
 
 struct State {
@@ -20,6 +21,7 @@ struct State {
     view_mode: usize,
     menu_open: bool,
     submenu_open: bool,
+    shell_nav_open: bool,
     theme: &'static str,
     dark: bool,
 }
@@ -31,6 +33,7 @@ impl Default for State {
             view_mode: 0,
             menu_open: false,
             submenu_open: false,
+            shell_nav_open: true,
             theme: theme::DEFAULT_THEME,
             dark: true,
         }
@@ -115,6 +118,85 @@ fn player_icons(kit: &Kit) -> El {
         );
     }
     group
+}
+
+/// The app shell furniture: sidebar with collapsible groups, toolbar with search and the
+/// account chip. Every screen sits inside it, so its look belongs here too.
+fn shell_story(state: &State, kit: &Kit) -> El {
+    let rows = [
+        ("Discover", &icons::COMPASS),
+        ("Requests", &icons::INBOX),
+        ("Downloads", &icons::DOWNLOAD),
+    ]
+    .into_iter()
+    .map(|(label, glyph)| {
+        SidebarRow::new(label)
+            .icon(glyph)
+            .selected(label == "Discover")
+            .build(kit)
+    })
+    .collect::<Vec<_>>();
+    let sidebar = Sidebar::new()
+        .label("Navigation")
+        .inset(10.0)
+        .row_gap(2.0)
+        .header(
+            row()
+                .items_center()
+                .gap(8.0)
+                .child(icon(&icons::PLAY, 16.0).color(kit.c.bg_accent))
+                .child(
+                    text("onerarrt".to_string())
+                        .font(kit.ty.body_medium)
+                        .color(kit.c.text_base),
+                ),
+        )
+        .section(
+            SidebarSection::new("Get media")
+                .collapsed(!state.shell_nav_open)
+                .on_toggle(|s: &mut State, _| s.shell_nav_open = !s.shell_nav_open)
+                .rows(rows),
+        )
+        .footer(SidebarRow::new("Watch").icon(&icons::PLAY).build(kit))
+        .build(kit);
+    let toolbar = Toolbar::new()
+        .center(
+            TextInput::new(&state.name)
+                .on_edit(|s: &mut State| &mut s.name)
+                .placeholder("Search releases")
+                .leading_icon(&icons::SEARCH)
+                .plain()
+                .width(Some(320.0))
+                .build(kit),
+        )
+        .trailing(
+            IconButton::new(&icons::USER)
+                .variant(IconButtonVariant::Ghost)
+                .label("Account")
+                .build(kit),
+        )
+        .build(kit);
+    row()
+        .w_full()
+        .h(240.0)
+        .radius(kit.radius.lg)
+        .border(1.0, kit.c.border_muted)
+        .child(col().w(200.0).h_full().fill(kit.c.layer_01).child(sidebar))
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .grow(1.0)
+                .fill(kit.c.bg_base)
+                .child(toolbar)
+                .child(
+                    col().w_full().grow(1.0).padding(16.0).child(
+                        text("Screen content".to_string())
+                            .font(kit.ty.small)
+                            .color(kit.c.text_muted),
+                    ),
+                ),
+        )
 }
 
 /// An icon button opening a menu of checked choices in a submenu, as the player's gear does.
@@ -269,6 +351,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .child(story(&kit, "Badges", badge_row(&kit)))
         .child(story(&kit, "Player icons", player_icons(&kit)))
         .child(story(&kit, "Gear menu", gear_menu(state, &kit, &mut layer)))
+        .child(story(&kit, "Shell", shell_story(state, &kit)))
         .child(story(&kit, "Fields", fields))
         .child(story(&kit, "Progress", progress))
         .child(story(&kit, "Segmented control", segmented))
