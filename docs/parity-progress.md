@@ -161,6 +161,9 @@ Last updated: 2026-12-07.
 | Approval workflow | Done | approve/decline + Seerr + tests |
 | Request from the library search | Done | Library search also asks TMDB once typing pauses; titles not on disk show their poster and a Request button (request + approve) + e2e |
 | Quotas | Done | table + API + enforcement + test |
+| Request quality/4K dimension | Done | `quality_profile_id` + `is_4k` columns + Seerr `qualityProfileId`/`is4k` + test |
+| Per-user request permissions | Done | `can_request`, `can_request_4k`, `max_quality_profile_id` in user settings, enforced on create + test |
+| Auto-approval | Done | `auto_approve` / `auto_approve_4k` in `/settings/requests`, auto-approved requests get `approved` + audit + test |
 | Discovery (trending/popular) | Done | `/api/v1/discover` trending/popular + test |
 | Availability status | Done | Seerr `/media` status codes + test |
 | Notifications | Done | table + CRUD + dispatch + Settings UI + test |
