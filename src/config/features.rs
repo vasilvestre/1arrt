@@ -16,8 +16,11 @@ pub const RRFFMPEG: &str = "rrffmpeg";
 /// Runtime WASM notification-formatter plugins (see docs/interop.md §4.4).
 pub const PLUGINS: &str = "plugins";
 
+/// Inbound webhooks for download-client completion.
+pub const WEBHOOKS_IN: &str = "webhooks_in";
+
 /// All feature names in a stable order.
-pub const ALL: &[&str] = &[MEDIA, ARR, PLATFORM, RRFFMPEG, PLUGINS];
+pub const ALL: &[&str] = &[MEDIA, ARR, PLATFORM, RRFFMPEG, PLUGINS, WEBHOOKS_IN];
 
 /// Normalize a user-facing feature name to its canonical name.
 pub fn canonical(name: &str) -> Option<&'static str> {
@@ -27,6 +30,7 @@ pub fn canonical(name: &str) -> Option<&'static str> {
         "platform" | "platforms" | "jellyfin" | "emby" | "media-platform" => Some(PLATFORM),
         "rrffmpeg" | "remote-ffmpeg" | "remote-gpu" | "gpu-worker" => Some(RRFFMPEG),
         "plugins" | "plugin" | "wasm-plugins" => Some(PLUGINS),
+        "webhooks_in" | "webhooks-in" | "inbound-webhooks" => Some(WEBHOOKS_IN),
         "all" | "full" => None, // handled by caller
         _ => None,
     }
@@ -44,6 +48,7 @@ pub fn compiled(name: &str) -> bool {
         PLATFORM => cfg!(feature = "platform"),
         RRFFMPEG => cfg!(feature = "rrffmpeg"),
         PLUGINS => cfg!(feature = "plugins"),
+        WEBHOOKS_IN => cfg!(feature = "webhooks_in"),
         _ => false,
     }
 }

@@ -225,6 +225,7 @@ Last updated: 2026-12-07.
 | In-app log viewer | Done | bounded redacted tracing buffer + admin-only `/api/v1/debug/logs` with `level`/`tail` + Settings > Operations + tests |
 | Rate limiting/lockout | Done | per-IP 300 req/min middleware + unit test |
 | Metrics | Done | /metrics + tests |
+| Inbound webhooks (download client completion) | Done | `webhooks_in` feature flag (implies `arr`); `POST /api/v1/webhooks/download/{client_id}` + per-client token issued once on creation + test |
 
 ## 14. Interoperability (docs/interop.md)
 

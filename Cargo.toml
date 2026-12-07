@@ -127,8 +127,12 @@ rrffmpeg = ["media"]
 # `platform`, which provides the API router the admin plugin endpoints
 # mount on.
 plugins = ["platform", "dep:wasmtime"]
+# Inbound webhooks: a per-download-client token lets the client (qBittorrent, etc.)
+# POST its completion event to trigger the same import-scan path the poller calls,
+# instead of only polling. Implies `arr`, since it feeds the *arr import pipeline.
+webhooks_in = ["arr"]
 # Everything.
-full = ["media", "arr", "platform", "rrffmpeg", "plugins"]
+full = ["media", "arr", "platform", "rrffmpeg", "plugins", "webhooks_in"]
 profiling = []
 # Use jemalloc instead of the system allocator. Cross-thread frees (values built
 # in one Tokio task and dropped in another) contend on the glibc arena lock.

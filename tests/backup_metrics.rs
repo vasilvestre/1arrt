@@ -227,6 +227,7 @@ async fn capabilities_match_the_compiled_features() {
         ("arr", cfg!(feature = "arr")),
         ("platform", cfg!(feature = "platform")),
         ("rrffmpeg", cfg!(feature = "rrffmpeg")),
+        ("webhooks_in", cfg!(feature = "webhooks_in")),
     ];
     for (name, compiled) in expected {
         assert_eq!(

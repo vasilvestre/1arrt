@@ -274,6 +274,7 @@ pub(crate) async fn capabilities(State(s): State<AppState>) -> Json<serde_json::
             "platform": crate::features::enabled(crate::features::PLATFORM),
             "rrffmpeg": crate::features::enabled(crate::features::RRFFMPEG),
             "plugins": crate::features::enabled(crate::features::PLUGINS),
+            "webhooks_in": crate::features::enabled(crate::features::WEBHOOKS_IN),
         },
         "tmdb_configured": tmdb_configured,
         "download_client_configured": download_client_configured,

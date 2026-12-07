@@ -33,6 +33,86 @@ pub(crate) async fn scan_imports(
     )))
 }
 
+/// Inbound webhook: a download client (qBittorrent, etc.) POSTs here when a
+/// download finishes, instead of waiting for [`spawn_pipeline`]'s poll. Scoped to
+/// one configured client by `client_id` (the client's `name`) and authenticated
+/// with that client's `webhook_token`, so one client's token cannot trigger a
+/// scan on another client's behalf (not that it would matter here, since the
+/// scan always covers the whole `completed_downloads` folder) and a stranger
+/// cannot trigger import scans at all. Runs the exact same
+/// [`crate::download::pipeline::import_completed`] path [`scan_imports`] does.
+#[cfg(feature = "webhooks_in")]
+pub(crate) async fn download_webhook(
+    State(s): State<AppState>,
+    Path(client_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let token = headers
+        .get("x-webhook-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| query.get("token").cloned())
+        .unwrap_or_default();
+    let pool = db_pool(&s)?;
+    verify_webhook_token(pool, &client_id, &token).await?;
+    let library = library(&s).ok_or_else(|| {
+        ApiError::bad_request(
+            "completed downloads folder is not set (Settings, or completed_downloads in config.toml)",
+        )
+    })?;
+    if !library.completed.exists() {
+        return Err(ApiError::not_found(format!(
+            "completed_downloads path not found: {}",
+            library.completed.display()
+        )));
+    }
+    let only = query.get("name").cloned();
+    let reports =
+        crate::download::pipeline::import_completed(pool, &library, only.as_deref()).await;
+    Ok(Json(json!(
+        reports
+            .iter()
+            .map(|r| json!({
+                "source": r.source,
+                "destination": r.destination,
+                "status": format!("{:?}", r.status),
+                "reason": r.reason,
+            }))
+            .collect::<Vec<_>>()
+    )))
+}
+
+/// Check a webhook's bearer token against the `webhook_token` stored for the
+/// named download client. Rejects a missing token, an unknown client, a client
+/// with no token issued yet, and a mismatched token identically, so the
+/// response never reveals which of those was the case.
+#[cfg(feature = "webhooks_in")]
+async fn verify_webhook_token(
+    pool: &SqlitePool,
+    client_name: &str,
+    token: &str,
+) -> Result<(), ApiError> {
+    if token.is_empty() {
+        return Err(ApiError::unauthorized("missing webhook token"));
+    }
+    let stored: Option<String> =
+        sqlx::query("SELECT webhook_token FROM download_clients WHERE name = ?")
+            .bind(client_name)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+            .and_then(|row| {
+                row.try_get::<Option<String>, _>("webhook_token")
+                    .ok()
+                    .flatten()
+            });
+    match stored {
+        Some(expected) if !expected.is_empty() && expected == token => Ok(()),
+        _ => Err(ApiError::unauthorized("invalid webhook token")),
+    }
+}
+
 pub(crate) async fn list_grabs(
     State(s): State<AppState>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {

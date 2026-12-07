@@ -86,7 +86,7 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 ### 4.3 Webhooks and notifications
 
 - Outbound webhooks (Discord, Telegram, email, ntfy, etc.) for events: grab, import, failure, request, playback. Implemented in `src/web/notifications.rs`.
-- Inbound webhooks for download client completion. **Missing** (this section previously claimed it as done-but-optional; there is no route for it, only polling). Design: a `POST /api/v1/webhooks/download/{client_id}` route, authenticated with a per-client token stored next to the download client's config, that triggers the same import-scan path the poller calls. Behind a planned `webhooks_in` feature flag (implies `arr`), so a build that only polls does not carry the extra route and token storage.
+- Inbound webhooks for download client completion. `POST /api/v1/webhooks/download/{client_id}` (`client_id` is the download client's configured `name`), authenticated with a per-client token issued once, in the response, when the client is added (never echoed back on later reads), triggers the exact same import-scan path (`crate::download::pipeline::import_completed`) the poller calls. Behind the `webhooks_in` feature flag (implies `arr`), so a build that only polls does not carry the extra route and token storage.
 
 ### 4.4 Plugin system (small example)
 
@@ -109,6 +109,10 @@ Smallest useful shape, to keep the surface narrow:
 - One example plugin ships as a test fixture (`tests/plugins.rs`, compiled from WAT): a formatter that prefixes the event JSON, standing in for a one-line Markdown chat string. When a target has a plugin set, `src/web/notifications.rs` sends `{"text": ...}`; on a plugin error it falls back to the default body.
 - Admin surface: `GET/POST /api/v1/plugins` lists loaded plugins and the notification targets, and assigns a plugin per target (`plugin: null` disables it); no marketplace, no auto-update, no permissions model beyond "loaded or not" in v1.
 - Explicitly out of this small example: metadata-provider plugins and subtitle-provider plugins (larger trait surface, deserve their own design once the notification-formatter shape proves out).
+=======
+- Outbound webhooks (Discord, Telegram, email, ntfy, etc.) for events: grab, import, failure, request, playback.
+- Inbound webhooks for download client completion (optional; we also poll). `POST /api/v1/webhooks/download/{client_id}` (`client_id` is the download client's configured `name`), authenticated with a per-client token issued once, in the response, when the client is added (never echoed back on later reads), triggers the exact same import-scan path (`crate::download::pipeline::import_completed`) the poller calls. Behind the `webhooks_in` feature flag (implies `arr`), so a build that only polls does not carry the extra route and token storage.
+>>>>>>> worktree-agent-a2df0374568d67b2c
 
 ## 5. In-process architecture
 
@@ -119,9 +123,9 @@ Smallest useful shape, to keep the surface narrow:
 - No serialization between internal components.
 - Database is the durable event log; in-memory state is derived.
 
-Feature flags (Cargo): `media`, `arr`, `platform`, `rrffmpeg`, `plugins`. Trim builds with `--no-default-features`. The optional `rrffmpeg` flag keeps remote GPU dispatch out of builds that do not need it; set `ONERARRT_FFMPEG=rrffmpeg` at runtime to route transcodes and encoder probes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg). The optional `plugins` flag (implies `platform`) adds the WASM notification-formatter host and its `/api/v1/plugins` endpoints (§4.4).
+Feature flags (Cargo): `media`, `arr`, `platform`, `rrffmpeg`, `plugins`, `webhooks_in`. Trim builds with `--no-default-features`. The optional `rrffmpeg` flag keeps remote GPU dispatch out of builds that do not need it; set `ONERARRT_FFMPEG=rrffmpeg` at runtime to route transcodes and encoder probes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg). The optional `plugins` flag (implies `platform`) adds the WASM notification-formatter host and its `/api/v1/plugins` endpoints (§4.4). The optional `webhooks_in` flag (implies `arr`) adds the inbound download-completion webhook route and its per-client token storage described in 4.3.
 
-Planned, not yet declared in `Cargo.toml` (tracked as gaps 10-12 in `docs/parity-progress.md`): `syncplay` (implies `platform`, §4.1), `webhooks_in` (implies `arr`, §4.3). Each stays out of a trimmed `--no-default-features` build until explicitly requested, same rule as `rrffmpeg`.
+Planned, not yet declared in `Cargo.toml` (tracked as gaps 10-12 in `docs/parity-progress.md`): `syncplay` (implies `platform`, §4.1). It stays out of a trimmed `--no-default-features` build until explicitly requested, same rule as `rrffmpeg`.
 
 ## 6. Replacing features across products
 
