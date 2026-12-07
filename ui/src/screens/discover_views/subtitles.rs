@@ -30,7 +30,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .collect();
             crate::client::spawn_get(
                 &format!("subtitles/search?q={encoded}&lang=en"),
-                |s, body| crate::apply_subtitle_results(s, &body),
+                |s, body| crate::responses::apply_subtitle_results(s, &body),
             );
         })
         .build(kit);

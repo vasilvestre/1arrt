@@ -75,7 +75,7 @@ pub fn view(state: &State, kit: &Kit) -> El {
             .to_string();
             crate::client::spawn_post_json("settings/access", body, |s, resp| {
                 if resp.contains("\"listen\"") {
-                    crate::apply_access(s, &resp);
+                    crate::responses::apply_access(s, &resp);
                     s.status = "Remote access saved.".to_string();
                 } else {
                     s.status = format!("Remote access rejected: {resp}");
@@ -87,7 +87,7 @@ pub fn view(state: &State, kit: &Kit) -> El {
         .variant(ButtonVariant::Outline)
         .on_press(|s: &mut State| {
             crate::client::spawn_post_json("settings/access/reset", "{}".to_string(), |s, resp| {
-                crate::apply_access(s, &resp);
+                crate::responses::apply_access(s, &resp);
                 s.status = "Remote access reset.".to_string();
             });
         })

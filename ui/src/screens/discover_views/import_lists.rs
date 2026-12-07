@@ -35,7 +35,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             crate::client::spawn_post_json("import-lists", body, |s, resp| {
                 s.status = format!("import list: {resp}");
                 crate::client::spawn_get("import-lists", |s, body| {
-                    crate::apply_import_lists(s, &body);
+                    crate::responses::apply_import_lists(s, &body);
                 });
             });
         })

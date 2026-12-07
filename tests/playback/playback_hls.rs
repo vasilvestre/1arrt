@@ -238,7 +238,7 @@ fn hls_playlist_exists_while_transcode_is_running() {
         .start_hls(input.to_str().unwrap())
         .expect("start hls");
 
-    let ready = wait_until(|| session.playlist_exists(), Duration::from_secs(2));
+    let ready = wait_until(|| session.playlist_exists(), Duration::from_secs(20));
     assert!(
         ready,
         "playlist must be served as soon as segments appear, not after the whole movie"

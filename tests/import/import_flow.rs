@@ -303,7 +303,7 @@ async fn history_records_each_import() {
         .connect("sqlite::memory:")
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../migrations/0009_history.sql"))
+    sqlx::raw_sql(include_str!("../../migrations/0009_history.sql"))
         .execute(&pool)
         .await
         .unwrap();
@@ -348,7 +348,7 @@ async fn history_records_failed_imports() {
         .connect("sqlite::memory:")
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../migrations/0009_history.sql"))
+    sqlx::raw_sql(include_str!("../../migrations/0009_history.sql"))
         .execute(&pool)
         .await
         .unwrap();

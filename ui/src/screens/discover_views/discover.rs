@@ -29,7 +29,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .variant(ButtonVariant::Ghost)
         .on_press(|_: &mut State| {
             crate::client::spawn_get("confirmations", |s, body| {
-                crate::apply_confirmations(s, &body);
+                crate::responses::apply_confirmations(s, &body);
             });
         })
         .build(kit);
@@ -101,7 +101,7 @@ fn search(state: &mut State, kind: &'static str) {
     state.discover_kind = kind.to_string();
     crate::client::spawn_get(
         &format!("metadata/{kind}/search?q={}", urlencode(&query)),
-        |s, body| crate::apply_metadata_results(s, &body),
+        |s, body| crate::responses::apply_metadata_results(s, &body),
     );
 }
 
@@ -161,7 +161,7 @@ fn confirmation_row(kit: &Kit, item: &ConfirmationRow) -> El {
                 |s, _body| {
                     s.status = "confirmation accepted".to_string();
                     crate::client::spawn_get("confirmations", |s, body| {
-                        crate::apply_confirmations(s, &body);
+                        crate::responses::apply_confirmations(s, &body);
                     });
                 },
             );
@@ -178,7 +178,7 @@ fn confirmation_row(kit: &Kit, item: &ConfirmationRow) -> El {
                 |s, _body| {
                     s.status = "confirmation dismissed".to_string();
                     crate::client::spawn_get("confirmations", |s, body| {
-                        crate::apply_confirmations(s, &body);
+                        crate::responses::apply_confirmations(s, &body);
                     });
                 },
             );

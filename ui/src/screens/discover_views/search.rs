@@ -84,7 +84,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             };
             s.status = format!("searching {q}...");
             crate::client::spawn_get(&format!("search?q={}", urlencode(&q)), |s, body| {
-                crate::apply_search_results(s, &body);
+                crate::responses::apply_search_results(s, &body);
             });
         })
         .build(kit);

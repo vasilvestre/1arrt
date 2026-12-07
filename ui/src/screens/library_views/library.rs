@@ -161,8 +161,10 @@ fn remote_search(state: &mut State) {
                 let Some(items) = value.as_array() else {
                     return;
                 };
-                s.remote_results
-                    .extend(crate::parse_metadata(&items[..items.len().min(12)], kind));
+                s.remote_results.extend(crate::responses::parse_metadata(
+                    &items[..items.len().min(12)],
+                    kind,
+                ));
             },
         );
     }
@@ -259,12 +261,16 @@ pub(crate) fn request(body: String) {
             s.status = format!("request failed: {resp}");
             return;
         };
-        crate::client::spawn_get("requests", |s, body| crate::apply_requests(s, &body));
+        crate::client::spawn_get("requests", |s, body| {
+            crate::responses::apply_requests(s, &body)
+        });
         crate::client::spawn_post_json(
             &format!("requests/{id}/approve"),
             "{}".to_string(),
             |_, _| {
-                crate::client::spawn_get("requests", |s, body| crate::apply_requests(s, &body));
+                crate::client::spawn_get("requests", |s, body| {
+                    crate::responses::apply_requests(s, &body)
+                });
             },
         );
     });

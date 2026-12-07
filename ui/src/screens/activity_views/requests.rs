@@ -56,7 +56,7 @@ fn request_row(kit: &Kit, item: &RequestRow) -> El {
                 |s, _body| {
                     s.status = "request approved".to_string();
                     crate::client::spawn_get("requests", |s, body| {
-                        crate::apply_requests(s, &body);
+                        crate::responses::apply_requests(s, &body);
                     });
                 },
             );
@@ -73,7 +73,7 @@ fn request_row(kit: &Kit, item: &RequestRow) -> El {
                 |s, _body| {
                     s.status = "request declined".to_string();
                     crate::client::spawn_get("requests", |s, body| {
-                        crate::apply_requests(s, &body);
+                        crate::responses::apply_requests(s, &body);
                     });
                 },
             );
@@ -200,7 +200,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                     s.request_title = rune::TextEdit::new("");
                     s.request_year = rune::TextEdit::new("");
                     crate::client::spawn_get("requests", |s, body| {
-                        crate::apply_requests(s, &body);
+                        crate::responses::apply_requests(s, &body);
                     });
                 } else {
                     s.status = format!("request failed: {}", response_error(&resp));

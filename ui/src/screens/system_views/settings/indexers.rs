@@ -71,7 +71,7 @@ pub fn view(state: &State, kit: &Kit) -> El {
                 crate::client::spawn_post_json("indexers", body, |s, _resp| {
                     s.status = "Indexer saved. Refreshing list.".to_string();
                     crate::client::spawn_get("indexers", |s, body| {
-                        crate::apply_indexers(s, &body);
+                        crate::responses::apply_indexers(s, &body);
                     });
                 });
             }
