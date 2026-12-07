@@ -1346,7 +1346,7 @@ impl ApiError {
         }
     }
 
-    #[cfg(feature = "webhooks_in")]
+    #[cfg(feature = "arr")]
     fn unauthorized(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
