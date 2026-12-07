@@ -575,6 +575,7 @@ pub fn router_with_state(state: AppState) -> Router {
         .route("/api/v1/debug/routes", get(debug_routes))
         .route("/api/v1/debug/schema", get(debug_schema))
         .route("/api/v1/debug/health", get(debug_health))
+        .route("/api/v1/debug/logs", get(debug_logs))
         .route("/api/v1/debug/pprof", get(debug_pprof))
         .route("/api/v1/system/performance", get(performance))
         .route("/api/v1/audit", get(list_audit));
@@ -1239,6 +1240,13 @@ impl ApiError {
     fn not_found(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
+            message: message.into(),
+        }
+    }
+
+    fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
             message: message.into(),
         }
     }

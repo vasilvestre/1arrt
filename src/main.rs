@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::prelude::*;
 
 #[cfg(feature = "jemalloc")]
 #[global_allocator]
@@ -129,13 +130,21 @@ enum Commands {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let filter = EnvFilter::from_default_env().add_directive("info".parse()?);
+    // The buffer layer runs alongside the normal stdout formatter: both see
+    // every event, so `GET /api/v1/debug/logs` is additive, not a replacement.
+    let buffer_layer = onerarrt::logs::BufferLayer::new(onerarrt::logs::LogBuffer::global());
     if std::env::var("ONERARRT_LOG_FORMAT").as_deref() == Ok("json") {
-        tracing_subscriber::fmt()
-            .json()
-            .with_env_filter(filter)
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(tracing_subscriber::fmt::layer().json())
+            .with(buffer_layer)
             .init();
     } else {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(tracing_subscriber::fmt::layer())
+            .with(buffer_layer)
+            .init();
     }
 
     let cli = Cli::parse();
@@ -365,6 +374,7 @@ async fn main() -> anyhow::Result<()> {
                 "POST /api/v1/settings/access/reset",
                 "GET /api/v1/debug/routes",
                 "GET /api/v1/debug/schema",
+                "GET /api/v1/debug/logs",
             ];
             for route in routes {
                 println!("{}", route);

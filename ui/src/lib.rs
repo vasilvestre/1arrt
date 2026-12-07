@@ -295,6 +295,16 @@ pub struct HistoryRow {
     pub created_at: String,
 }
 
+/// One buffered log line from `/api/v1/debug/logs`. The server already
+/// redacted secrets before this line entered its buffer.
+#[derive(Default, Clone)]
+pub struct LogRow {
+    pub timestamp: String,
+    pub level: String,
+    pub target: String,
+    pub message: String,
+}
+
 /// An episode TMDB lists for a series that has no file on disk yet.
 #[derive(Default, Clone)]
 pub struct MissingEpisode {
@@ -585,6 +595,10 @@ pub struct State {
     pub downloads: Vec<DownloadRow>,
     pub tasks: Vec<TaskRow>,
     pub history: Vec<HistoryRow>,
+    /// Buffered server log lines, shown on Settings > Operations.
+    pub logs: Vec<LogRow>,
+    /// Level filter applied to the last `/api/v1/debug/logs` fetch; empty for all levels.
+    pub logs_level: String,
     pub library: Vec<LibraryItem>,
     pub latest: Vec<LibraryItem>,
     pub wanted: Vec<LibraryItem>,
@@ -700,6 +714,8 @@ impl Default for State {
             downloads: Vec::new(),
             tasks: Vec::new(),
             history: Vec::new(),
+            logs: Vec::new(),
+            logs_level: String::new(),
             library: Vec::new(),
             latest: Vec::new(),
             wanted: Vec::new(),

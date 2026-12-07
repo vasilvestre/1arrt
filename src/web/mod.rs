@@ -233,7 +233,29 @@ async fn api_key_identity(
     })
 }
 
-async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next) -> Response {
+/// The authenticated user and role for the current request, as [`proxy_auth`]
+/// resolved it. Handlers that must be admin-only (e.g. `GET
+/// /api/v1/debug/logs`) read this via the `Extension` extractor instead of
+/// re-deriving identity themselves, so the trust boundary around forwarded
+/// headers (see `crate::auth::proxy`) lives in one place.
+///
+/// Always present once `proxy_auth` has run. When no proxy or API-key
+/// identity is forwarded and authentication is not required, it defaults to
+/// `admin`: that matches the rest of the API, which is unrestricted in that
+/// configuration (a local, single-user install with no reverse proxy).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrentUser {
+    pub name: String,
+    pub role: String,
+}
+
+impl CurrentUser {
+    pub fn is_admin(&self) -> bool {
+        self.role == "admin"
+    }
+}
+
+async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: Next) -> Response {
     // Forwarded identity headers are only believed from a trusted proxy;
     // otherwise any remote client could claim to be an admin.
     let trusted = request
@@ -272,6 +294,10 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next)
             .bind(role)
             .execute(&auth.pool)
             .await;
+            request.extensions_mut().insert(CurrentUser {
+                name: name.clone(),
+                role: role.to_string(),
+            });
             let mut response = next.run(request).await;
             if let Ok(value) = axum::http::HeaderValue::from_str(&name) {
                 response.headers_mut().insert("x-onerarrt-user", value);
@@ -282,6 +308,10 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next)
             if auth.required && protected {
                 return (StatusCode::UNAUTHORIZED, "authentication required").into_response();
             }
+            request.extensions_mut().insert(CurrentUser {
+                name: "local".to_string(),
+                role: "admin".to_string(),
+            });
             next.run(request).await
         }
     }

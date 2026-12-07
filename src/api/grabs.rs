@@ -163,34 +163,10 @@ async fn retry_request(s: &AppState, pool: &SqlitePool, id: i64) {
 }
 
 /// A grab URL with its credentials masked, for logs: indexers put the API key or
-/// passkey in the query string.
+/// passkey in the query string. Delegates to the shared redaction used by the
+/// debug endpoints and the log buffer; see `crate::redact`.
 pub(crate) fn redact_url(url: &str) -> String {
-    const SECRET: [&str; 5] = ["apikey", "api_key", "passkey", "token", "key"];
-    let Ok(mut parsed) = reqwest::Url::parse(url) else {
-        return "<unparsable url>".to_string();
-    };
-    let pairs: Vec<(String, String)> = parsed
-        .query_pairs()
-        .map(|(k, v)| {
-            let secret = SECRET.contains(&k.to_ascii_lowercase().as_str());
-            (
-                k.into_owned(),
-                if secret {
-                    "REDACTED".into()
-                } else {
-                    v.into_owned()
-                },
-            )
-        })
-        .collect();
-    if !pairs.is_empty() {
-        parsed.query_pairs_mut().clear().extend_pairs(pairs);
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        let _ = parsed.set_username("REDACTED");
-        let _ = parsed.set_password(None);
-    }
-    parsed.into()
+    crate::redact::redact_url(url)
 }
 
 #[cfg(test)]

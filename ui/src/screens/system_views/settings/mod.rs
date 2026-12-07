@@ -7,6 +7,7 @@ mod downloads;
 mod general;
 mod indexers;
 pub mod libraries;
+mod logs;
 mod notifications;
 pub mod playback;
 pub mod setup;
@@ -30,10 +31,11 @@ pub enum Section {
     Indexers,
     Notifications,
     Access,
+    Operations,
 }
 
 /// Every area in list order: URL name, title and what it covers.
-const SECTIONS: [(Section, &str, &str, &str); 9] = [
+const SECTIONS: [(Section, &str, &str, &str); 10] = [
     (
         Section::General,
         "general",
@@ -88,6 +90,12 @@ const SECTIONS: [(Section, &str, &str, &str); 9] = [
         "Remote access",
         "Which addresses to listen on and who may connect.",
     ),
+    (
+        Section::Operations,
+        "operations",
+        "Operations",
+        "Recent server log lines. Secrets are redacted before they reach this screen.",
+    ),
 ];
 
 impl Section {
@@ -134,6 +142,9 @@ pub fn open(state: &mut State, section: Section) {
     state.status.clear();
     if section == Section::Transcoding {
         transcoding::load();
+    }
+    if section == Section::Operations {
+        logs::load(&state.logs_level);
     }
 }
 
@@ -188,6 +199,7 @@ pub fn body(state: &State, kit: &Kit, section: Section) -> El {
         Section::Indexers => indexers::view(state, kit),
         Section::Notifications => notifications::view(state, kit),
         Section::Access => access::view(state, kit),
+        Section::Operations => logs::view(state, kit),
     }
 }
 
