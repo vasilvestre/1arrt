@@ -63,7 +63,7 @@ static FIELD_SECRET: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// and keeps the rest of the query string intact.
 static QUOTED_FIELD_SECRET: LazyLock<regex::Regex> = LazyLock::new(|| {
     let keys = SECRET_KEYS.join("|");
-    regex::Regex::new(&format!(r#"(?i)\b({keys})\b\s*[=:]\s*"([^"]*)""#)).unwrap()
+    regex::Regex::new(&format!(r#"(?i)\b({keys})"?\s*[=:]\s*"([^"]*)""#)).unwrap()
 });
 
 /// Basic-auth userinfo in a URL (`scheme://user:pass@host`).
