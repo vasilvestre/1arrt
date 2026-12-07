@@ -52,6 +52,19 @@ pub fn apply_event(state: &mut State, name: &str, body: &str) {
     }
 }
 
+/// Fill the Branding card from `GET /settings/general`.
+pub fn apply_general_settings(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.server_name.text = v["server_name"].as_str().unwrap_or_default().to_string();
+    state.server_slogan.text = v["server_slogan"].as_str().unwrap_or_default().to_string();
+    state.login_disclaimer.text = v["login_disclaimer"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+}
+
 /// Fill the Remote access card from `GET /settings/access`.
 pub fn apply_access(state: &mut State, body: &str) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {

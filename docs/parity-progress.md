@@ -45,6 +45,7 @@ Last updated: 2026-12-07.
 | Settings by area | Done | Settings split into General, Playback, Audio & subtitles, Transcoding, Libraries, Downloads, Indexers, Notifications, Remote access; `?section=` deep links + e2e |
 | First-run setup | Done | Opens while no library folder is set (or from Settings / empty Home): language, folders, TMDB key, languages, download client, indexers, first scan + e2e |
 | TMDB key from the UI | Done | Settings > General and the setup take the key, check it with TMDB, store it and switch providers without a restart; config.toml / env stay the fallback; the key is never echoed + test + e2e |
+| Server branding | Done | Settings > General takes the server name, slogan and login disclaimer; `GET/POST /settings/general` stores them in `settings`; `/System/Info`, `/System/Info/Public`, `/System/Configuration` and `/Branding/Configuration` report them; empty reverts to `onerarrt` + test |
 | Hardware transcoding choice (UI) | Done | `GET/POST /settings/transcode` saved in `settings`, wins over `ONERARRT_ENCODER` / `ONERARRT_VAAPI_DEVICE` + test + e2e |
 | Preferred audio / subtitle language | Done | Picked when a video's tracks arrive (text subtitles first, one restart at most) + unit test |
 | Path per item | Done | `target_path` column + endpoint + test |

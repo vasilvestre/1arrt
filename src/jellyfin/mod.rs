@@ -196,17 +196,19 @@ pub fn server_version() -> String {
     std::env::var("ONERARRT_JELLYFIN_VERSION").unwrap_or_else(|_| "12.4.0".to_string())
 }
 
-async fn system_info(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
+async fn system_info(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let server_name = crate::branding::server_name(s.pool.as_ref()).await;
     Json(json!({
-        "ServerName": "onerarrt",
+        "ServerName": server_name,
         "Version": server_version(),
         "Id": server_id(),
     }))
 }
 
-async fn system_info_public(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
+async fn system_info_public(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let server_name = crate::branding::server_name(s.pool.as_ref()).await;
     Json(json!({
-        "ServerName": "onerarrt",
+        "ServerName": server_name,
         "Version": server_version(),
         "Id": server_id(),
         "StartupWizardCompleted": true,
@@ -313,17 +315,25 @@ async fn session_logout() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-async fn system_configuration(_s: State<JellyfinState>) -> Json<serde_json::Value> {
+async fn system_configuration(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let server_name = crate::branding::server_name(s.pool.as_ref()).await;
     Json(json!({
-        "ServerName": "onerarrt",
+        "ServerName": server_name,
         "UICulture": "en-US",
         "QuickConnectAvailable": false,
         "EnableCaseSensitiveItemIds": false,
     }))
 }
 
-async fn branding_configuration(_s: State<JellyfinState>) -> Json<serde_json::Value> {
-    Json(json!({ "LoginDisclaimer": "", "CustomCss": "" }))
+/// Jellyfin's login-screen branding. `ServerSlogan` is not part of the
+/// upstream Jellyfin schema; clients that don't know it simply ignore it.
+async fn branding_configuration(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let branding = crate::branding::load(s.pool.as_ref()).await;
+    Json(json!({
+        "LoginDisclaimer": branding.login_disclaimer.unwrap_or_default(),
+        "CustomCss": "",
+        "ServerSlogan": branding.server_slogan.unwrap_or_default(),
+    }))
 }
 
 // ---- DB helpers ----

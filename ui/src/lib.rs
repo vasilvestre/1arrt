@@ -637,6 +637,9 @@ pub struct State {
     pub qbit_category: TextEdit,
     pub completed_dir: TextEdit,
     pub tmdb_key: TextEdit,
+    pub server_name: TextEdit,
+    pub server_slogan: TextEdit,
+    pub login_disclaimer: TextEdit,
     pub access_listen: TextEdit,
     pub access_allow: TextEdit,
     pub access_proxies: TextEdit,
@@ -761,6 +764,9 @@ impl Default for State {
             qbit_category: TextEdit::new(""),
             completed_dir: TextEdit::new(""),
             tmdb_key: TextEdit::new(""),
+            server_name: TextEdit::new(""),
+            server_slogan: TextEdit::new(""),
+            login_disclaimer: TextEdit::new(""),
             access_listen: TextEdit::new("127.0.0.1:8096"),
             access_allow: TextEdit::new(""),
             access_proxies: TextEdit::new(""),
@@ -1350,6 +1356,9 @@ pub fn load_all() {
     });
     crate::client::spawn_get("settings/access", |s, body| {
         crate::responses::apply_access(s, &body);
+    });
+    crate::client::spawn_get("settings/general", |s, body| {
+        crate::responses::apply_general_settings(s, &body);
     });
     crate::client::spawn_get("confirmations", |s, body| {
         crate::responses::apply_confirmations(s, &body);

@@ -16,8 +16,10 @@ use grabs::*;
 #[cfg(feature = "arr")]
 use requests::*;
 
+pub mod branding;
 pub mod extras;
 pub mod users;
+use branding::*;
 use extras::*;
 use users::*;
 #[cfg(feature = "arr")]
@@ -577,7 +579,11 @@ pub fn router_with_state(state: AppState) -> Router {
         .route("/api/v1/debug/health", get(debug_health))
         .route("/api/v1/debug/pprof", get(debug_pprof))
         .route("/api/v1/system/performance", get(performance))
-        .route("/api/v1/audit", get(list_audit));
+        .route("/api/v1/audit", get(list_audit))
+        .route(
+            "/api/v1/settings/general",
+            get(get_general_settings).post(save_general_settings),
+        );
 
     #[cfg(feature = "arr")]
     if features::enabled("arr") {
