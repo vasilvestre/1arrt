@@ -407,7 +407,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let metrics = Metrics::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     #[cfg(feature = "media")]
-    crate::api::extras::load_naming_templates(&pool).await;
+    crate::api::library::extras::load_naming_templates(&pool).await;
     #[cfg(feature = "media")]
     {
         let pool_watch = pool.clone();
@@ -457,7 +457,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
                     }
                     #[cfg(feature = "arr")]
                     if kind == "rss" {
-                        crate::api::release_settings::run_rss_sync(&pool_sched).await;
+                        crate::api::arr::release_settings::run_rss_sync(&pool_sched).await;
                     }
                     if kind == "backup" {
                         let out = std::path::PathBuf::from("backups");
@@ -488,16 +488,18 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                crate::api::release_settings::run_due_trash_sources(&pool_sources).await;
-                crate::api::release_settings::run_due_rss_sync(&pool_rss).await;
-                if let Err(err) = crate::api::torrent_rules::run_torrent_rules(&pool_rules).await {
+                crate::api::arr::release_settings::run_due_trash_sources(&pool_sources).await;
+                crate::api::arr::release_settings::run_due_rss_sync(&pool_rss).await;
+                if let Err(err) =
+                    crate::api::downloads::torrent_rules::run_torrent_rules(&pool_rules).await
+                {
                     tracing::warn!("torrent rules run failed: {err}");
                 }
             }
         });
     }
     #[cfg(feature = "arr")]
-    crate::api::spawn_pipeline(state.clone());
+    crate::api::downloads::grabs::spawn_pipeline(state.clone());
     #[cfg(feature = "arr")]
     {
         // Webhook notifications for the download pipeline.

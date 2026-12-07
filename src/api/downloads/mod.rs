@@ -3,6 +3,9 @@ pub mod torrent_rules;
 
 use super::*;
 
+pub(crate) use grabs::*;
+pub(crate) use torrent_rules::*;
+
 /// Look up a configured instance by name and build a fresh qBittorrent
 /// client for it. Only qBittorrent instances support the read-only
 /// dashboard (health, live torrent list, tracker stats); other client
@@ -369,4 +372,61 @@ pub(crate) async fn remove_qbittorrent_rss_rule(
         .await
         .map_err(ApiError::from)?;
     Ok(Json(json!({"ok": true, "name": req.name})))
+}
+
+/// Download routes the `arr` feature owns: imports, grabs, torrent rules,
+/// blacklist and the qBittorrent dashboard, RSS and proxy endpoints.
+pub(crate) fn routes() -> Router<AppState> {
+    let mut router = Router::new();
+    if crate::features::enabled("arr") {
+        router = router
+            .route("/api/v1/import/scan", post(scan_imports))
+            .route("/api/v1/grabs", get(list_grabs))
+            .route(
+                "/api/v1/download-clients/{name}/health",
+                get(download_client_health),
+            )
+            .route(
+                "/api/v1/download-clients/{name}/torrents",
+                get(download_client_torrents),
+            )
+            .route(
+                "/api/v1/download-clients/{name}/tracker-stats",
+                get(download_client_tracker_stats),
+            )
+            .route(
+                "/api/v1/download-clients/{id}/proxy/{*path}",
+                axum::routing::any(proxy_download_client),
+            )
+            .route(
+                "/api/v1/download-clients/{name}/rss/feeds",
+                get(list_qbittorrent_rss_feeds)
+                    .post(add_qbittorrent_rss_feed)
+                    .delete(remove_qbittorrent_rss_feed),
+            )
+            .route(
+                "/api/v1/download-clients/{name}/rss/rules",
+                get(list_qbittorrent_rss_rules)
+                    .post(set_qbittorrent_rss_rule)
+                    .delete(remove_qbittorrent_rss_rule),
+            )
+            .route(
+                "/api/v1/torrent-rules",
+                get(list_torrent_rules).post(create_torrent_rule),
+            )
+            .route("/api/v1/torrent-rules/{id}", delete(delete_torrent_rule))
+            .route("/api/v1/torrent-rules/{id}/run", post(run_torrent_rule))
+            .route("/api/v1/blacklist", get(list_blacklist).post(add_blacklist))
+            .route("/api/v1/blacklist/{id}", delete(delete_blacklist));
+    }
+    router
+}
+
+/// Inbound webhook route, kept apart because `webhooks_in` gates it on its own.
+#[cfg(feature = "webhooks_in")]
+pub(crate) fn webhook_routes() -> Router<AppState> {
+    Router::new().route(
+        "/api/v1/webhooks/download/{client_id}",
+        post(download_webhook),
+    )
 }

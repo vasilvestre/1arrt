@@ -27,9 +27,8 @@ pub mod web;
 // Stable crate-level re-exports keep external paths working after the modules
 // moved into their parent directories.
 pub use api::mcp;
-pub use config::branding;
-pub use config::features;
-pub use config::ffmpeg;
+pub use domain::features;
+pub use domain::ffmpeg;
 #[cfg(feature = "media")]
 pub use domain::naming;
 #[cfg(feature = "arr")]

@@ -5,45 +5,15 @@ use system::*;
 
 #[cfg(feature = "arr")]
 pub mod downloads;
-#[cfg(feature = "arr")]
-pub use downloads::grabs::spawn_pipeline;
-#[cfg(feature = "arr")]
-use downloads::grabs::*;
-#[cfg(feature = "arr")]
-use downloads::torrent_rules::*;
-#[cfg(feature = "arr")]
-use downloads::{
-    add_qbittorrent_rss_feed, download_client_health, download_client_torrents,
-    download_client_tracker_stats, list_qbittorrent_rss_feeds, list_qbittorrent_rss_rules,
-    proxy_download_client, remove_qbittorrent_rss_feed, remove_qbittorrent_rss_rule,
-    set_qbittorrent_rss_rule,
-};
-#[cfg(feature = "arr")]
-pub use downloads::{grabs, torrent_rules};
 
 pub mod branding;
 pub mod library;
 pub mod users;
 use branding::*;
-use library::*;
 use users::*;
 
 #[cfg(feature = "arr")]
-pub use library::cutoff;
-pub use library::extras;
-#[cfg(feature = "media")]
-pub use library::metadata;
-#[cfg(feature = "media")]
-pub use library::playback;
-#[cfg(feature = "media")]
-pub use library::subtitles;
-
-#[cfg(feature = "arr")]
 pub mod arr;
-#[cfg(feature = "arr")]
-use arr::*;
-#[cfg(feature = "arr")]
-pub use arr::{arr_compat, release_settings, requests, seerr};
 
 #[cfg(feature = "media")]
 pub mod sync;
@@ -66,12 +36,14 @@ use serde_json::json;
 use sqlx::{Row, SqlitePool};
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "arr")]
+use crate::api::arr::release_settings::{apply_release_profiles, apply_restrictions};
+#[cfg(feature = "arr")]
+use crate::api::downloads::grabs::{apply_blacklist, grab_release, redact_url, release_url};
 use crate::auth::CurrentUser;
 use crate::domain::Error;
 #[cfg(feature = "arr")]
 use crate::download::DownloadClient;
-#[cfg(feature = "media")]
-use crate::features;
 #[cfg(feature = "arr")]
 use crate::indexers::{self, Indexer, IndexerConfig, IndexerKind, LocalTestIndexer, Release};
 #[cfg(feature = "media")]
@@ -488,30 +460,7 @@ pub fn router_with_state(state: AppState) -> Router {
     #[cfg_attr(not(any(feature = "media", feature = "arr")), allow(unused_mut))]
     let mut router = Router::new()
         .route("/api/v1/tasks", get(list_tasks))
-        .route("/api/v1/items", get(list_items))
-        .route("/api/v1/items/latest", get(list_latest))
-        .route("/api/v1/items/{id}", get(get_item).delete(delete_item))
-        .route("/api/v1/items/{id}/monitor", post(set_monitor_mode))
-        .route("/api/v1/items/{id}/nfo", get(read_nfo).post(write_nfo))
-        .route("/api/v1/items/{id}/identify", post(identify_item))
-        .route("/api/v1/items/{id}/profile", post(set_item_profile))
-        .route("/api/v1/items/{id}/path", post(set_item_path))
-        .route("/api/v1/items/{id}/move", post(move_item))
-        .route(
-            "/api/v1/items/{id}/genres",
-            get(item_genres_list).post(add_item_genres),
-        )
-        .route("/api/v1/items/{id}/persons", post(add_item_persons))
-        .route("/api/v1/genres", get(list_genres))
-        .route("/api/v1/persons", get(list_persons))
-        .route("/api/v1/items/{id}/subtitles", get(list_item_subtitles))
-        .route(
-            "/api/v1/items/{id}/playback",
-            get(get_playback).post(set_playback),
-        )
-        .route("/api/v1/items/bulk", post(bulk_edit_items))
         .route("/api/v1/stats", get(stats))
-        .route("/api/v1/search/all", get(search_all))
         .route("/api/v1/api-keys", get(list_api_keys).post(create_api_key))
         .route("/api/v1/users", get(list_users).post(create_user))
         .route("/api/v1/users/{id}/role", post(set_user_role))
@@ -553,52 +502,12 @@ pub fn router_with_state(state: AppState) -> Router {
         )
         .route("/api/v1/quickconnect/status", get(quickconnect_status))
         .route("/api/v1/free-space", get(free_space))
-        .route(
-            "/api/v1/release-profiles",
-            get(list_release_profiles).post(add_release_profile),
-        )
-        .route(
-            "/api/v1/release-profiles/{id}",
-            delete(delete_release_profile),
-        )
-        .route(
-            "/api/v1/collections",
-            get(list_collections).post(create_collection),
-        )
-        .route("/api/v1/collections/{id}", delete(delete_collection))
-        .route("/api/v1/collections/{id}/items", post(add_collection_item))
-        .route("/api/v1/studios", get(list_studios).post(create_studio))
-        .route("/api/v1/studios/{id}", delete(delete_studio))
-        .route(
-            "/api/v1/scheduled-tasks",
-            get(list_scheduled_tasks).post(add_scheduled_task),
-        )
-        .route(
-            "/api/v1/scheduled-tasks/{id}",
-            delete(delete_scheduled_task),
-        )
-        .route("/api/v1/subtitles", get(list_subtitles))
-        .route(
-            "/api/v1/notifications",
-            get(list_notifications).post(add_notification),
-        )
-        .route("/api/v1/notifications/{id}", delete(delete_notification))
-        .route("/api/v1/wanted", get(list_wanted))
-        .route("/api/v1/calendar", get(list_calendar))
-        .route("/api/v1/issues", get(list_issues).post(create_issue))
         .route("/api/v1/history", get(list_history))
         .route(
             "/api/v1/exclusions",
             get(list_exclusions).post(add_exclusion),
         )
         .route("/api/v1/exclusions/{id}", delete(delete_exclusion))
-        .route("/api/v1/tags", get(list_tags).post(create_tag))
-        .route("/api/v1/tags/{id}", delete(delete_tag))
-        .route(
-            "/api/v1/items/{id}/tags",
-            get(list_item_tags).post(add_item_tag),
-        )
-        .route("/api/v1/items/{id}/tags/{tag_id}", delete(remove_item_tag))
         .route("/api/v1/version", get(version))
         .route("/api/v1/openapi.json", get(openapi))
         .route("/api/v1/capabilities", get(capabilities))
@@ -612,7 +521,8 @@ pub fn router_with_state(state: AppState) -> Router {
         .route(
             "/api/v1/settings/general",
             get(get_general_settings).post(save_general_settings),
-        );
+        )
+        .merge(library::routes());
 
     #[cfg(feature = "plugins")]
     if crate::features::enabled(crate::features::PLUGINS) {
@@ -620,209 +530,43 @@ pub fn router_with_state(state: AppState) -> Router {
     }
 
     #[cfg(feature = "arr")]
-    if features::enabled("arr") {
-        router = router
-            .route("/api/v1/indexers", get(list_indexers).post(add_indexer))
-            .route("/api/v1/indexers/{id}", delete(delete_indexer))
-            .route("/api/v1/indexers/test", post(test_indexer))
-            .route("/api/v1/search", get(search))
-            .route("/api/v1/profiles", get(list_profiles))
-            .route("/api/v1/downloads", get(list_downloads).post(add_download))
-            .route("/api/v1/import/scan", post(scan_imports))
-            .route("/api/v1/grabs", get(list_grabs))
-            .route(
-                "/api/v1/settings/completed-downloads",
-                post(set_completed_downloads),
-            )
-            .route(
-                "/api/v1/download-clients",
-                get(list_download_clients).post(add_download_client),
-            )
-            .route("/api/v1/download-clients/test", post(test_download_client))
-            .route(
-                "/api/v1/download-clients/{name}/health",
-                get(download_client_health),
-            )
-            .route(
-                "/api/v1/download-clients/{name}/torrents",
-                get(download_client_torrents),
-            )
-            .route(
-                "/api/v1/download-clients/{name}/tracker-stats",
-                get(download_client_tracker_stats),
-            )
-            .route(
-                "/api/v1/download-clients/{id}/proxy/{*path}",
-                axum::routing::any(proxy_download_client),
-            )
-            .route(
-                "/api/v1/download-clients/{name}",
-                delete(delete_download_client),
-            )
-            .route(
-                "/api/v1/download-clients/{name}/rss/feeds",
-                get(list_qbittorrent_rss_feeds)
-                    .post(add_qbittorrent_rss_feed)
-                    .delete(remove_qbittorrent_rss_feed),
-            )
-            .route(
-                "/api/v1/download-clients/{name}/rss/rules",
-                get(list_qbittorrent_rss_rules)
-                    .post(set_qbittorrent_rss_rule)
-                    .delete(remove_qbittorrent_rss_rule),
-            )
-            .route("/api/v1/requests", get(list_requests).post(create_request))
-            .route(
-                "/api/v1/torrent-rules",
-                get(list_torrent_rules).post(create_torrent_rule),
-            )
-            .route("/api/v1/torrent-rules/{id}", delete(delete_torrent_rule))
-            .route("/api/v1/torrent-rules/{id}/run", post(run_torrent_rule))
-            .route(
-                "/api/v1/import-lists",
-                get(list_import_lists).post(add_import_list),
-            )
-            .route("/api/v1/import-lists/{id}", delete(delete_import_list))
-            .route("/api/v1/import-lists/{id}/sync", post(sync_import_list))
-            .route("/api/v1/cutoff-unmet", get(cutoff_unmet))
-            .route("/api/v3/movie", get(v3_movies))
-            .route("/api/v3/series", get(v3_series))
-            .route("/api/v3/queue", get(v3_queue))
-            .route("/api/v3/history", get(v3_history))
-            .route("/api/v3/calendar", get(v3_calendar))
-            .route("/api/v3/wanted/missing", get(v3_wanted_missing))
-            .route("/api/v3/system/status", get(v3_system_status))
-            .route(
-                "/api/v3/command",
-                get(v3_command_list).post(v3_command_create),
-            )
-            .route("/api/v3/command/{id}", get(v3_command_get))
-            .route("/api/v3/rootfolder", get(v3_rootfolder))
-            .route("/api/v3/qualityprofile", get(v3_qualityprofile))
-            .route("/api/v3/indexer", get(v3_indexer))
-            .route("/api/v3/tag", get(v3_tag))
-            .route("/api/v3/downloadclient", get(v3_downloadclient))
-            .route("/api/v1/trash/preview", post(trash_preview))
-            .route("/api/v1/trash/apply", post(trash_apply))
-            .route("/api/v1/custom-formats", get(list_custom_formats))
-            .route(
-                "/api/v1/rss/sync",
-                get(rss_sync_status).post(trigger_rss_sync),
-            )
-            .route("/api/v1/rss/config", post(set_rss_sync))
-            .route("/api/v1/rss/releases", get(list_rss_releases))
-            .route("/api/v1/rss/feeds", get(list_rss_feeds).post(add_rss_feed))
-            .route("/api/v1/rss/feeds/{id}", delete(delete_rss_feed))
-            .route("/api/v1/rss/feeds/{id}/sync", post(sync_rss_feed))
-            .route(
-                "/api/v1/push/targets",
-                get(list_push_targets).post(add_push_target),
-            )
-            .route("/api/v1/push/targets/{id}", delete(delete_push_target))
-            .route("/api/v1/push", post(push_release))
-            .route("/api/v1/quality/explain", post(explain_score))
-            .route("/api/v1/filters", get(list_filters).post(add_filter))
-            .route("/api/v1/filters/{id}", delete(delete_filter))
-            .route("/api/v1/filters/test", post(filter_test))
-            .route(
-                "/api/v1/trash/sources",
-                get(list_trash_sources).post(add_trash_source),
-            )
-            .route("/api/v1/trash/sources/{id}", delete(delete_trash_source))
-            .route("/api/v1/trash/sources/{id}/sync", post(sync_trash_source))
-            .route(
-                "/api/v1/automations",
-                get(list_automations).post(add_automation),
-            )
-            .route("/api/v1/automations/{id}", delete(delete_automation))
-            .route("/api/v1/automations/{id}/run", post(run_automation))
-            .route(
-                "/api/v1/crossseed",
-                get(list_crossseeds).post(detect_crossseed),
-            )
-            .route("/api/v1/crossseed/{id}", delete(delete_crossseed))
-            .route(
-                "/api/v1/irc/networks",
-                get(list_irc_networks).post(add_irc_network),
-            )
-            .route("/api/v1/irc/networks/{id}", delete(delete_irc_network))
-            .route(
-                "/api/v1/irc/announces",
-                get(list_announces).post(ingest_announce),
-            )
-            .route("/api/v1/request", get(seerr_list).post(seerr_create))
-            .route("/api/v1/request/count", get(seerr_count))
-            .route("/api/v1/request/{id}", get(seerr_get))
-            .route("/api/v1/request/{id}/approve", post(seerr_approve))
-            .route("/api/v1/request/{id}/decline", post(seerr_decline))
-            .route("/api/v1/issue", get(seerr_issues).post(seerr_create_issue))
-            .route("/api/v1/issue/{id}/comment", post(seerr_add_comment))
-            .route("/api/v1/issue/{id}/comments", get(seerr_comments))
-            .route("/api/v1/media", get(seerr_media))
-            .route("/api/v1/user/{id}/requests", get(seerr_user_requests))
-            .route(
-                "/api/v1/settings/requests",
-                get(get_request_settings).post(save_request_settings),
-            )
-            .route(
-                "/api/v1/delay-profiles",
-                get(list_delay_profiles).post(add_delay_profile),
-            )
-            .route("/api/v1/delay-profiles/{id}", delete(delete_delay_profile))
-            .route(
-                "/api/v1/restrictions",
-                get(list_restrictions).post(add_restriction),
-            )
-            .route("/api/v1/restrictions/{id}", delete(delete_restriction))
-            .route("/api/v1/blacklist", get(list_blacklist).post(add_blacklist))
-            .route("/api/v1/blacklist/{id}", delete(delete_blacklist))
-            .route("/api/v1/items/{id}/upgrade", post(upgrade_item))
-            .route("/api/v1/items/{id}/regrab", post(regrab_item))
-            .route("/api/v1/requests/{id}/approve", post(approve_request))
-            .route("/api/v1/requests/{id}/decline", post(decline_request))
-            .route("/api/v1/requests/{id}", delete(delete_request))
-            .route("/api/v1/debug/config", get(debug_config));
+    {
+        router = router.merge(arr::routes()).merge(downloads::routes());
+
+        if crate::features::enabled("arr") {
+            router = router
+                .route("/api/v1/indexers", get(list_indexers).post(add_indexer))
+                .route("/api/v1/indexers/{id}", delete(delete_indexer))
+                .route("/api/v1/indexers/test", post(test_indexer))
+                .route("/api/v1/search", get(search))
+                .route("/api/v1/profiles", get(list_profiles))
+                .route("/api/v1/downloads", get(list_downloads).post(add_download))
+                .route(
+                    "/api/v1/settings/completed-downloads",
+                    post(set_completed_downloads),
+                )
+                .route(
+                    "/api/v1/download-clients",
+                    get(list_download_clients).post(add_download_client),
+                )
+                .route("/api/v1/download-clients/test", post(test_download_client))
+                .route(
+                    "/api/v1/download-clients/{name}",
+                    delete(delete_download_client),
+                )
+                .route("/api/v1/debug/config", get(debug_config));
+        }
     }
 
+    #[cfg(feature = "arr")]
     #[cfg(feature = "webhooks_in")]
-    if features::enabled("webhooks_in") {
-        router = router.route(
-            "/api/v1/webhooks/download/{client_id}",
-            post(download_webhook),
-        );
+    if crate::features::enabled("webhooks_in") {
+        router = router.merge(downloads::webhook_routes());
     }
 
     #[cfg(feature = "media")]
-    if features::enabled("media") {
+    if crate::features::enabled("media") {
         router = router
-            .route("/api/v1/metadata/movie/search", get(metadata_movie_search))
-            .route(
-                "/api/v1/metadata/series/search",
-                get(metadata_series_search),
-            )
-            .route("/api/v1/metadata/movie/{id}", get(metadata_movie))
-            .route("/api/v1/metadata/series/{id}", get(metadata_series))
-            .route(
-                "/api/v1/metadata/series/{id}/season/{season}",
-                get(metadata_season),
-            )
-            .route("/api/v1/metadata/match", post(metadata_match))
-            .route("/api/v1/items/{id}/poster", get(item_poster))
-            .route("/api/v1/items/{id}/missing-episodes", get(missing_episodes))
-            .route("/api/v1/metadata/find", get(metadata_find))
-            .route("/api/v1/metadata/tvdb/search", get(tvdb_search))
-            .route("/api/v1/images", get(image_proxy))
-            .route("/api/v1/discover", get(metadata_discover))
-            .route("/api/v1/confirmations", get(list_confirmations))
-            .route(
-                "/api/v1/confirmations/{id}/accept",
-                post(accept_confirmation),
-            )
-            .route(
-                "/api/v1/confirmations/{id}/dismiss",
-                post(dismiss_confirmation),
-            )
-            .route("/api/v1/confirmations/{id}", delete(delete_confirmation))
             .route("/api/v1/scan", post(scan_now))
             .route("/api/v1/rebuild-index", post(rebuild_index))
             .route("/api/v1/events", get(events))
@@ -830,62 +574,15 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/system/hwaccel", get(hwaccel_capabilities))
             .route("/api/v1/system/encoders", get(encoder_capabilities))
             .route(
-                "/api/v1/settings/metadata",
-                get(get_metadata_settings).post(save_metadata_settings),
-            )
-            .route(
                 "/api/v1/settings/transcode",
                 get(get_transcode_settings).post(save_transcode_settings),
             )
-            .route("/api/v1/items/add", post(add_item))
-            .route("/api/v1/orphans", get(orphan_scan))
-            .route("/api/v1/orphans/scan", post(orphan_scan))
-            .route("/api/v1/import/manual", post(manual_import))
-            .route(
-                "/api/v1/naming-templates",
-                get(get_naming_templates).post(set_naming_templates),
-            )
-            .route("/api/v1/watch", get(get_watch_state).post(set_watch_state))
-            .route("/api/v1/import/failures", get(import_failures))
-            .route("/api/v1/subtitles/search", get(subtitle_search))
-            .route("/api/v1/subtitles/download", post(subtitle_download))
-            .route("/api/v1/subtitles/upgrade", post(subtitle_upgrade))
-            .route("/api/v1/subtitles/upgrade-all", post(subtitle_upgrade_all))
             .route("/api/v1/sync/manifest", get(sync_manifest))
             .route("/api/v1/items/{id}/download", get(download_item))
-            .route("/api/v1/items/{id}/playback-info", get(playback_info))
-            .route("/api/v1/items/{id}/media-info", get(media_info))
-            .route("/api/v1/items/{id}/intro", get(item_intro))
-            .route("/api/v1/items/{id}/stream", get(playback_stream))
-            .route("/api/v1/items/{id}/master.m3u8", get(playback_master))
-            .route("/api/v1/items/{id}/play-queue", get(play_queue))
-            .route("/api/v1/items/{id}/tracks", get(item_tracks))
-            .route("/api/v1/items/{id}/subtitles.vtt", get(item_subtitles))
             .route(
                 "/api/v1/player-settings",
                 get(get_player_settings).post(save_player_settings),
-            )
-            .route(
-                "/api/v1/items/{id}/playback-session",
-                post(create_playback_session),
-            )
-            .route(
-                "/api/v1/playback/{session_id}/master.m3u8",
-                get(session_master),
-            )
-            .route("/api/v1/playback/{session_id}/status", get(session_status))
-            .route(
-                "/api/v1/playback/{session_id}/position",
-                post(session_position),
-            )
-            .route("/api/v1/playback/{session_id}/stop", post(session_stop))
-            .route(
-                "/api/v1/playback/{session_id}/{segment}",
-                get(session_segment),
-            )
-            .route("/api/v1/items/{id}/transcode-status", get(playback_status))
-            .route("/api/v1/items/{id}/transcode/stop", post(stop_transcode))
-            .route("/api/v1/items/{id}/{segment}", get(playback_segment));
+            );
     }
 
     router.with_state(state)
@@ -1730,8 +1427,8 @@ async fn add_download_client(
     // `list_download_clients`), the same "never echo back a key" pattern as API keys
     // (`src/api/users.rs::create_api_key`).
     #[cfg(feature = "webhooks_in")]
-    let webhook_token =
-        features::enabled("webhooks_in").then(|| format!("whk_{}", uuid::Uuid::new_v4().simple()));
+    let webhook_token = crate::features::enabled("webhooks_in")
+        .then(|| format!("whk_{}", uuid::Uuid::new_v4().simple()));
     #[cfg(not(feature = "webhooks_in"))]
     let webhook_token: Option<String> = None;
 

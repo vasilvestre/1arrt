@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+pub mod features;
+pub mod ffmpeg;
+
 #[cfg(feature = "media")]
 pub mod naming;
 #[cfg(feature = "arr")]

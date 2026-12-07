@@ -4,6 +4,7 @@
 //! not to grab again, which failed grabs fill and searches read.
 
 use super::*;
+use crate::api::arr::requests;
 
 pub(crate) async fn scan_imports(
     State(s): State<AppState>,

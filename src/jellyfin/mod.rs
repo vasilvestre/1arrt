@@ -215,7 +215,7 @@ pub fn server_version() -> String {
 }
 
 async fn system_info(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
-    let server_name = crate::branding::server_name(s.pool.as_ref()).await;
+    let server_name = crate::config::branding::server_name(s.pool.as_ref()).await;
     Json(json!({
         "ServerName": server_name,
         "Version": server_version(),
@@ -224,7 +224,7 @@ async fn system_info(State(s): State<JellyfinState>) -> Json<serde_json::Value> 
 }
 
 async fn system_info_public(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
-    let server_name = crate::branding::server_name(s.pool.as_ref()).await;
+    let server_name = crate::config::branding::server_name(s.pool.as_ref()).await;
     Json(json!({
         "ServerName": server_name,
         "Version": server_version(),
@@ -335,7 +335,7 @@ async fn session_logout() -> StatusCode {
 }
 
 async fn system_configuration(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
-    let server_name = crate::branding::server_name(s.pool.as_ref()).await;
+    let server_name = crate::config::branding::server_name(s.pool.as_ref()).await;
     Json(json!({
         "ServerName": server_name,
         "UICulture": "en-US",
@@ -347,7 +347,7 @@ async fn system_configuration(State(s): State<JellyfinState>) -> Json<serde_json
 /// Jellyfin's login-screen branding. `ServerSlogan` is not part of the
 /// upstream Jellyfin schema; clients that don't know it simply ignore it.
 async fn branding_configuration(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
-    let branding = crate::branding::load(s.pool.as_ref()).await;
+    let branding = crate::config::branding::load(s.pool.as_ref()).await;
     Json(json!({
         "LoginDisclaimer": branding.login_disclaimer.unwrap_or_default(),
         "CustomCss": "",

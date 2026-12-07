@@ -1,18 +1,23 @@
 pub mod extras;
 
 #[cfg(feature = "arr")]
-pub mod cutoff;
+pub(crate) mod cutoff;
 
 #[cfg(feature = "media")]
-pub mod metadata;
+pub(crate) mod metadata;
 
 #[cfg(feature = "media")]
-pub mod playback;
+pub(crate) mod playback;
 
 #[cfg(feature = "media")]
-pub mod subtitles;
+pub(crate) mod subtitles;
 
 use super::*;
+
+#[cfg(feature = "arr")]
+use crate::api::arr::release_settings::{apply_release_profiles, apply_restrictions};
+#[cfg(feature = "arr")]
+use crate::api::downloads::grabs::{apply_blacklist, grab_release, release_url};
 
 #[cfg(feature = "arr")]
 pub(crate) use cutoff::*;
@@ -251,4 +256,175 @@ pub(crate) async fn delete_item(
     Ok(Json(
         json!({"ok": true, "id": id, "trashed": trashed.map(|x| x.to_string_lossy().to_string())}),
     ))
+}
+
+/// Library routes: items, tags, collections, notifications, release profiles,
+/// and under `media` the metadata, playback and subtitle endpoints.
+pub(crate) fn routes() -> Router<AppState> {
+    #[cfg_attr(not(feature = "arr"), allow(unused_mut))]
+    let mut router = Router::new()
+        .route("/api/v1/items", get(list_items))
+        .route("/api/v1/items/latest", get(list_latest))
+        .route("/api/v1/items/{id}", get(get_item).delete(delete_item))
+        .route("/api/v1/items/{id}/monitor", post(set_monitor_mode))
+        .route("/api/v1/items/{id}/nfo", get(read_nfo).post(write_nfo))
+        .route("/api/v1/items/{id}/identify", post(identify_item))
+        .route("/api/v1/items/{id}/profile", post(set_item_profile))
+        .route("/api/v1/items/{id}/path", post(set_item_path))
+        .route("/api/v1/items/{id}/move", post(move_item))
+        .route(
+            "/api/v1/items/{id}/genres",
+            get(item_genres_list).post(add_item_genres),
+        )
+        .route("/api/v1/items/{id}/persons", post(add_item_persons))
+        .route("/api/v1/genres", get(list_genres))
+        .route("/api/v1/persons", get(list_persons))
+        .route("/api/v1/items/{id}/subtitles", get(list_item_subtitles))
+        .route(
+            "/api/v1/items/{id}/playback",
+            get(get_playback).post(set_playback),
+        )
+        .route("/api/v1/items/bulk", post(bulk_edit_items))
+        .route("/api/v1/search/all", get(search_all))
+        .route(
+            "/api/v1/release-profiles",
+            get(list_release_profiles).post(add_release_profile),
+        )
+        .route(
+            "/api/v1/release-profiles/{id}",
+            delete(delete_release_profile),
+        )
+        .route(
+            "/api/v1/collections",
+            get(list_collections).post(create_collection),
+        )
+        .route("/api/v1/collections/{id}", delete(delete_collection))
+        .route("/api/v1/collections/{id}/items", post(add_collection_item))
+        .route("/api/v1/studios", get(list_studios).post(create_studio))
+        .route("/api/v1/studios/{id}", delete(delete_studio))
+        .route(
+            "/api/v1/scheduled-tasks",
+            get(list_scheduled_tasks).post(add_scheduled_task),
+        )
+        .route(
+            "/api/v1/scheduled-tasks/{id}",
+            delete(delete_scheduled_task),
+        )
+        .route("/api/v1/subtitles", get(list_subtitles))
+        .route(
+            "/api/v1/notifications",
+            get(list_notifications).post(add_notification),
+        )
+        .route("/api/v1/notifications/{id}", delete(delete_notification))
+        .route("/api/v1/wanted", get(list_wanted))
+        .route("/api/v1/calendar", get(list_calendar))
+        .route("/api/v1/issues", get(list_issues).post(create_issue))
+        .route("/api/v1/tags", get(list_tags).post(create_tag))
+        .route("/api/v1/tags/{id}", delete(delete_tag))
+        .route(
+            "/api/v1/items/{id}/tags",
+            get(list_item_tags).post(add_item_tag),
+        )
+        .route("/api/v1/items/{id}/tags/{tag_id}", delete(remove_item_tag));
+
+    #[cfg(feature = "arr")]
+    if crate::features::enabled("arr") {
+        router = router
+            .route(
+                "/api/v1/import-lists",
+                get(list_import_lists).post(add_import_list),
+            )
+            .route("/api/v1/import-lists/{id}", delete(delete_import_list))
+            .route("/api/v1/import-lists/{id}/sync", post(sync_import_list))
+            .route("/api/v1/cutoff-unmet", get(cutoff_unmet))
+            .route(
+                "/api/v1/crossseed",
+                get(list_crossseeds).post(detect_crossseed),
+            )
+            .route("/api/v1/crossseed/{id}", delete(delete_crossseed))
+            .route("/api/v1/items/{id}/upgrade", post(upgrade_item))
+            .route("/api/v1/items/{id}/regrab", post(regrab_item));
+    }
+
+    #[cfg(feature = "media")]
+    if crate::features::enabled("media") {
+        router = router
+            .route("/api/v1/metadata/movie/search", get(metadata_movie_search))
+            .route(
+                "/api/v1/metadata/series/search",
+                get(metadata_series_search),
+            )
+            .route("/api/v1/metadata/movie/{id}", get(metadata_movie))
+            .route("/api/v1/metadata/series/{id}", get(metadata_series))
+            .route(
+                "/api/v1/metadata/series/{id}/season/{season}",
+                get(metadata_season),
+            )
+            .route("/api/v1/metadata/match", post(metadata_match))
+            .route("/api/v1/items/{id}/poster", get(item_poster))
+            .route("/api/v1/items/{id}/missing-episodes", get(missing_episodes))
+            .route("/api/v1/metadata/find", get(metadata_find))
+            .route("/api/v1/metadata/tvdb/search", get(tvdb_search))
+            .route("/api/v1/images", get(image_proxy))
+            .route("/api/v1/discover", get(metadata_discover))
+            .route("/api/v1/confirmations", get(list_confirmations))
+            .route(
+                "/api/v1/confirmations/{id}/accept",
+                post(accept_confirmation),
+            )
+            .route(
+                "/api/v1/confirmations/{id}/dismiss",
+                post(dismiss_confirmation),
+            )
+            .route("/api/v1/confirmations/{id}", delete(delete_confirmation))
+            .route(
+                "/api/v1/settings/metadata",
+                get(get_metadata_settings).post(save_metadata_settings),
+            )
+            .route("/api/v1/items/add", post(add_item))
+            .route("/api/v1/orphans", get(orphan_scan))
+            .route("/api/v1/orphans/scan", post(orphan_scan))
+            .route("/api/v1/import/manual", post(manual_import))
+            .route(
+                "/api/v1/naming-templates",
+                get(get_naming_templates).post(set_naming_templates),
+            )
+            .route("/api/v1/watch", get(get_watch_state).post(set_watch_state))
+            .route("/api/v1/import/failures", get(import_failures))
+            .route("/api/v1/subtitles/search", get(subtitle_search))
+            .route("/api/v1/subtitles/download", post(subtitle_download))
+            .route("/api/v1/subtitles/upgrade", post(subtitle_upgrade))
+            .route("/api/v1/subtitles/upgrade-all", post(subtitle_upgrade_all))
+            .route("/api/v1/items/{id}/playback-info", get(playback_info))
+            .route("/api/v1/items/{id}/media-info", get(media_info))
+            .route("/api/v1/items/{id}/intro", get(item_intro))
+            .route("/api/v1/items/{id}/stream", get(playback_stream))
+            .route("/api/v1/items/{id}/master.m3u8", get(playback_master))
+            .route("/api/v1/items/{id}/play-queue", get(play_queue))
+            .route("/api/v1/items/{id}/tracks", get(item_tracks))
+            .route("/api/v1/items/{id}/subtitles.vtt", get(item_subtitles))
+            .route(
+                "/api/v1/items/{id}/playback-session",
+                post(create_playback_session),
+            )
+            .route(
+                "/api/v1/playback/{session_id}/master.m3u8",
+                get(session_master),
+            )
+            .route("/api/v1/playback/{session_id}/status", get(session_status))
+            .route(
+                "/api/v1/playback/{session_id}/position",
+                post(session_position),
+            )
+            .route("/api/v1/playback/{session_id}/stop", post(session_stop))
+            .route(
+                "/api/v1/playback/{session_id}/{segment}",
+                get(session_segment),
+            )
+            .route("/api/v1/items/{id}/transcode-status", get(playback_status))
+            .route("/api/v1/items/{id}/transcode/stop", post(stop_transcode))
+            .route("/api/v1/items/{id}/{segment}", get(playback_segment));
+    }
+
+    router
 }

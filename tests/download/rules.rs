@@ -1,7 +1,9 @@
 //! Torrent-lifecycle rules: pure evaluation, the manual run endpoint, and the
 //! background `run_torrent_rules` path, all against a wiremock qBittorrent.
 
-use onerarrt::api::torrent_rules::{Conditions, TorrentRule, matches, run_torrent_rules};
+use onerarrt::api::downloads::torrent_rules::{
+    Conditions, TorrentRule, matches, run_torrent_rules,
+};
 use onerarrt::download::Torrent;
 use sqlx::sqlite::SqlitePoolOptions;
 use wiremock::matchers::{body_string_contains, method, path};

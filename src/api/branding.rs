@@ -1,8 +1,8 @@
 //! Settings > General: server name, slogan and login disclaimer shown to
-//! Jellyfin-compatible clients. See `crate::branding` for storage.
+//! Jellyfin-compatible clients. See `crate::config::branding` for storage.
 
 use super::*;
-use crate::branding::{self, Branding};
+use crate::config::branding::{self, Branding};
 
 /// Current branding. Always available, with no feature gate: it is core
 /// server identity, not an optional module.

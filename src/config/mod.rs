@@ -179,10 +179,6 @@ pub fn normalize_url_base(raw: &str) -> String {
     }
 }
 
-pub mod features;
-
-pub mod ffmpeg;
-
 #[cfg(test)]
 mod tests {
     #[test]
