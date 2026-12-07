@@ -193,10 +193,6 @@ fn apply_tracks(state: &mut State, body: &str) {
         .flatten()
         .filter_map(|track| track_choice(track, "subtitle"))
         .collect();
-    // Keep a text subtitle attached when the track list arrives after the first mount.
-    if let Some(url) = state.playback.subtitle_url.clone() {
-        crate::hls::load_subtitles(&url);
-    }
     if !std::mem::replace(&mut state.playback.languages_applied, true) {
         apply_preferred_languages(state);
     }
@@ -254,7 +250,7 @@ fn select_audio(state: &mut State, index: u32) {
     load(state);
 }
 
-/// Attach a text subtitle as a WebVTT track, or restart the transcode to burn an
+/// Attach a text subtitle as a native WebVTT track, or restart the transcode to burn an
 /// image subtitle in.
 fn select_subtitle(state: &mut State, choice: &crate::TrackChoice) {
     // A session that burned subtitles in cannot show different text without a restart.
@@ -267,12 +263,13 @@ fn select_subtitle(state: &mut State, choice: &crate::TrackChoice) {
     } else {
         choice.url.clone()
     };
-    crate::hls::load_subtitles(state.playback.subtitle_url.as_deref().unwrap_or(""));
     if choice.image || was_burning {
         state.playback.start_hint = state.playback.position;
         state.playback.loading = true;
         load(state);
+        return;
     }
+    sync_subtitle_track(state);
 }
 
 fn clear_subtitle(state: &mut State) {
@@ -281,12 +278,42 @@ fn clear_subtitle(state: &mut State) {
     state.playback.subtitle_track = None;
     state.playback.burn_subtitle = false;
     state.playback.subtitle_url = None;
-    crate::hls::load_subtitles("");
     if was_burning {
         state.playback.start_hint = state.playback.position;
         state.playback.loading = true;
         load(state);
+        return;
     }
+    sync_subtitle_track(state);
+}
+
+/// Attach, replace, or remove the player's native WebVTT text track to match
+/// `subtitle_url`, reusing the existing track id when the player accepts it (a
+/// stale id from a since-replaced player just falls back to attaching anew).
+fn sync_subtitle_track(state: &mut State) {
+    let Some(player) = state.playback.player.clone() else {
+        return;
+    };
+    let id = state.playback.subtitle_track_id.take();
+    let Some(url) = state.playback.subtitle_url.clone() else {
+        if let Some(id) = id {
+            player.remove_text_track(id);
+        }
+        return;
+    };
+    let choice = state
+        .playback
+        .subtitle_tracks
+        .iter()
+        .find(|track| track.url.as_deref() == Some(url.as_str()));
+    let language = choice.map(|track| track.language.as_str()).unwrap_or("und");
+    let label = choice
+        .map(|track| track.label.as_str())
+        .filter(|label| !label.is_empty());
+    state.playback.subtitle_track_id = match id {
+        Some(id) if player.replace_text_track(id, &url, language, label) => Some(id),
+        _ => player.add_text_track(&url, language, label),
+    };
 }
 
 fn load_queue(state: &mut State) {
@@ -402,9 +429,7 @@ fn build_player(state: &mut State) {
     state.playback.next_tick = 0.0;
     state.playback.loading = true;
     crate::hls::set_media_session(&state.playback.title);
-    if let Some(url) = state.playback.subtitle_url.clone() {
-        crate::hls::load_subtitles(&url);
-    }
+    sync_subtitle_track(state);
 }
 
 /// Pause and release the player and the MediaSource feeding it.
@@ -984,7 +1009,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .label("Picture-in-Picture")
         .on_press(|state: &mut State| {
             if let Some(player) = &state.playback.player {
-                crate::hls::request_picture_in_picture(player);
+                player.request_picture_in_picture();
             }
         })
         .build(kit);
@@ -1055,13 +1080,11 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .color(kit.c.text_faint),
         );
 
-    // Cue times are movie time, like `position`. Drawn here because browser cues never
-    // reach the frames Rune copies out of the video element.
-    let cue = if showing.is_some() {
-        crate::hls::subtitle_at(current)
-    } else {
-        String::new()
-    };
+    // Drawn here because browser cues never reach the frames Rune copies out of the video
+    // element; the native WebVTT track exposes the active cue text instead.
+    let cue = showing
+        .and_then(Player::active_text_cue)
+        .unwrap_or_default();
     if !cue.is_empty() {
         video = video.child(
             row()

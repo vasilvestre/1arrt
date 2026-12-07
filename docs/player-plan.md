@@ -326,5 +326,5 @@ Criterion: no orphan ffmpeg after stop, and the seek matrix passes on Chrome and
 - The keyframe before the target can be ten seconds earlier.
 - Several sessions increase disk and GPU use. The cap and TTL are mandatory.
 - Changing the audio track with a new session is simple but not fluid. A later version can use several `SourceBuffer`s.
-- Rune draws the video into its canvas, so browser text tracks never show: the app parses WebVTT and draws cues itself. Picture-in-Picture goes through `Player::js_element` (anomalyco/rune#4045).
+- Rune draws the video into its canvas, so browser text tracks never show natively: the app attaches a WebVTT track with `Player::add_text_track` and draws the active cue itself with `Player::active_text_cue`, and asks for Picture-in-Picture with `Player::request_picture_in_picture` (anomalyco/rune#4045, shipped in dev `8a154c0e`).
 - Per-user settings need server storage, not only `localStorage`.

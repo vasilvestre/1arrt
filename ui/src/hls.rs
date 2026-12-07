@@ -1,7 +1,8 @@
 //! Browser bridge for the player. The JS module parses the HLS playlist and appends complete
 //! fMP4 segments to a MediaSource; Rune's Player then plays the object URL. It also covers
-//! what the Player leaves to the app on the web: subtitle cues, Picture-in-Picture and
-//! Media Session.
+//! what the Player leaves to the app on the web: Media Session, plus exposing the `<video>`
+//! element for tests and devtools. Subtitles and Picture-in-Picture go through `rune::Player`
+//! directly (`add_text_track`/`active_text_cue`, `request_picture_in_picture`).
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(module = "/src/hls.js")]
@@ -24,17 +25,6 @@ extern "C" {
     #[wasm_bindgen(js_name = disposeHlsSource)]
     pub fn dispose_hls_source(source_url: &str);
 
-    /// Fetch a WebVTT file for [`subtitle_at`]; an empty URL clears it.
-    #[wasm_bindgen(js_name = loadSubtitles)]
-    pub fn load_subtitles(url: &str);
-
-    /// Cue text showing at `seconds` of movie time, empty when none.
-    #[wasm_bindgen(js_name = subtitleAt)]
-    pub fn subtitle_at(seconds: f64) -> String;
-
-    #[wasm_bindgen(js_name = requestPictureInPicture)]
-    fn request_pip_on(element: &wasm_bindgen::JsValue);
-
     #[wasm_bindgen(js_name = exposeVideo)]
     fn expose_video(element: &wasm_bindgen::JsValue);
 
@@ -44,13 +34,6 @@ extern "C" {
     /// `play`, `pause`, `skip:<seconds>`, `seek:<seconds>` or empty.
     #[wasm_bindgen(js_name = takeMediaAction)]
     pub fn take_media_action() -> String;
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn request_picture_in_picture(player: &rune::Player) {
-    if let Some(element) = player.js_element() {
-        request_pip_on(&element);
-    }
 }
 
 /// Publish the player's element as `window.__onerarrtVideo` for tests and devtools.
@@ -82,14 +65,6 @@ pub fn hls_source_error(_: &str) -> String {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub fn dispose_hls_source(_: &str) {}
-#[cfg(not(target_arch = "wasm32"))]
-pub fn load_subtitles(_: &str) {}
-#[cfg(not(target_arch = "wasm32"))]
-pub fn subtitle_at(_: f64) -> String {
-    String::new()
-}
-#[cfg(not(target_arch = "wasm32"))]
-pub fn request_picture_in_picture(_: &rune::Player) {}
 #[cfg(not(target_arch = "wasm32"))]
 pub fn expose_player(_: &rune::Player) {}
 #[cfg(not(target_arch = "wasm32"))]

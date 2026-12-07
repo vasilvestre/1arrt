@@ -284,53 +284,10 @@ export function hlsBuffered(url) {
 }
 
 // ---- player extras -----------------------------------------------------------
-// Rune's Player draws the picture into its own surface. What it does not cover lives here:
-// subtitle cues (drawn by the app in Rune), Picture-in-Picture and Media Session.
-
-let cues = [];
-let cueUrl = "";
-
-// Fetch and parse a WebVTT file. Cue times are absolute movie seconds.
-export function loadSubtitles(url) {
-    cueUrl = url || "";
-    cues = [];
-    if (!cueUrl) return;
-    const wanted = cueUrl;
-    fetch(new URL(wanted, window.location.href).href)
-        .then((response) => (response.ok ? response.text() : ""))
-        .then((text) => { if (cueUrl === wanted) cues = parseVtt(text); })
-        .catch(() => {});
-}
-
-export function subtitleAt(seconds) {
-    // ponytail: linear scan, a binary search if cue counts ever hurt.
-    return cues
-        .filter((cue) => cue.start <= seconds && seconds < cue.end)
-        .map((cue) => cue.text)
-        .join("\n");
-}
-
-export function parseVtt(text) {
-    const out = [];
-    for (const block of text.replace(/\r/g, "").split(/\n\n+/)) {
-        const lines = block.split("\n");
-        const at = lines.findIndex((line) => line.includes("-->"));
-        if (at < 0) continue;
-        const [from, to] = lines[at].split("-->").map((part) => vttTime(part.trim().split(/\s+/)[0]));
-        const body = lines.slice(at + 1).join("\n").replace(/<[^>]+>/g, "").trim();
-        if (body && Number.isFinite(from) && Number.isFinite(to)) out.push({ start: from, end: to, text: body });
-    }
-    return out;
-}
-
-function vttTime(value) {
-    const parts = (value || "").split(":").map(Number);
-    return parts.reduce((total, part) => total * 60 + part, 0);
-}
-
-export function requestPictureInPicture(element) {
-    element?.requestPictureInPicture?.().catch((error) => console.warn("rune pip:", error));
-}
+// Rune's Player draws the picture into its own surface and, since anomalyco/rune#4045, owns
+// WebVTT subtitle tracks and Picture-in-Picture itself (`Player::add_text_track` /
+// `active_text_cue`, `request_picture_in_picture`). What is left here is Media Session and
+// exposing the <video> element for tests and devtools.
 
 // Rune keeps its <video> out of the DOM; the e2e tests and devtools read it from here.
 export function exposeVideo(element) {
