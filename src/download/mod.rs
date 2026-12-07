@@ -1,5 +1,6 @@
 pub mod infohash;
 pub mod nzbget;
+pub mod pipeline;
 
 pub mod sabnzbd;
 

@@ -313,8 +313,8 @@ pub(crate) async fn debug_config(State(s): State<AppState>) -> Json<serde_json::
 #[cfg(feature = "arr")]
 fn pipeline_timings() -> serde_json::Value {
     serde_json::json!({
-        "stall_after_seconds": crate::pipeline::STALL_AFTER.num_seconds(),
-        "missing_after_seconds": crate::pipeline::MISSING_AFTER.num_seconds(),
+        "stall_after_seconds": crate::download::pipeline::STALL_AFTER.num_seconds(),
+        "missing_after_seconds": crate::download::pipeline::MISSING_AFTER.num_seconds(),
     })
 }
 

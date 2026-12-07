@@ -475,6 +475,24 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     }
     #[cfg(feature = "arr")]
     crate::api::spawn_pipeline(state.clone());
+    #[cfg(feature = "arr")]
+    {
+        // Webhook notifications for the download pipeline.
+        use crate::download::pipeline::Event;
+        let mut events = state.pipeline.subscribe();
+        let pool_notify = pool.clone();
+        tokio::spawn(async move {
+            while let Ok(event) = events.recv().await {
+                let name = match event {
+                    Event::Grabbed { .. } => "download.grabbed",
+                    Event::Imported { .. } => "download.imported",
+                    Event::Failed { .. } => "download.failed",
+                };
+                let payload = serde_json::to_value(&event).unwrap_or_default();
+                crate::notifications::dispatch(&pool_notify, name, payload).await;
+            }
+        });
+    }
     let access = access::Access::load(pool.clone(), &cfg).await;
     let app = mount(
         router_with_access(state, pool, metrics, access.clone()),

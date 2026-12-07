@@ -115,7 +115,7 @@ pub(crate) async fn upgrade_item(
     let client = s.download_client.lock().unwrap().clone();
     if let Some(client) = client {
         let url = super::release_url(&release);
-        let grab = crate::pipeline::Release {
+        let grab = crate::download::pipeline::Release {
             url: &url,
             title: &release.title,
             request_id: None,
@@ -256,7 +256,7 @@ pub(crate) async fn regrab_item(
             "reason": "release has no download URL",
         })));
     }
-    let grab = crate::pipeline::Release {
+    let grab = crate::download::pipeline::Release {
         url: &url,
         title: &release.title,
         request_id: None,

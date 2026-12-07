@@ -4,7 +4,15 @@ pub mod system;
 use system::*;
 
 #[cfg(feature = "arr")]
+#[cfg(feature = "arr")]
+mod grabs;
+#[cfg(feature = "arr")]
 pub mod requests;
+#[cfg(feature = "arr")]
+#[cfg(feature = "arr")]
+pub use grabs::spawn_pipeline;
+#[cfg(feature = "arr")]
+use grabs::*;
 #[cfg(feature = "arr")]
 use requests::*;
 
@@ -15,8 +23,6 @@ use users::*;
 #[cfg(feature = "arr")]
 pub mod arr_compat;
 #[cfg(feature = "arr")]
-pub mod blacklist;
-#[cfg(feature = "arr")]
 pub mod cutoff;
 #[cfg(feature = "arr")]
 pub mod release_settings;
@@ -24,8 +30,6 @@ pub mod release_settings;
 pub mod seerr;
 #[cfg(feature = "arr")]
 use arr_compat::*;
-#[cfg(feature = "arr")]
-use blacklist::*;
 #[cfg(feature = "arr")]
 use cutoff::*;
 #[cfg(feature = "arr")]
@@ -103,9 +107,9 @@ pub struct AppState {
     #[cfg(feature = "media")]
     pub playback: Arc<crate::media::streaming::PlaybackService>,
     pub config: Option<crate::config::Config>,
-    /// Grab-to-library transitions; see [`crate::pipeline`].
+    /// Grab-to-library transitions; see [`crate::download::pipeline`].
     #[cfg(feature = "arr")]
-    pub pipeline: Arc<crate::pipeline::Events>,
+    pub pipeline: Arc<crate::download::pipeline::Events>,
 }
 
 impl Default for AppState {
@@ -132,7 +136,7 @@ impl Default for AppState {
             playback: Arc::new(crate::media::streaming::PlaybackService::new()),
             config: None,
             #[cfg(feature = "arr")]
-            pipeline: Arc::new(crate::pipeline::events()),
+            pipeline: Arc::new(crate::download::pipeline::events()),
         }
     }
 }
@@ -202,7 +206,7 @@ impl AppState {
             playback: Arc::new(crate::media::streaming::PlaybackService::new()),
             config: None,
             #[cfg(feature = "arr")]
-            pipeline: Arc::new(crate::pipeline::events()),
+            pipeline: Arc::new(crate::download::pipeline::events()),
         })
     }
 
@@ -940,7 +944,7 @@ async fn fulfill_request(state: &AppState, item: &RequestRow) -> Result<(), ApiE
     if url.is_empty() {
         return Err(ApiError::bad_request("no download url"));
     }
-    let release = crate::pipeline::Release {
+    let release = crate::download::pipeline::Release {
         url: &url,
         title: &best.title,
         request_id: Some(item.id),
@@ -1489,7 +1493,7 @@ async fn add_download(
         .and_then(|t| t.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| redact_url(&url));
-    let release = crate::pipeline::Release {
+    let release = crate::download::pipeline::Release {
         url: &url,
         title: &title,
         request_id: None,
@@ -1697,168 +1701,6 @@ async fn set_completed_downloads(
     }
     *s.completed_downloads.lock().unwrap() = Some(p.clone());
     Ok(Json(json!({"ok": true, "path": p})))
-}
-
-#[cfg(feature = "arr")]
-async fn scan_imports(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let library = library(&s).ok_or_else(|| {
-        ApiError::bad_request(
-            "completed downloads folder is not set (Settings, or completed_downloads in config.toml)",
-        )
-    })?;
-    if !library.completed.exists() {
-        return Err(ApiError::not_found(format!(
-            "completed_downloads path not found: {}",
-            library.completed.display()
-        )));
-    }
-    let reports = crate::pipeline::import_completed(db_pool(&s)?, &library, None).await;
-    Ok(Json(json!(
-        reports
-            .iter()
-            .map(|r| json!({
-                "source": r.source,
-                "destination": r.destination,
-                "status": format!("{:?}", r.status),
-                "reason": r.reason,
-            }))
-            .collect::<Vec<_>>()
-    )))
-}
-
-#[cfg(feature = "arr")]
-async fn list_grabs(State(s): State<AppState>) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    Ok(Json(
-        crate::pipeline::recent(db_pool(&s)?, 100)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-/// Where finished downloads are and where imports go: the configured roots, else a
-/// `library` folder beside the downloads.
-#[cfg(feature = "arr")]
-fn library(s: &AppState) -> Option<crate::pipeline::Library> {
-    let completed = s.completed_downloads.lock().unwrap().clone()?;
-    let roots = s.roots.lock().unwrap().clone();
-    let fallback = completed
-        .parent()
-        .map(|p| p.join("library"))
-        .unwrap_or_else(|| std::path::PathBuf::from("/tmp/onerarrt-library"));
-    Some(crate::pipeline::Library {
-        movies: roots.movies.unwrap_or_else(|| fallback.clone()),
-        tv: roots.tv.unwrap_or(fallback),
-        completed,
-    })
-}
-
-/// Send a release to a download client, tracked by the pipeline when there is a
-/// database. Returns the info hash when known.
-#[cfg(feature = "arr")]
-pub(crate) async fn grab_release(
-    s: &AppState,
-    client: &dyn crate::download::DownloadClient,
-    release: crate::pipeline::Release<'_>,
-) -> Result<Option<String>, ApiError> {
-    let url = release.url.to_string();
-    let hash = match &s.db {
-        Some(pool) => {
-            crate::pipeline::grab(pool, &s.pipeline, client, release, chrono::Utc::now())
-                .await
-                .map_err(ApiError::from)?
-                .1
-        }
-        None => {
-            Some(client.add(release.url).await.map_err(ApiError::from)?).filter(|h| !h.is_empty())
-        }
-    };
-    tracing::info!(url = %redact_url(&url), hash = ?hash, "grab sent to the download client");
-    Ok(hash)
-}
-
-/// The URL a release is fetched from: its download link, else its magnet.
-#[cfg(feature = "arr")]
-pub(crate) fn release_url(release: &Release) -> String {
-    if release.download_url.is_empty() {
-        release.magnet.clone().unwrap_or_default()
-    } else {
-        release.download_url.clone()
-    }
-}
-
-/// Run the pipeline every minute, and react to its events: a request becomes
-/// available once imported, a failed request searches again (three grabs at most),
-/// and both send notifications.
-#[cfg(feature = "arr")]
-pub fn spawn_pipeline(s: AppState) {
-    let Some(pool) = s.db.clone() else { return };
-    let ticker = s.clone();
-    let ticker_pool = pool.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            let client = ticker.download_client.lock().unwrap().clone();
-            let Some(client) = client else { continue };
-            let library = library(&ticker);
-            let now = chrono::Utc::now();
-            if let Err(e) = crate::pipeline::tick(
-                &ticker_pool,
-                &ticker.pipeline,
-                client.as_ref(),
-                library.as_ref(),
-                now,
-            )
-            .await
-            {
-                tracing::warn!(error = %e, "pipeline tick failed");
-            }
-        }
-    });
-    let mut rx = s.pipeline.subscribe();
-    tokio::spawn(async move {
-        use crate::pipeline::Event;
-        while let Ok(event) = rx.recv().await {
-            match &event {
-                Event::Grabbed { .. } => continue,
-                Event::Imported { request_id, .. } => {
-                    if let Some(id) = request_id {
-                        let _ = requests::set_request_status(&s, *id, "available").await;
-                    }
-                    crate::notifications::dispatch(&pool, "download.imported", json!(event)).await;
-                }
-                Event::Failed { request_id, .. } => {
-                    crate::notifications::dispatch(&pool, "download.failed", json!(event)).await;
-                    if let Some(id) = request_id {
-                        retry_request(&s, &pool, *id).await;
-                    }
-                }
-            }
-        }
-    });
-}
-
-/// Grab the next best release for a request whose grab failed; the failed release
-/// is blocklisted, so the search skips it.
-#[cfg(feature = "arr")]
-async fn retry_request(s: &AppState, pool: &SqlitePool, id: i64) {
-    const MAX_GRABS: i64 = 3;
-    let grabs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM grabs WHERE request_id = ?")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(MAX_GRABS);
-    if grabs >= MAX_GRABS {
-        tracing::warn!(request = id, grabs, "request gave up after failed grabs");
-        return;
-    }
-    match requests::request_by_id(pool, id).await {
-        Ok(item) => {
-            if let Err(e) = fulfill_request(s, &item).await {
-                tracing::warn!(request = id, error = %e.message, "request retry found nothing");
-            }
-        }
-        Err(e) => tracing::warn!(request = id, error = %e.message, "request retry: request gone"),
-    }
 }
 
 async fn list_tasks(State(s): State<AppState>) -> Json<serde_json::Value> {
@@ -2112,50 +1954,4 @@ async fn delete_item(
     Ok(Json(
         json!({"ok": true, "id": id, "trashed": trashed.map(|x| x.to_string_lossy().to_string())}),
     ))
-}
-
-#[cfg(feature = "arr")]
-/// A grab URL with its credentials masked, for logs: indexers put the API key or
-/// passkey in the query string.
-fn redact_url(url: &str) -> String {
-    const SECRET: [&str; 5] = ["apikey", "api_key", "passkey", "token", "key"];
-    let Ok(mut parsed) = reqwest::Url::parse(url) else {
-        return "<unparsable url>".to_string();
-    };
-    let pairs: Vec<(String, String)> = parsed
-        .query_pairs()
-        .map(|(k, v)| {
-            let secret = SECRET.contains(&k.to_ascii_lowercase().as_str());
-            (
-                k.into_owned(),
-                if secret {
-                    "REDACTED".into()
-                } else {
-                    v.into_owned()
-                },
-            )
-        })
-        .collect();
-    if !pairs.is_empty() {
-        parsed.query_pairs_mut().clear().extend_pairs(pairs);
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        let _ = parsed.set_username("REDACTED");
-        let _ = parsed.set_password(None);
-    }
-    parsed.into()
-}
-
-#[cfg(all(test, feature = "arr"))]
-mod redact_tests {
-    #[test]
-    fn grab_urls_lose_their_keys() {
-        let out = super::redact_url("https://c411.org/api?t=get&id=abc&apikey=SECRET");
-        assert!(!out.contains("SECRET"), "{out}");
-        assert!(out.contains("id=abc"));
-        assert!(!super::redact_url("https://u:pw@x.test/a.torrent").contains("pw"));
-        assert!(
-            !super::redact_url("magnet:?xt=urn:btih:abc&tr=x&passkey=SECRET").contains("SECRET")
-        );
-    }
 }

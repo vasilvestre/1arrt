@@ -789,7 +789,7 @@ pub(crate) async fn run_automation(
             Some(client) => Some(std::sync::Arc::new(client)),
             None => s.download_client.lock().unwrap().clone(),
         };
-        let grab = crate::pipeline::Release {
+        let grab = crate::download::pipeline::Release {
             url,
             title: &req.title,
             request_id: None,
@@ -950,7 +950,7 @@ pub(crate) async fn ingest_announce(
         && let Some(url) = req.url.as_deref().filter(|u| !u.is_empty())
     {
         let client = s.download_client.lock().unwrap().clone();
-        let grab = crate::pipeline::Release {
+        let grab = crate::download::pipeline::Release {
             url,
             title: &req.title,
             request_id: None,
