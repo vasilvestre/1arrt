@@ -86,15 +86,7 @@ impl IndexerConfig {
 }
 
 /// One search result from an indexer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Release {
-    pub title: String,
-    pub download_url: String,
-    pub size: u64,
-    pub indexer: String,
-    pub quality_hint: Option<String>,
-    pub magnet: Option<String>,
-}
+pub use crate::domain::Release;
 
 #[async_trait::async_trait]
 pub trait Indexer: Send + Sync {

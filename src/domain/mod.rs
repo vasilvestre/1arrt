@@ -3,6 +3,23 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+#[cfg(feature = "media")]
+pub mod naming;
+#[cfg(feature = "arr")]
+pub mod quality;
+
+/// One search result from an indexer. Scoring reads it, so it lives in the
+/// domain layer rather than in `indexers`; `indexers::Release` re-exports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    pub title: String,
+    pub download_url: String,
+    pub size: u64,
+    pub indexer: String,
+    pub quality_hint: Option<String>,
+    pub magnet: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {
     Movie,

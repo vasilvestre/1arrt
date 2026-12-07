@@ -1,7 +1,7 @@
 //! Quality profiles, custom formats and deterministic release scoring.
 //!
 //! A profile is loaded from TOML, either from disk or from the built-in set in
-//! `src/quality/profiles`. Scoring is pure: the same profile and release always
+//! `src/domain/quality/profiles`. Scoring is pure: the same profile and release always
 //! produce the same score and the same rejection reason.
 //!
 //! # Example
@@ -41,7 +41,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::Error;
-use crate::indexers::Release;
+use crate::domain::Release;
 
 pub const KB: u64 = 1_000;
 pub const MB: u64 = 1_000 * KB;
