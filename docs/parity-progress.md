@@ -218,6 +218,7 @@ Last updated: 2026-12-07.
 | Audit log | Done | audit_log + `/api/v1/audit` + test |
 | Rate limiting/lockout | Done | per-IP 300 req/min middleware + unit test |
 | Metrics | Done | /metrics + tests |
+| Inbound webhooks (download client completion) | Done | `webhooks_in` feature flag (implies `arr`); `POST /api/v1/webhooks/download/{client_id}` + per-client token issued once on creation + test |
 
 ## 14. Interoperability (docs/interop.md)
 

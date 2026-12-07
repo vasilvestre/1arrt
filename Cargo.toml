@@ -116,8 +116,12 @@ emby = ["platform"]
 # job on a worker over SSH. Opt-in: also set ONERARRT_FFMPEG=rrffmpeg.
 # https://github.com/vasilvestre/rrffmpeg
 rrffmpeg = ["media"]
+# Inbound webhooks: a per-download-client token lets the client (qBittorrent, etc.)
+# POST its completion event to trigger the same import-scan path the poller calls,
+# instead of only polling. Implies `arr`, since it feeds the *arr import pipeline.
+webhooks_in = ["arr"]
 # Everything.
-full = ["media", "arr", "platform", "rrffmpeg"]
+full = ["media", "arr", "platform", "rrffmpeg", "webhooks_in"]
 profiling = []
 # Use jemalloc instead of the system allocator. Cross-thread frees (values built
 # in one Tokio task and dropped in another) contend on the glibc arena lock.

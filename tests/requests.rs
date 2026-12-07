@@ -1581,6 +1581,103 @@ async fn completed_download_scan_imports_files() {
     );
 }
 
+#[cfg(feature = "webhooks_in")]
+#[tokio::test]
+async fn download_webhook_with_valid_token_imports_completed_files() {
+    use std::sync::{Arc, Mutex};
+    let (dir, pool, _) = app().await;
+    let completed = dir.path().join("completed");
+    tokio::fs::create_dir_all(&completed).await.unwrap();
+    tokio::fs::write(completed.join("Movie.MKV"), b"bytes")
+        .await
+        .unwrap();
+
+    let mut state = AppState::from_pool(pool.clone()).await.unwrap();
+    state.completed_downloads = Arc::new(Mutex::new(Some(completed.clone())));
+    state.roots = Arc::new(Mutex::new(Roots {
+        movies: Some(dir.path().join("library")),
+        tv: Some(dir.path().join("tv")),
+        ..Default::default()
+    }));
+    let app = router_with_state(state);
+
+    // Register a download client: this is the only place a webhook token is
+    // ever handed out, exactly once, in this response.
+    let create = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/download-clients")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"name": "qbt", "url": "http://127.0.0.1:1"}).to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(create).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let created = body_json(res).await;
+    let token = created["webhook_token"]
+        .as_str()
+        .expect("webhook_token is returned once, on creation")
+        .to_string();
+
+    // A subsequent list never echoes the token back.
+    let list = Request::builder()
+        .uri("/api/v1/download-clients")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(list).await.unwrap();
+    let listed = body_json(res).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c.get("webhook_token").is_none()),
+        "{listed}"
+    );
+
+    // Missing/invalid token is rejected.
+    let unauth = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/webhooks/download/qbt")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(unauth).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let bad_token = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/webhooks/download/qbt")
+        .header("x-webhook-token", "not-the-token")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(bad_token).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // The valid token triggers the same import-scan path `scan_imports` calls.
+    let webhook = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/webhooks/download/qbt")
+        .header("x-webhook-token", token)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(webhook).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let reports = body_json(res).await;
+    assert!(
+        reports
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "Imported"),
+        "{reports}"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imports WHERE status = 'imported'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
 #[tokio::test]
 async fn bulk_edit_updates_monitor_mode() {
     let (_dir, pool, app) = app().await;

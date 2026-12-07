@@ -84,7 +84,7 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 ### 4.3 Webhooks and notifications
 
 - Outbound webhooks (Discord, Telegram, email, ntfy, etc.) for events: grab, import, failure, request, playback.
-- Inbound webhooks for download client completion (optional; we also poll).
+- Inbound webhooks for download client completion (optional; we also poll). `POST /api/v1/webhooks/download/{client_id}` (`client_id` is the download client's configured `name`), authenticated with a per-client token issued once, in the response, when the client is added (never echoed back on later reads), triggers the exact same import-scan path (`crate::download::pipeline::import_completed`) the poller calls. Behind the `webhooks_in` feature flag (implies `arr`), so a build that only polls does not carry the extra route and token storage.
 
 ## 5. In-process architecture
 
@@ -95,7 +95,7 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 - No serialization between internal components.
 - Database is the durable event log; in-memory state is derived.
 
-Feature flags (Cargo): `media`, `arr`, `platform`, `rrffmpeg`. Trim builds with `--no-default-features`. The optional `rrffmpeg` flag keeps remote GPU dispatch out of builds that do not need it; set `ONERARRT_FFMPEG=rrffmpeg` at runtime to route transcodes and encoder probes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg).
+Feature flags (Cargo): `media`, `arr`, `platform`, `rrffmpeg`, `webhooks_in`. Trim builds with `--no-default-features`. The optional `rrffmpeg` flag keeps remote GPU dispatch out of builds that do not need it; set `ONERARRT_FFMPEG=rrffmpeg` at runtime to route transcodes and encoder probes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg). The optional `webhooks_in` flag (implies `arr`) adds the inbound download-completion webhook route and its per-client token storage described in 4.3.
 
 ## 6. Replacing features across products
 

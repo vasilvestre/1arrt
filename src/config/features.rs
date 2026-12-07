@@ -13,9 +13,11 @@ pub const ARR: &str = "arr";
 pub const PLATFORM: &str = "platform";
 /// Remote GPU dispatch through the rrffmpeg ffmpeg wrapper.
 pub const RRFFMPEG: &str = "rrffmpeg";
+/// Inbound webhooks for download-client completion.
+pub const WEBHOOKS_IN: &str = "webhooks_in";
 
 /// All feature names in a stable order.
-pub const ALL: &[&str] = &[MEDIA, ARR, PLATFORM, RRFFMPEG];
+pub const ALL: &[&str] = &[MEDIA, ARR, PLATFORM, RRFFMPEG, WEBHOOKS_IN];
 
 /// Normalize a user-facing feature name to its canonical name.
 pub fn canonical(name: &str) -> Option<&'static str> {
@@ -24,6 +26,7 @@ pub fn canonical(name: &str) -> Option<&'static str> {
         "arr" | "star-arr" | "*arr" | "release" | "releases" => Some(ARR),
         "platform" | "platforms" | "jellyfin" | "emby" | "media-platform" => Some(PLATFORM),
         "rrffmpeg" | "remote-ffmpeg" | "remote-gpu" | "gpu-worker" => Some(RRFFMPEG),
+        "webhooks_in" | "webhooks-in" | "inbound-webhooks" => Some(WEBHOOKS_IN),
         "all" | "full" => None, // handled by caller
         _ => None,
     }
@@ -40,6 +43,7 @@ pub fn compiled(name: &str) -> bool {
         ARR => cfg!(feature = "arr"),
         PLATFORM => cfg!(feature = "platform"),
         RRFFMPEG => cfg!(feature = "rrffmpeg"),
+        WEBHOOKS_IN => cfg!(feature = "webhooks_in"),
         _ => false,
     }
 }

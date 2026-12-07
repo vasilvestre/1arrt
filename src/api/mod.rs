@@ -706,6 +706,14 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/debug/config", get(debug_config));
     }
 
+    #[cfg(feature = "webhooks_in")]
+    if features::enabled("webhooks_in") {
+        router = router.route(
+            "/api/v1/webhooks/download/{client_id}",
+            post(download_webhook),
+        );
+    }
+
     #[cfg(feature = "media")]
     if features::enabled("media") {
         router = router
@@ -1256,6 +1264,14 @@ impl ApiError {
             message: message.into(),
         }
     }
+
+    #[cfg(feature = "webhooks_in")]
+    fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: message.into(),
+        }
+    }
 }
 
 #[cfg(feature = "media")]
@@ -1571,13 +1587,24 @@ async fn add_download_client(
         }
     }
 
+    // Re-issued on every create/edit, like the rest of this row: `add_download_client`
+    // always deletes then re-inserts, so there is no separate "edit" path to keep an
+    // old token across. Exposed once, in this response only (never echoed back by
+    // `list_download_clients`), the same "never echo back a key" pattern as API keys
+    // (`src/api/users.rs::create_api_key`).
+    #[cfg(feature = "webhooks_in")]
+    let webhook_token =
+        features::enabled("webhooks_in").then(|| format!("whk_{}", uuid::Uuid::new_v4().simple()));
+    #[cfg(not(feature = "webhooks_in"))]
+    let webhook_token: Option<String> = None;
+
     if let Some(db) = &s.db {
         let _ = sqlx::query("DELETE FROM download_clients WHERE name = ?")
             .bind(&cfg.name)
             .execute(db)
             .await;
         let _ = sqlx::query(
-            "INSERT INTO download_clients (kind, name, url, username, password, save_path, category, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO download_clients (kind, name, url, username, password, save_path, category, tags, webhook_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&cfg.kind)
         .bind(&cfg.name)
@@ -1587,6 +1614,7 @@ async fn add_download_client(
         .bind(&cfg.save_path)
         .bind(&cfg.category)
         .bind(&cfg.tags)
+        .bind(&webhook_token)
         .execute(db)
         .await;
     }
@@ -1603,7 +1631,11 @@ async fn add_download_client(
         );
         *s.download_client.lock().unwrap() = Some(Arc::new(client));
     }
-    Ok(Json(json!({"ok": true, "name": cfg.name})))
+    let mut body = json!({"ok": true, "name": cfg.name});
+    if let Some(token) = webhook_token {
+        body["webhook_token"] = json!(token);
+    }
+    Ok(Json(body))
 }
 
 #[cfg(feature = "arr")]
