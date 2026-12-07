@@ -716,6 +716,296 @@ impl QBittorrentClient {
     pub async fn version(&self) -> Result<String, Error> {
         self.app_version().await
     }
+
+    // ---- qBittorrent's own RSS feeds and auto-download rules ----
+    //
+    // These wrap qBittorrent Web API v2's `rss/*` endpoints: its built-in
+    // RSS reader and auto-downloader, unrelated to onerarrt's own generic
+    // indexer `rss_feeds` table and release pipeline.
+
+    /// Create an RSS folder (`rss/addFolder`). `path` uses qBittorrent's
+    /// `\` separator for nesting, e.g. `"Shows\\Anime"`.
+    pub async fn rss_add_folder(&self, path: &str) -> Result<(), Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/rss/addFolder"))
+            .header(COOKIE, cookie)
+            .form(&[("path", path)])
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent rss/addFolder request failed: {e}")))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("rss/addFolder", status));
+        }
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Error::Other(format!(
+                "qBittorrent rss/addFolder failed: {status} {body}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Add an RSS feed (`rss/addFeed`). `path` places it inside an existing
+    /// folder, in the same `\`-separated notation as [`Self::rss_add_folder`];
+    /// omit it to add the feed at the top level.
+    pub async fn rss_add_feed(&self, url: &str, path: Option<&str>) -> Result<(), Error> {
+        let cookie = self.ensure_session().await?;
+        let mut form: Vec<(&str, &str)> = vec![("url", url)];
+        if let Some(p) = path {
+            form.push(("path", p));
+        }
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/rss/addFeed"))
+            .header(COOKIE, cookie)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent rss/addFeed request failed: {e}")))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("rss/addFeed", status));
+        }
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Error::Other(format!(
+                "qBittorrent rss/addFeed failed: {status} {body}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Remove an RSS feed or folder (`rss/removeItem`). `path` is the full
+    /// item path as returned by [`Self::rss_items`].
+    pub async fn rss_remove_item(&self, path: &str) -> Result<(), Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/rss/removeItem"))
+            .header(COOKIE, cookie)
+            .form(&[("path", path)])
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent rss/removeItem request failed: {e}")))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("rss/removeItem", status));
+        }
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Error::Other(format!(
+                "qBittorrent rss/removeItem failed: {status} {body}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// List RSS feeds (`rss/items`), flattened out of qBittorrent's nested
+    /// folder tree into one entry per feed.
+    pub async fn rss_items(&self) -> Result<Vec<RssFeed>, Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .get(self.endpoint("api/v2/rss/items"))
+            .header(COOKIE, cookie)
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent rss/items request failed: {e}")))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("rss/items", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!(
+                "qBittorrent rss/items failed: {status}"
+            )));
+        }
+        let tree: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent rss/items response failed: {e}")))?;
+        let mut feeds = Vec::new();
+        flatten_rss_tree(&tree, "", &mut feeds);
+        Ok(feeds)
+    }
+
+    /// Set (create or replace) an auto-download rule (`rss/setRule`).
+    pub async fn rss_set_rule(&self, name: &str, rule: &RssRule) -> Result<(), Error> {
+        let cookie = self.ensure_session().await?;
+        let rule_def = serde_json::to_string(rule)
+            .map_err(|e| Error::Other(format!("qBittorrent rss rule serialization failed: {e}")))?;
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/rss/setRule"))
+            .header(COOKIE, cookie)
+            .form(&[("ruleName", name), ("ruleDef", rule_def.as_str())])
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent rss/setRule request failed: {e}")))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("rss/setRule", status));
+        }
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Error::Other(format!(
+                "qBittorrent rss/setRule failed: {status} {body}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// List auto-download rules (`rss/rules`).
+    pub async fn rss_rules(&self) -> Result<Vec<(String, RssRule)>, Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .get(self.endpoint("api/v2/rss/rules"))
+            .header(COOKIE, cookie)
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent rss/rules request failed: {e}")))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("rss/rules", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!(
+                "qBittorrent rss/rules failed: {status}"
+            )));
+        }
+        let map: std::collections::BTreeMap<String, RssRule> = resp
+            .json()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent rss/rules response failed: {e}")))?;
+        Ok(map.into_iter().collect())
+    }
+
+    /// Remove an auto-download rule (`rss/removeRule`).
+    pub async fn rss_remove_rule(&self, name: &str) -> Result<(), Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/rss/removeRule"))
+            .header(COOKIE, cookie)
+            .form(&[("ruleName", name)])
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent rss/removeRule request failed: {e}")))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("rss/removeRule", status));
+        }
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Error::Other(format!(
+                "qBittorrent rss/removeRule failed: {status} {body}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// One feed out of qBittorrent's RSS folder tree, flattened by
+/// [`QBittorrentClient::rss_items`].
+#[derive(Debug, Clone, serde::Serialize, Default)]
+pub struct RssFeed {
+    /// Full item path, `\`-separated (qBittorrent's own notation).
+    pub path: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub last_build_date: Option<String>,
+    #[serde(default)]
+    pub is_loading: bool,
+    #[serde(default)]
+    pub has_error: bool,
+}
+
+/// Walk qBittorrent's `rss/items` response: an object tree where a feed
+/// has a `"url"` key and a folder is a plain nested object.
+fn flatten_rss_tree(node: &serde_json::Value, prefix: &str, out: &mut Vec<RssFeed>) {
+    let Some(map) = node.as_object() else {
+        return;
+    };
+    for (name, value) in map {
+        let item_path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}\\{name}")
+        };
+        if value.get("url").and_then(|u| u.as_str()).is_some() {
+            out.push(RssFeed {
+                path: item_path,
+                url: value
+                    .get("url")
+                    .and_then(|u| u.as_str())
+                    .map(str::to_string),
+                title: value
+                    .get("title")
+                    .and_then(|t| t.as_str())
+                    .map(str::to_string),
+                last_build_date: value
+                    .get("lastBuildDate")
+                    .and_then(|t| t.as_str())
+                    .map(str::to_string),
+                is_loading: value
+                    .get("isLoading")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false),
+                has_error: value
+                    .get("hasError")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false),
+            });
+        } else {
+            flatten_rss_tree(value, &item_path, out);
+        }
+    }
+}
+
+/// An auto-download rule, matching qBittorrent's `rss/setRule` /
+/// `rss/rules` JSON shape.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RssRule {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub must_contain: String,
+    #[serde(default)]
+    pub must_not_contain: String,
+    #[serde(default)]
+    pub use_regex: bool,
+    #[serde(default)]
+    pub episode_filter: String,
+    #[serde(default)]
+    pub smart_filter: bool,
+    #[serde(default)]
+    pub previously_matched_episodes: Vec<String>,
+    #[serde(default)]
+    pub affected_feeds: Vec<String>,
+    #[serde(default)]
+    pub ignore_days: i64,
+    #[serde(default)]
+    pub last_match: String,
+    #[serde(default)]
+    pub add_paused: Option<bool>,
+    #[serde(default)]
+    pub assigned_category: String,
+    #[serde(default)]
+    pub save_path: String,
+    #[serde(default)]
+    pub torrent_content_layout: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[async_trait::async_trait]
