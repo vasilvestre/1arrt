@@ -22,3 +22,22 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 pub fn generate_csrf() -> String {
     uuid::Uuid::new_v4().to_string()
 }
+
+/// The identity `crate::web`'s proxy-auth middleware resolved for the current
+/// request, attached as a request extension so handlers can gate admin-only
+/// operations. Absent when no identity was asserted for the request (no
+/// reverse-proxy headers, bearer token, or API key); callers treat that the
+/// same as `admin`, matching the existing behaviour of installs that have
+/// not configured authentication at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentUser {
+    pub id: Option<String>,
+    pub name: String,
+    pub role: String,
+}
+
+impl CurrentUser {
+    pub fn is_admin(&self) -> bool {
+        self.role == "admin"
+    }
+}
