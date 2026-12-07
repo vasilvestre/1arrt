@@ -642,6 +642,9 @@ pub struct State {
     pub access_proxies: TextEdit,
     pub access_user: TextEdit,
     pub access_pass: TextEdit,
+    pub access_base_url: TextEdit,
+    /// UI-only: there is no bind-address or network gate tied to this flag.
+    pub access_remote_enabled: bool,
     /// Read-only summary: where the settings come from and detected interfaces.
     pub access_info: String,
     /// `instance` from the first `server` event; a different one later means
@@ -766,6 +769,8 @@ impl Default for State {
             access_proxies: TextEdit::new(""),
             access_user: TextEdit::new(""),
             access_pass: TextEdit::new(""),
+            access_base_url: TextEdit::new(""),
+            access_remote_enabled: false,
             access_info: String::new(),
             server_instance: String::new(),
             server_changed: false,

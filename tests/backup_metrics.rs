@@ -468,4 +468,85 @@ mod remote_access {
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         assert_eq!(status(second).await, Some(200));
     }
+
+    #[tokio::test]
+    async fn base_url_and_remote_access_flag_round_trip() {
+        let (app, _d) = app().await;
+        let r = call(
+            &app,
+            "127.0.0.1",
+            save(
+                r#"{"listen":["127.0.0.1:8096"],"base_url":"/onerarrt/","enable_remote_access":true}"#,
+            ),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        // Stored normalized (no trailing slash), same as config.toml's url_base.
+        assert!(text.contains("\"base_url\":\"/onerarrt\""));
+        assert!(text.contains("\"enable_remote_access\":true"));
+
+        let r = call(&app, "127.0.0.1", get("/api/v1/settings/access")).await;
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.contains("\"base_url\":\"/onerarrt\""));
+        assert!(text.contains("\"enable_remote_access\":true"));
+
+        // Reset goes back to no override.
+        let reset = Request::builder()
+            .method("POST")
+            .uri("/api/v1/settings/access/reset")
+            .body(Body::empty())
+            .unwrap();
+        let r = call(&app, "127.0.0.1", reset).await;
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.contains("\"base_url\":\"\""));
+        assert!(text.contains("\"enable_remote_access\":false"));
+    }
+
+    #[tokio::test]
+    async fn trusted_proxies_setting_grants_forwarded_identity() {
+        let (app, _d) = app().await;
+        let r = call(
+            &app,
+            "127.0.0.1",
+            save(
+                r#"{"listen":["127.0.0.1:8096"],"allow_ips":["203.0.113.0/24","10.0.0.0/8"],"trusted_proxies":["203.0.113.5/32"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let req = || {
+            Request::builder()
+                .uri("/healthz")
+                .header("x-forwarded-user", "mallory")
+                .header("x-forwarded-groups", "admin")
+                .body(Body::empty())
+                .unwrap()
+        };
+        // The configured trusted proxy's own forwarded identity is honoured.
+        assert!(
+            call(&app, "203.0.113.5", req())
+                .await
+                .headers()
+                .contains_key("x-onerarrt-user"),
+            "a request whose peer matches trusted_proxies must have its identity headers believed"
+        );
+        // A different, non-trusted peer cannot forge the same header.
+        assert!(
+            !call(&app, "10.0.0.9", req())
+                .await
+                .headers()
+                .contains_key("x-onerarrt-user"),
+            "a peer outside trusted_proxies must not have its identity headers believed"
+        );
+    }
 }

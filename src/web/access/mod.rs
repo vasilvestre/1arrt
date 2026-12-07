@@ -16,5 +16,5 @@ mod settings;
 
 pub use api::routes;
 pub use guard::{Client, middleware};
-pub use manager::Access;
+pub use manager::{Access, peek_url_base};
 pub use settings::Settings;
