@@ -394,11 +394,16 @@ pub fn router_with_access(
 }
 
 pub async fn serve(cfg: Config) -> anyhow::Result<()> {
+    let mut cfg = cfg;
     #[cfg(feature = "media")]
     crate::media::streaming::cleanup_stale_dirs(crate::media::streaming::transcode_base());
     let pool = crate::db::connect(&cfg)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    // A base_url saved from Settings > Remote access overrides config.toml's,
+    // and must match what `state` reports to clients and what `mount` below
+    // wraps the router in, so resolve it before anything else reads it.
+    cfg.url_base = access::peek_url_base(&pool, &cfg.url_base).await;
     let state = crate::api::AppState::from_pool_with_config(pool.clone(), &cfg)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;

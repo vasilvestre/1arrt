@@ -8,7 +8,7 @@ Legend:
 - **Missing**: not implemented.
 - **Blocked**: needs a real device, client, credential, or product decision that this environment cannot supply.
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Settings > Remote access, which already covered listen/allow-list/proxies/basic auth).
 
 ## Summary
 
@@ -44,6 +44,7 @@ Last updated: 2026-12-07.
 | Watch directory / library path setting (UI) | Done | Settings Library roots + API + test |
 | Free-space awareness | Done | statvfs endpoint + Settings display + test |
 | Settings by area | Done | Settings split into General, Playback, Audio & subtitles, Transcoding, Libraries, Downloads, Indexers, Notifications, Remote access; `?section=` deep links + e2e |
+| Remote access settings (listen/allow-list/proxies/base URL) | Done | `GET/POST /settings/access` + `settings` table; `listen` (multi-address, live rebind), `allow_ips`, `trusted_proxies` (wired into the real header-trust check in `src/web/access/guard.rs`), basic auth, `base_url` (sub-path mount, needs a restart) + UI panel + tests. `enable_remote_access` is stored and shown but is UI-only: no bind-address/network gate is tied to it (see `docs/interop.md` section 2) |
 | First-run setup | Done | Opens while no library folder is set (or from Settings / empty Home): language, folders, TMDB key, languages, download client, indexers, first scan + e2e |
 | TMDB key from the UI | Done | Settings > General and the setup take the key, check it with TMDB, store it and switch providers without a restart; config.toml / env stay the fallback; the key is never echoed + test + e2e |
 | Server branding | Done | Settings > General takes the server name, slogan and login disclaimer; `GET/POST /settings/general` stores them in `settings`; `/System/Info`, `/System/Info/Public`, `/System/Configuration` and `/Branding/Configuration` report them; empty reverts to `onerarrt` + test |

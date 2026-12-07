@@ -39,6 +39,11 @@ struct Update {
     basic_password: Option<String>,
     #[serde(default)]
     basic_jellyfin: bool,
+    /// Path prefix override; applied on next restart. See `AccessSettings::base_url`.
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    enable_remote_access: bool,
 }
 
 type ApiErr = (StatusCode, String);
@@ -70,6 +75,8 @@ async fn update(
         basic_user: user,
         basic_hash: hash,
         basic_jellyfin: u.basic_jellyfin,
+        base_url: crate::config::normalize_url_base(&u.base_url),
+        enable_remote_access: u.enable_remote_access,
     };
     let result = a.apply(new, "ui", true).await;
     let outcome = result.as_ref().map(|_| "ok").unwrap_or("rejected");

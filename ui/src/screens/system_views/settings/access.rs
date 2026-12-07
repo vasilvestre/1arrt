@@ -1,6 +1,6 @@
 //! Which addresses the server listens on and who may connect.
 
-use super::{group, labelled};
+use super::{ChipAction, chips, group, labelled};
 use crate::State;
 use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
@@ -56,6 +56,26 @@ pub fn view(state: &State, kit: &Kit) -> El {
             .width(None)
             .build(kit),
     );
+    let base_url = field(
+        &state.access_base_url,
+        "Base URL (reverse-proxy sub-path, e.g. /onerarrt)",
+        "/onerarrt",
+        |s| &mut s.access_base_url,
+    );
+    let remote_toggle = chips(
+        kit,
+        "Remote access (informational; does not itself open or close a port)",
+        [true, false].map(|value| {
+            let action: ChipAction = Box::new(move |s: &mut State| {
+                s.access_remote_enabled = value;
+            });
+            (
+                (if value { "Enabled" } else { "Disabled" }).to_string(),
+                state.access_remote_enabled == value,
+                action,
+            )
+        }),
+    );
     let save = Button::new("Save and apply")
         .variant(ButtonVariant::Submit)
         .on_press(|s: &mut State| {
@@ -71,6 +91,8 @@ pub fn view(state: &State, kit: &Kit) -> El {
                 "trusted_proxies": split(&s.access_proxies.text),
                 "basic_user": s.access_user.text.trim(),
                 "basic_password": s.access_pass.text,
+                "base_url": s.access_base_url.text.trim(),
+                "enable_remote_access": s.access_remote_enabled,
             })
             .to_string();
             crate::client::spawn_post_json("settings/access", body, |s, resp| {
@@ -92,7 +114,7 @@ pub fn view(state: &State, kit: &Kit) -> El {
             });
         })
         .build(kit);
-    group(
+    let listening = group(
         kit,
         "Listening and access",
         "Applied at once. Connections from this machine are never blocked, so a mistake can \
@@ -112,6 +134,20 @@ pub fn view(state: &State, kit: &Kit) -> El {
             .font(kit.ty.caption())
             .color(kit.c.text_muted)
             .wrap(),
+    );
+    let remote = group(
+        kit,
+        "Remote access",
+        "Base URL needs a restart to take effect. The enabled/disabled flag only tells the \
+         UI and remote clients what you believe is true; it does not open or close anything \
+         itself, so set it to match whatever actually exposes `listen` beyond this machine \
+         (a router port-forward, a reverse proxy, a tunnel).",
     )
-    .child(row().gap(8.0).child(save).child(reset))
+    .child(col().gap(8.0).child(base_url).child(remote_toggle));
+    col()
+        .w_full()
+        .gap(20.0)
+        .child(listening)
+        .child(remote)
+        .child(row().gap(8.0).child(save).child(reset))
 }

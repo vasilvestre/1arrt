@@ -27,6 +27,8 @@ How onerarrt works with existing products and replaces parts of them. One Rust p
 
 Rule: if a capability needs a long-running external process with its own state (qBittorrent, ffmpeg), keep it external and talk to it over its API. Everything else lives in-process.
 
+Reverse proxy deployments (Settings > Remote access, `src/web/access/`): `trusted_proxies` feeds the real header-trust check in `src/web/access/guard.rs` — only a request whose direct peer matches one of these CIDRs gets its `X-Forwarded-For` believed, so identity headers from an untrusted hop are ignored. `base_url` stores the sub-path to mount under (`/onerarrt` behind a proxy that forwards paths unchanged); it is read once at startup, so a saved change needs a restart, the same as `config.toml`'s `url_base`. `enable_remote_access` is a UI-only flag: there is no bind-address or network gate tied to it, it just lets the UI and remote clients show whether the operator believes this instance is reachable from outside the LAN; `listen` is what actually controls which interfaces are bound.
+
 ## 3. Coexistence modes
 
 ### 3.1 Full replacement (target)

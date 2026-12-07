@@ -14,6 +14,22 @@ pub(super) struct Current {
     pub(super) source: &'static str,
 }
 
+/// Resolves the path prefix to serve under, DB-stored `base_url` first, before
+/// [`Access::load`] and `AppState` exist: both need the same answer, and `url_base`
+/// is only read once at startup (a saved change needs a restart, like `config.toml`'s
+/// `url_base`; unlike `listen`, which [`Access::apply`] rebinds live).
+pub async fn peek_url_base(pool: &SqlitePool, fallback: &str) -> String {
+    let stored = sqlx::query("SELECT value FROM settings WHERE key = 'access'")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|r| serde_json::from_str::<Settings>(&r.get::<String, _>("value")).ok())
+        .map(|s| s.base_url)
+        .filter(|s| !s.is_empty());
+    crate::config::normalize_url_base(stored.as_deref().unwrap_or(fallback))
+}
+
 pub struct Access {
     pub(super) pool: SqlitePool,
     pub(super) seed: Settings,
@@ -109,6 +125,8 @@ impl Access {
             "basic_user": s.basic_user,
             "basic_password_set": s.basic_hash.is_some(),
             "basic_jellyfin": s.basic_jellyfin,
+            "base_url": s.base_url,
+            "enable_remote_access": s.enable_remote_access,
             "interfaces": interfaces,
         })
     }

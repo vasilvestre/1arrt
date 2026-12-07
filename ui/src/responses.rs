@@ -86,6 +86,8 @@ pub fn apply_access(state: &mut State, body: &str) {
     state.access_proxies.text = list("trusted_proxies");
     state.access_user.text = v["basic_user"].as_str().unwrap_or_default().to_string();
     state.access_pass.text.clear();
+    state.access_base_url.text = v["base_url"].as_str().unwrap_or_default().to_string();
+    state.access_remote_enabled = v["enable_remote_access"].as_bool().unwrap_or(false);
     let ifaces = v["interfaces"]
         .as_array()
         .map(|a| {

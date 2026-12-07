@@ -42,6 +42,21 @@ pub struct AccessSettings {
     pub basic_hash: Option<String>,
     /// Also require basic auth on Jellyfin-compatible routes (breaks clients).
     pub basic_jellyfin: bool,
+    /// Overrides the top-level `url_base` once saved from the UI. The path
+    /// prefix is read once, when [`mount`](crate::web::mount) wraps the
+    /// router at startup, so a change here needs a restart to take effect
+    /// (like `config.toml`'s `url_base`; unlike `listen`, which rebinds live).
+    #[serde(default)]
+    pub base_url: String,
+    /// Whether this instance is reachable from outside the LAN.
+    // ponytail: informational only. There is no bind-address or network gate
+    // tied to this flag; "listen" already controls what interfaces are
+    // actually bound. This exists so the UI and remote clients can show a
+    // "remote access is on/off" state without the user also having to infer
+    // it from `listen`/`allow_ips`. Flip it without expecting it to open or
+    // close anything by itself.
+    #[serde(default)]
+    pub enable_remote_access: bool,
 }
 
 const LOCAL: &str = "127.0.0.1:8096";
