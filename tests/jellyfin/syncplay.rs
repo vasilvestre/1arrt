@@ -1,4 +1,3 @@
-#![cfg(feature = "syncplay")]
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use onerarrt::config::{Config, Database, Roots};

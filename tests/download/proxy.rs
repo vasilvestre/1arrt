@@ -1,4 +1,3 @@
-#![cfg(feature = "arr")]
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};

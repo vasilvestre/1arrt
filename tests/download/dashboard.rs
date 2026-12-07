@@ -1,7 +1,6 @@
 //! Read-only qBittorrent instance dashboard: health, live torrent list and
 //! per-tracker stats, plus the admin gate and the non-qBittorrent/unknown
 //! name errors.
-#![cfg(feature = "arr")]
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};

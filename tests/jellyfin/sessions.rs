@@ -1,4 +1,3 @@
-#![cfg(feature = "platform")]
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use onerarrt::auth::CurrentUser;

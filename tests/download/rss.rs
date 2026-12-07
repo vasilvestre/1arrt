@@ -1,4 +1,3 @@
-#![cfg(feature = "arr")]
 //! qBittorrent RSS feeds and auto-download rules, through onerarrt's API.
 //!
 //! A wiremock server stands in for qBittorrent; the onerarrt router resolves

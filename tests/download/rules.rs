@@ -1,4 +1,3 @@
-#![cfg(feature = "arr")]
 //! Torrent-lifecycle rules: pure evaluation, the manual run endpoint, and the
 //! background `run_torrent_rules` path, all against a wiremock qBittorrent.
 
@@ -167,7 +166,7 @@ async fn pool_with_rule(
         .connect("sqlite::memory:")
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../migrations/0067_torrent_rules.sql"))
+    sqlx::raw_sql(include_str!("../../migrations/0067_torrent_rules.sql"))
         .execute(&pool)
         .await
         .unwrap();
