@@ -365,6 +365,8 @@ pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
         "GET /api/v1/items",
         "GET /api/v1/items/latest",
         "GET /api/v1/items/{id}",
+        "GET /api/v1/users/{user}/permissions",
+        "POST /api/v1/users/{user}/permissions",
         "GET /api/v1/stats",
     ];
     Json(serde_json::json!(routes))

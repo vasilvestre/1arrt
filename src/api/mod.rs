@@ -58,7 +58,7 @@ pub mod plugins;
 use plugins::*;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -69,6 +69,7 @@ use serde_json::json;
 use sqlx::{Row, SqlitePool};
 use std::sync::{Arc, Mutex};
 
+use crate::auth::CurrentUser;
 use crate::domain::Error;
 #[cfg(feature = "arr")]
 use crate::download::DownloadClient;
@@ -518,6 +519,10 @@ pub fn router_with_state(state: AppState) -> Router {
             get(get_user_settings).post(set_user_settings),
         )
         .route("/api/v1/users/{user}/quota", get(get_quota).post(set_quota))
+        .route(
+            "/api/v1/users/{user}/permissions",
+            get(get_user_permissions).post(set_user_permissions),
+        )
         .route(
             "/api/v1/users/{user}/watchlist",
             get(list_watchlist).post(add_watchlist),
@@ -1279,6 +1284,13 @@ impl ApiError {
             message: message.into(),
         }
     }
+
+    fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            message: message.into(),
+        }
+    }
 }
 
 #[cfg(feature = "media")]
@@ -1943,10 +1955,12 @@ async fn bulk_edit_items(
 async fn delete_item(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    current: Option<Extension<CurrentUser>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let Some(db) = &s.db else {
         return Err(ApiError::not_found("no database"));
     };
+    users::require_permission(db, &current, users::Permission::DeleteMedia).await?;
     // Without `media` the row only proves the item exists.
     #[cfg_attr(not(feature = "media"), allow(unused_variables))]
     let row = sqlx::query("SELECT path FROM media_items WHERE id = ?")
