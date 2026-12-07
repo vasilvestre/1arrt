@@ -197,6 +197,7 @@ Last updated: 2026-12-07.
 | Cross-seed | Done | table + title matching + test |
 | Backups/restore | Done | CLI backup + tests |
 | Orphan scan | Done | `/orphans` + test |
+| RSS feeds and rules | Done | qBittorrent `rss/*` client + `/download-clients/{name}/rss/feeds` and `/rss/rules` (list/add/remove, list/set/remove) + wiremock test; no UI yet |
 
 ## 13. Configarr/TRaSH sync
 

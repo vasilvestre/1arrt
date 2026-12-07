@@ -603,6 +603,18 @@ pub fn router_with_state(state: AppState) -> Router {
                 "/api/v1/download-clients/{name}",
                 delete(delete_download_client),
             )
+            .route(
+                "/api/v1/download-clients/{name}/rss/feeds",
+                get(list_qbittorrent_rss_feeds)
+                    .post(add_qbittorrent_rss_feed)
+                    .delete(remove_qbittorrent_rss_feed),
+            )
+            .route(
+                "/api/v1/download-clients/{name}/rss/rules",
+                get(list_qbittorrent_rss_rules)
+                    .post(set_qbittorrent_rss_rule)
+                    .delete(remove_qbittorrent_rss_rule),
+            )
             .route("/api/v1/requests", get(list_requests).post(create_request))
             .route(
                 "/api/v1/import-lists",
@@ -1256,6 +1268,30 @@ impl ApiError {
             message: message.into(),
         }
     }
+
+    #[cfg_attr(not(feature = "arr"), allow(dead_code))]
+    fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            message: message.into(),
+        }
+    }
+}
+
+/// Reject the request unless the caller resolved to the `admin` role.
+/// A missing [`crate::auth::CurrentUser`] extension (no identity middleware
+/// ran) is treated as admin, matching the permissive default every other
+/// settings endpoint already has when no auth is configured.
+#[cfg(feature = "arr")]
+fn require_admin(
+    user: &Option<axum::extract::Extension<crate::auth::CurrentUser>>,
+) -> Result<(), ApiError> {
+    match user {
+        Some(axum::extract::Extension(u)) if !u.is_admin() => {
+            Err(ApiError::forbidden("admin role required"))
+        }
+        _ => Ok(()),
+    }
 }
 
 #[cfg(feature = "media")]
@@ -1685,6 +1721,172 @@ async fn test_download_client(
         client.list().await.map_err(ApiError::from)?;
     }
     Ok(Json(json!({"ok": true})))
+}
+
+// ---- qBittorrent RSS feeds and auto-download rules ----
+//
+// These proxy qBittorrent's own RSS reader (`rss/*` Web API v2 endpoints),
+// not onerarrt's generic `rss_feeds` table. Every handler resolves the named
+// download client, rejects non-qBittorrent kinds, and requires admin.
+
+/// Resolve a configured download client by name and build a qBittorrent
+/// client for it. Returns 404 for an unknown name and 400 for a non-qBittorrent
+/// kind.
+#[cfg(feature = "arr")]
+fn qbittorrent_by_name(
+    s: &AppState,
+    name: &str,
+) -> Result<crate::download::QBittorrentClient, ApiError> {
+    let cfgs = s.download_client_cfgs.lock().unwrap();
+    let cfg = cfgs
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| ApiError::not_found(format!("download client not found: {name}")))?;
+    if !cfg.kind.eq_ignore_ascii_case("qbittorrent") {
+        return Err(ApiError::bad_request(format!(
+            "download client {name} is not qBittorrent"
+        )));
+    }
+    Ok(crate::download::QBittorrentClient::with_paths(
+        cfg.url.clone(),
+        cfg.username.clone().unwrap_or_default(),
+        cfg.password.clone().unwrap_or_default(),
+        cfg.save_path.clone(),
+        cfg.category.clone(),
+        cfg.tags.clone(),
+    ))
+}
+
+#[cfg(feature = "arr")]
+async fn list_qbittorrent_rss_feeds(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    user: Option<axum::extract::Extension<crate::auth::CurrentUser>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&user)?;
+    let client = qbittorrent_by_name(&s, &name)?;
+    let feeds = client.rss_items().await.map_err(ApiError::from)?;
+    Ok(Json(json!(feeds)))
+}
+
+#[cfg(feature = "arr")]
+#[derive(Deserialize)]
+pub(crate) struct RssAddFeedReq {
+    url: String,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[cfg(feature = "arr")]
+async fn add_qbittorrent_rss_feed(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    user: Option<axum::extract::Extension<crate::auth::CurrentUser>>,
+    Json(req): Json<RssAddFeedReq>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    require_admin(&user)?;
+    if req.url.trim().is_empty() {
+        return Err(ApiError::bad_request("url is required"));
+    }
+    let client = qbittorrent_by_name(&s, &name)?;
+    client
+        .rss_add_feed(req.url.trim(), req.path.as_deref())
+        .await
+        .map_err(ApiError::from)?;
+    Ok((StatusCode::CREATED, Json(json!({"ok": true}))))
+}
+
+#[cfg(feature = "arr")]
+#[derive(Deserialize)]
+pub(crate) struct RssRemoveItemReq {
+    path: String,
+}
+
+#[cfg(feature = "arr")]
+async fn remove_qbittorrent_rss_feed(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    user: Option<axum::extract::Extension<crate::auth::CurrentUser>>,
+    Json(req): Json<RssRemoveItemReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&user)?;
+    if req.path.trim().is_empty() {
+        return Err(ApiError::bad_request("path is required"));
+    }
+    let client = qbittorrent_by_name(&s, &name)?;
+    client
+        .rss_remove_item(req.path.trim())
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[cfg(feature = "arr")]
+async fn list_qbittorrent_rss_rules(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    user: Option<axum::extract::Extension<crate::auth::CurrentUser>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&user)?;
+    let client = qbittorrent_by_name(&s, &name)?;
+    let rules = client.rss_rules().await.map_err(ApiError::from)?;
+    let items: Vec<serde_json::Value> = rules
+        .into_iter()
+        .map(|(rule_name, rule)| json!({"name": rule_name, "rule": rule}))
+        .collect();
+    Ok(Json(json!(items)))
+}
+
+#[cfg(feature = "arr")]
+#[derive(Deserialize)]
+pub(crate) struct RssSetRuleReq {
+    name: String,
+    #[serde(default)]
+    rule: crate::download::RssRule,
+}
+
+#[cfg(feature = "arr")]
+async fn set_qbittorrent_rss_rule(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    user: Option<axum::extract::Extension<crate::auth::CurrentUser>>,
+    Json(req): Json<RssSetRuleReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&user)?;
+    if req.name.trim().is_empty() {
+        return Err(ApiError::bad_request("name is required"));
+    }
+    let client = qbittorrent_by_name(&s, &name)?;
+    client
+        .rss_set_rule(req.name.trim(), &req.rule)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(json!({"ok": true, "name": req.name})))
+}
+
+#[cfg(feature = "arr")]
+#[derive(Deserialize)]
+pub(crate) struct RssRemoveRuleReq {
+    name: String,
+}
+
+#[cfg(feature = "arr")]
+async fn remove_qbittorrent_rss_rule(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    user: Option<axum::extract::Extension<crate::auth::CurrentUser>>,
+    Json(req): Json<RssRemoveRuleReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&user)?;
+    if req.name.trim().is_empty() {
+        return Err(ApiError::bad_request("name is required"));
+    }
+    let client = qbittorrent_by_name(&s, &name)?;
+    client
+        .rss_remove_rule(req.name.trim())
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(json!({"ok": true, "name": req.name})))
 }
 
 #[cfg(feature = "arr")]
