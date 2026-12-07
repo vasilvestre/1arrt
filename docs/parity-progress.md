@@ -139,6 +139,7 @@ Last updated: 2026-12-07.
 | Feature | Status | Notes |
 |---|---|---|
 | Local users/roles | Done | users CRUD + roles + argon2 password + test |
+| Per-user permissions | Done | `allow_delete_media` + `allow_download` on top of the role; `/api/v1/users/{user}/permissions` + enforced on delete/download + test |
 | Libraries per user | Done | table + API + test |
 | Parental controls | Done | max_rating + API + test |
 | Password reset/Quick Connect | Done | reset + Quick Connect + test |

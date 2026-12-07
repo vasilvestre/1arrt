@@ -233,7 +233,7 @@ async fn api_key_identity(
     })
 }
 
-async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next) -> Response {
+async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: Next) -> Response {
     // Forwarded identity headers are only believed from a trusted proxy;
     // otherwise any remote client could claim to be an admin.
     let trusted = request
@@ -272,6 +272,15 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next)
             .bind(role)
             .execute(&auth.pool)
             .await;
+            // Thread the trust-checked identity through to handlers (e.g.
+            // per-user permission enforcement in src/api/users.rs) via a
+            // request extension, so they never need to re-derive trust
+            // from headers themselves.
+            request.extensions_mut().insert(crate::auth::CurrentUser {
+                id: Some(id.clone()),
+                name: name.clone(),
+                role: role.to_string(),
+            });
             let mut response = next.run(request).await;
             if let Ok(value) = axum::http::HeaderValue::from_str(&name) {
                 response.headers_mut().insert("x-onerarrt-user", value);
@@ -282,6 +291,15 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next)
             if auth.required && protected {
                 return (StatusCode::UNAUTHORIZED, "authentication required").into_response();
             }
+            // No identity resolved and auth is not required: this is a local
+            // install with no proxy in front. Treat the caller as an admin so
+            // per-user permission checks stay permissive, as they were before
+            // this feature existed.
+            request.extensions_mut().insert(crate::auth::CurrentUser {
+                id: None,
+                name: "local".to_string(),
+                role: "admin".to_string(),
+            });
             next.run(request).await
         }
     }

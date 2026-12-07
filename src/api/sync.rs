@@ -40,8 +40,10 @@ pub(crate) async fn sync_manifest(
 pub(crate) async fn download_item(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    current: Option<Extension<CurrentUser>>,
 ) -> Result<Response, ApiError> {
     let pool = db_pool(&s)?;
+    users::require_permission(pool, &current, users::Permission::Download).await?;
     let row = sqlx::query("SELECT path, title FROM media_items WHERE id = ?")
         .bind(&id)
         .fetch_optional(pool)

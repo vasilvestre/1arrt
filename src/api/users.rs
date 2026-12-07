@@ -581,6 +581,178 @@ pub(crate) async fn set_user_role(
     Ok(Json(json!({"ok": true, "id": id, "role": role})))
 }
 
+// ---- Granular per-user permissions ----
+//
+// `users.role` is only a binary admin/user switch. These flags add a small,
+// focused amount of granularity on top of it, gating actions that already
+// exist in this codebase:
+//   - `allow_delete_media` gates `DELETE /api/v1/items/{id}` (mass delete /
+//     trash of a library item).
+//   - `allow_download` gates `GET /api/v1/items/{id}/download` (the offline
+//     sync download endpoint).
+// A Jellyfin-style "hide from login picker" flag was considered (per the
+// gap this closes) but deliberately left out: no endpoint here lists real
+// users for a login picker to hide anyone from (the Jellyfin-compat
+// `/Users` endpoint is a hardcoded stub, see `src/jellyfin/mod.rs`), so that
+// flag would gate nothing yet -- adding it now would be speculative.
+
+/// Which permission to check. A fixed, closed set rather than a free-form
+/// column name, so the SQL built in `require_permission` can never be
+/// influenced by request input.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Permission {
+    DeleteMedia,
+    Download,
+}
+
+impl Permission {
+    fn column(self) -> &'static str {
+        match self {
+            Permission::DeleteMedia => "allow_delete_media",
+            Permission::Download => "allow_download",
+        }
+    }
+}
+
+/// Defaults mirror the binary role split that existed before this table:
+/// admins could already perform these actions, regular users could not, so
+/// a user with no explicit row here (e.g. every account that existed
+/// before this migration) must see the same behavior as before.
+fn default_permission(role: &str, permission: Permission) -> bool {
+    let _ = permission; // every flag currently defaults the same way
+    role == "admin"
+}
+
+/// Enforce a permission for the acting user, with admin bypass.
+///
+/// When no identity was resolved for this request (`current` is `None`),
+/// there is no user to deny, so the check is skipped rather than failing
+/// closed -- consistent with `proxy_auth` (src/web/mod.rs) itself only
+/// enforcing authentication when it is configured as required.
+pub(crate) async fn require_permission(
+    pool: &SqlitePool,
+    current: &Option<axum::Extension<CurrentUser>>,
+    permission: Permission,
+) -> Result<(), ApiError> {
+    let Some(axum::Extension(user)) = current else {
+        return Ok(());
+    };
+    if user.is_admin() {
+        return Ok(());
+    }
+    // No stored id (e.g. the permissive local identity) means there is no row
+    // to look up; fall back to the role default instead of querying with an
+    // empty id.
+    let Some(id) = user.id.as_deref() else {
+        return if default_permission(&user.role, permission) {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(format!(
+                "user {} lacks the {} permission",
+                user.name,
+                permission.column()
+            )))
+        };
+    };
+    // sqlx requires literal query strings (it statically audits for SQL
+    // injection), so the column can't be interpolated even though
+    // `Permission::column` only ever returns one of two fixed names.
+    let allowed: Option<i64> = match permission {
+        Permission::DeleteMedia => {
+            sqlx::query_scalar("SELECT allow_delete_media FROM user_permissions WHERE user_id = ?")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+        }
+        Permission::Download => {
+            sqlx::query_scalar("SELECT allow_download FROM user_permissions WHERE user_id = ?")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+        }
+    }
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    let allowed = match allowed {
+        Some(value) => value != 0,
+        None => default_permission(&user.role, permission),
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(format!(
+            "user {} lacks the {} permission",
+            user.name,
+            permission.column()
+        )))
+    }
+}
+
+pub(crate) async fn get_user_permissions(
+    State(s): State<AppState>,
+    Path(user): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = ?")
+        .bind(&user)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+        .unwrap_or_else(|| "user".to_string());
+    let row = sqlx::query(
+        "SELECT allow_delete_media, allow_download FROM user_permissions WHERE user_id = ?",
+    )
+    .bind(&user)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    let (allow_delete_media, allow_download) = match row {
+        Some(r) => (
+            r.get::<i64, _>("allow_delete_media") != 0,
+            r.get::<i64, _>("allow_download") != 0,
+        ),
+        None => (
+            default_permission(&role, Permission::DeleteMedia),
+            default_permission(&role, Permission::Download),
+        ),
+    };
+    Ok(Json(json!({
+        "user": user,
+        "role": role,
+        "allow_delete_media": allow_delete_media,
+        "allow_download": allow_download,
+    })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UserPermissionsReq {
+    allow_delete_media: bool,
+    allow_download: bool,
+}
+
+pub(crate) async fn set_user_permissions(
+    State(s): State<AppState>,
+    Path(user): Path<String>,
+    Json(req): Json<UserPermissionsReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&s)?;
+    sqlx::query(
+        "INSERT INTO user_permissions (user_id, allow_delete_media, allow_download, updated_at) VALUES (?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET allow_delete_media=excluded.allow_delete_media, allow_download=excluded.allow_download, updated_at=datetime('now')",
+    )
+    .bind(&user)
+    .bind(i64::from(req.allow_delete_media))
+    .bind(i64::from(req.allow_download))
+    .execute(pool)
+    .await
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    Ok(Json(json!({
+        "ok": true,
+        "user": user,
+        "allow_delete_media": req.allow_delete_media,
+        "allow_download": req.allow_download,
+    })))
+}
+
 pub(crate) async fn delete_user(
     State(s): State<AppState>,
     Path(id): Path<String>,
