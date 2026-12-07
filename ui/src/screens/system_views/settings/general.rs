@@ -8,7 +8,15 @@ pub fn view(state: &State, kit: &Kit) -> El {
     let mut page = col()
         .w_full()
         .gap(16.0)
-        .child(group(kit, "Interface", "").child(language(state, kit)));
+        .child(group(kit, "Interface", "").child(language(state, kit)))
+        .child(
+            group(
+                kit,
+                "Branding",
+                "Shown to Jellyfin-compatible clients and on the login screen.",
+            )
+            .child(branding(state, kit)),
+        );
     if state.caps.media {
         page = page.child(group(kit, "Metadata", "").child(metadata(state, kit)));
     }
@@ -40,6 +48,66 @@ pub fn language(state: &State, kit: &Kit) -> El {
             (lang.label().to_string(), state.lang == lang, action)
         }),
     )
+}
+
+/// Server name (reported as Jellyfin's `ServerName`), an optional slogan, and
+/// an optional login disclaimer shown on the login screen.
+pub fn branding(state: &State, kit: &Kit) -> El {
+    let name = TextInput::new(&state.server_name)
+        .on_edit(|s: &mut State| &mut s.server_name)
+        .label("Server name")
+        .placeholder("onerarrt")
+        .width(None)
+        .build(kit);
+    let slogan = TextInput::new(&state.server_slogan)
+        .on_edit(|s: &mut State| &mut s.server_slogan)
+        .label("Slogan")
+        .placeholder("Optional, shown next to the server name")
+        .width(None)
+        .build(kit);
+    let disclaimer = TextInput::new(&state.login_disclaimer)
+        .on_edit(|s: &mut State| &mut s.login_disclaimer)
+        .label("Login disclaimer")
+        .placeholder("Optional, shown on the login screen")
+        .width(None)
+        .build(kit);
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(labelled(kit, "Server name", name))
+        .child(labelled(kit, "Slogan", slogan))
+        .child(labelled(kit, "Login disclaimer", disclaimer))
+        .child(
+            row().child(
+                Button::new("Save")
+                    .variant(ButtonVariant::Submit)
+                    .on_press(save_branding)
+                    .build(kit),
+            ),
+        )
+}
+
+/// Send all three branding fields together; the server applies them at once.
+fn save_branding(state: &mut State) {
+    let body = serde_json::json!({
+        "server_name": state.server_name.text.trim(),
+        "server_slogan": state.server_slogan.text.trim(),
+        "login_disclaimer": state.login_disclaimer.text.trim(),
+    })
+    .to_string();
+    state.status = "Saving branding...".to_string();
+    crate::client::spawn_post_json(
+        "settings/general",
+        body,
+        |s, resp| match serde_json::from_str::<serde_json::Value>(&resp) {
+            Ok(v) if v.get("server_name").is_some() => {
+                crate::responses::apply_general_settings(s, &resp);
+                s.status = "Branding saved.".to_string();
+            }
+            Ok(v) => s.status = v["error"].as_str().unwrap_or(&resp).to_string(),
+            Err(_) => s.status = resp,
+        },
+    );
 }
 
 /// Whether posters and title searches work, and the TMDB key that turns them on.
