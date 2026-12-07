@@ -481,6 +481,8 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         use crate::download::pipeline::Event;
         let mut events = state.pipeline.subscribe();
         let pool_notify = pool.clone();
+        #[cfg(feature = "plugins")]
+        let plugins_notify = state.plugins.clone();
         tokio::spawn(async move {
             while let Ok(event) = events.recv().await {
                 let name = match event {
@@ -489,6 +491,9 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
                     Event::Failed { .. } => "download.failed",
                 };
                 let payload = serde_json::to_value(&event).unwrap_or_default();
+                #[cfg(feature = "plugins")]
+                crate::notifications::dispatch(&pool_notify, name, payload, &plugins_notify).await;
+                #[cfg(not(feature = "plugins"))]
                 crate::notifications::dispatch(&pool_notify, name, payload).await;
             }
         });

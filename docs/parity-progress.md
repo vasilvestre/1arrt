@@ -33,6 +33,7 @@ Last updated: 2026-12-07.
 7. Trickplay images are generated on demand, not pre-generated for a whole library.
 8. The filesystem watcher polls every tenth second with a configurable interval, so new files appear after a delay.
 9. The Jellyfin client matrix needs real clients (Jellyfin Web, Findroid, Infuse, Emby mobile). This host has none.
+10. Runtime plugins cover notification formatters only: a WASM module loaded from `ONERARRT_PLUGINS_DIR` (default `plugins/`) formats a webhook body, assigned per target through `GET/POST /api/v1/plugins`. Metadata-provider and subtitle-provider plugins are not implemented. See `docs/interop.md` §4.4, behind the `plugins` feature flag.
 
 ## 1. Library management
 
@@ -152,6 +153,7 @@ Last updated: 2026-12-07.
 | REST endpoints | Done | Jellyfin core items/sessions/playback + `/api/v3` + Seerr with tests; `/System/Info` reports `12.4.0` (override `ONERARRT_JELLYFIN_VERSION`) |
 | WebSocket | Done | `/socket` upgrade + session/scan events + keepalive + test |
 | DLNA | Blocked | direct play per container + ConnectionManager/GetProtocolInfo + tests; transcoding needs a real DLNA client, none on this host |
+| Plugin system (runtime plugins) | Partial | WASM notification formatters loaded from `ONERARRT_PLUGINS_DIR`, assigned per target via `/api/v1/plugins`; metadata/subtitle plugin kinds not implemented. See `docs/interop.md` §4.4, `plugins` feature flag |
 
 ## 9. Requests (Seerr)
 

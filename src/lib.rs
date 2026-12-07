@@ -21,6 +21,8 @@ pub mod jellyfin;
 pub mod media;
 #[cfg(feature = "media")]
 pub mod naming;
+#[cfg(feature = "plugins")]
+pub mod plugins;
 #[cfg(feature = "arr")]
 pub mod quality;
 pub mod web;

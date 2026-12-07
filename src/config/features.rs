@@ -13,9 +13,11 @@ pub const ARR: &str = "arr";
 pub const PLATFORM: &str = "platform";
 /// Remote GPU dispatch through the rrffmpeg ffmpeg wrapper.
 pub const RRFFMPEG: &str = "rrffmpeg";
+/// Runtime WASM notification-formatter plugins (see docs/interop.md §4.4).
+pub const PLUGINS: &str = "plugins";
 
 /// All feature names in a stable order.
-pub const ALL: &[&str] = &[MEDIA, ARR, PLATFORM, RRFFMPEG];
+pub const ALL: &[&str] = &[MEDIA, ARR, PLATFORM, RRFFMPEG, PLUGINS];
 
 /// Normalize a user-facing feature name to its canonical name.
 pub fn canonical(name: &str) -> Option<&'static str> {
@@ -24,6 +26,7 @@ pub fn canonical(name: &str) -> Option<&'static str> {
         "arr" | "star-arr" | "*arr" | "release" | "releases" => Some(ARR),
         "platform" | "platforms" | "jellyfin" | "emby" | "media-platform" => Some(PLATFORM),
         "rrffmpeg" | "remote-ffmpeg" | "remote-gpu" | "gpu-worker" => Some(RRFFMPEG),
+        "plugins" | "plugin" | "wasm-plugins" => Some(PLUGINS),
         "all" | "full" => None, // handled by caller
         _ => None,
     }
@@ -40,6 +43,7 @@ pub fn compiled(name: &str) -> bool {
         ARR => cfg!(feature = "arr"),
         PLATFORM => cfg!(feature = "platform"),
         RRFFMPEG => cfg!(feature = "rrffmpeg"),
+        PLUGINS => cfg!(feature = "plugins"),
         _ => false,
     }
 }

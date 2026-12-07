@@ -74,6 +74,8 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 - SSE: `/api/v1/events` for the web UI (`server`, `scan`, `library` events; see README, API section).
 - Emby-compatible subset for Emby clients.
 - Goal: Jellyfin/Emby clients (web, mobile, TV) work unchanged. Status: the adapter contract is tested. No real client has been run yet, so the client matrix is blocked.
+- SyncPlay (shared playback position/pause/seek across sessions watching together). **Missing**, no code exists. Design: a `/SyncPlay/*` group of endpoints mirroring Jellyfin's protocol, backed by a `sync_play_groups` table (group id, member session ids, playback position, state) and the existing `tokio::sync::broadcast` event bus to fan out position updates, the same mechanism sessions already use for scan/library events. Behind a planned `syncplay` feature flag (implies `platform`), since it needs no new external dependency, just new routes and a table, trimmed out of minimal builds.
+- Admin-side session/device revocation. **Missing**: only self-logout (`session_logout`, `src/jellyfin/mod.rs`) and playback `session_stop` (`src/api/playback.rs`) exist; an admin cannot force-revoke a *different* user's session. Design: `DELETE /api/v1/sessions/{id}` requiring an admin role, invalidating the session's auth token and pushing a `ForceLogout` message over the existing `/socket` WebSocket if the session is live. No new feature flag: this is a small addition to the existing `auth` module, part of the default build.
 
 ### 4.2 *arr adapter (src/api)
 
@@ -83,8 +85,30 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 
 ### 4.3 Webhooks and notifications
 
-- Outbound webhooks (Discord, Telegram, email, ntfy, etc.) for events: grab, import, failure, request, playback.
-- Inbound webhooks for download client completion (optional; we also poll).
+- Outbound webhooks (Discord, Telegram, email, ntfy, etc.) for events: grab, import, failure, request, playback. Implemented in `src/web/notifications.rs`.
+- Inbound webhooks for download client completion. **Missing** (this section previously claimed it as done-but-optional; there is no route for it, only polling). Design: a `POST /api/v1/webhooks/download/{client_id}` route, authenticated with a per-client token stored next to the download client's config, that triggers the same import-scan path the poller calls. Behind a planned `webhooks_in` feature flag (implies `arr`), so a build that only polls does not carry the extra route and token storage.
+
+### 4.4 Plugin system (small example)
+
+Jellyfin/Emby's value for many users is its plugin ecosystem (alternate metadata providers, subtitle sources, notification agents). onerarrt has none of that breadth: `media`/`arr`/`platform` are compile-time Cargo features, not a way to add code without rebuilding. The `plugins` feature flag (implies `platform`) adds one narrow kind, a notification formatter, so a trimmed build pays nothing for it.
+
+Implemented in `src/plugins/mod.rs` (host) and `src/api/plugins.rs` (endpoints).
+
+Smallest useful shape, to keep the surface narrow:
+
+- A plugin is a WASM module (via `wasmtime`, already sandboxed, no new process, no FFI risk) implementing one narrow trait per kind, e.g. a notification formatter:
+
+  ```rust
+  // domain trait a plugin fulfills; host stays the only caller
+  trait NotificationFormatter {
+      fn format(&self, event: &NotificationEvent) -> String;
+  }
+  ```
+
+- The host loads `.wasm` files from `ONERARRT_PLUGINS_DIR` (default `plugins/`) at startup, each exporting `memory`, `alloc(size) -> ptr` and `format(ptr, len) -> (out_ptr << 32) | out_len`; no plugin calls back into the host (no network, no filesystem) for v1. A module that fails to load is listed with its error and skipped, not a startup failure.
+- One example plugin ships as a test fixture (`tests/plugins.rs`, compiled from WAT): a formatter that prefixes the event JSON, standing in for a one-line Markdown chat string. When a target has a plugin set, `src/web/notifications.rs` sends `{"text": ...}`; on a plugin error it falls back to the default body.
+- Admin surface: `GET/POST /api/v1/plugins` lists loaded plugins and the notification targets, and assigns a plugin per target (`plugin: null` disables it); no marketplace, no auto-update, no permissions model beyond "loaded or not" in v1.
+- Explicitly out of this small example: metadata-provider plugins and subtitle-provider plugins (larger trait surface, deserve their own design once the notification-formatter shape proves out).
 
 ## 5. In-process architecture
 
@@ -95,7 +119,9 @@ onerarrt exposes adapter routers over the same domain services. Internal compone
 - No serialization between internal components.
 - Database is the durable event log; in-memory state is derived.
 
-Feature flags (Cargo): `media`, `arr`, `platform`, `rrffmpeg`. Trim builds with `--no-default-features`. The optional `rrffmpeg` flag keeps remote GPU dispatch out of builds that do not need it; set `ONERARRT_FFMPEG=rrffmpeg` at runtime to route transcodes and encoder probes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg).
+Feature flags (Cargo): `media`, `arr`, `platform`, `rrffmpeg`, `plugins`. Trim builds with `--no-default-features`. The optional `rrffmpeg` flag keeps remote GPU dispatch out of builds that do not need it; set `ONERARRT_FFMPEG=rrffmpeg` at runtime to route transcodes and encoder probes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg). The optional `plugins` flag (implies `platform`) adds the WASM notification-formatter host and its `/api/v1/plugins` endpoints (§4.4).
+
+Planned, not yet declared in `Cargo.toml` (tracked as gaps 10-12 in `docs/parity-progress.md`): `syncplay` (implies `platform`, §4.1), `webhooks_in` (implies `arr`, §4.3). Each stays out of a trimmed `--no-default-features` build until explicitly requested, same rule as `rrffmpeg`.
 
 ## 6. Replacing features across products
 
@@ -129,7 +155,7 @@ Because one app owns everything, some features collapse:
 
 - Whether to implement Live TV/DVR (out of V1).
 - Whether to support books/Readarr (out of V1).
-- Plugin system: compile-time features only; no runtime plugins.
+- Plugin system: notification formatters only (WASM, `plugins` feature); metadata/subtitle plugin kinds are open.
 
 ## Next
 

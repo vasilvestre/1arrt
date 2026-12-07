@@ -52,6 +52,10 @@ use subtitles::*;
 pub mod sync;
 #[cfg(feature = "media")]
 use sync::*;
+#[cfg(feature = "plugins")]
+pub mod plugins;
+#[cfg(feature = "plugins")]
+use plugins::*;
 
 use axum::{
     Json, Router,
@@ -110,6 +114,10 @@ pub struct AppState {
     /// Grab-to-library transitions; see [`crate::download::pipeline`].
     #[cfg(feature = "arr")]
     pub pipeline: Arc<crate::download::pipeline::Events>,
+    /// WASM notification-formatter plugins loaded at startup. See
+    /// `docs/interop.md` §4.4.
+    #[cfg(feature = "plugins")]
+    pub plugins: Arc<crate::plugins::PluginHost>,
 }
 
 impl Default for AppState {
@@ -137,6 +145,8 @@ impl Default for AppState {
             config: None,
             #[cfg(feature = "arr")]
             pipeline: Arc::new(crate::download::pipeline::events()),
+            #[cfg(feature = "plugins")]
+            plugins: Arc::new(crate::plugins::PluginHost::empty()),
         }
     }
 }
@@ -207,6 +217,8 @@ impl AppState {
             config: None,
             #[cfg(feature = "arr")]
             pipeline: Arc::new(crate::download::pipeline::events()),
+            #[cfg(feature = "plugins")]
+            plugins: Arc::new(crate::plugins::PluginHost::empty()),
         })
     }
 
@@ -335,6 +347,12 @@ impl AppState {
             {
                 *state.completed_downloads.lock().unwrap() = Some(saved.into());
             }
+        }
+        #[cfg(feature = "plugins")]
+        {
+            let dir =
+                std::env::var("ONERARRT_PLUGINS_DIR").unwrap_or_else(|_| "plugins".to_string());
+            state.plugins = Arc::new(crate::plugins::PluginHost::load(dir));
         }
         Ok(state)
     }
@@ -578,6 +596,11 @@ pub fn router_with_state(state: AppState) -> Router {
         .route("/api/v1/debug/pprof", get(debug_pprof))
         .route("/api/v1/system/performance", get(performance))
         .route("/api/v1/audit", get(list_audit));
+
+    #[cfg(feature = "plugins")]
+    if crate::features::enabled(crate::features::PLUGINS) {
+        router = router.route("/api/v1/plugins", get(list_plugins).post(set_plugin));
+    }
 
     #[cfg(feature = "arr")]
     if features::enabled("arr") {

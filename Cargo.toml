@@ -90,12 +90,18 @@ if-addrs = "0.15.0"
 tikv-jemallocator = { version = "0.6", optional = true }
 # `oneshot` to hand a request with the `url_base` prefix stripped to the app router.
 tower = { version = "0.5", features = ["util"] }
+# Runtime plugin host (see docs/interop.md §4.4). Only pulled in by the
+# `plugins` feature, so a `--no-default-features` build never links it.
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "anyhow"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
 tower = "0.5"
 wiremock = "0.6"
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros"] }
+# Compiles the test fixture plugin from WAT source at test time (no wasm32
+# target needed); see tests/plugins.rs.
+wat = "1"
 
 [features]
 default = ["media", "arr", "platform"]
@@ -116,8 +122,13 @@ emby = ["platform"]
 # job on a worker over SSH. Opt-in: also set ONERARRT_FFMPEG=rrffmpeg.
 # https://github.com/vasilvestre/rrffmpeg
 rrffmpeg = ["media"]
+# Runtime plugins: sandboxed WASM notification formatters loaded from a
+# configured directory at startup. See docs/interop.md §4.4. Implies
+# `platform`, which provides the API router the admin plugin endpoints
+# mount on.
+plugins = ["platform", "dep:wasmtime"]
 # Everything.
-full = ["media", "arr", "platform", "rrffmpeg"]
+full = ["media", "arr", "platform", "rrffmpeg", "plugins"]
 profiling = []
 # Use jemalloc instead of the system allocator. Cross-thread frees (values built
 # in one Tokio task and dropped in another) contend on the glibc arena lock.
