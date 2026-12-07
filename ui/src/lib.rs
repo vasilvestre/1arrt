@@ -294,6 +294,21 @@ pub struct HistoryRow {
     pub created_at: String,
 }
 
+/// An episode TMDB lists for a series that has no file on disk yet.
+#[derive(Default, Clone)]
+pub struct MissingEpisode {
+    pub episode_number: i64,
+    pub title: String,
+    pub air_date: Option<String>,
+}
+
+/// One season's missing episodes, from `/api/v1/items/{id}/missing-episodes`.
+#[derive(Default, Clone)]
+pub struct MissingSeason {
+    pub season_number: i64,
+    pub episodes: Vec<MissingEpisode>,
+}
+
 /// One scan run shown on the Tasks screen.
 #[derive(Default, Clone)]
 pub struct TaskRow {
@@ -438,6 +453,8 @@ pub struct PlaybackState {
     pub subtitle_sidecar: Option<i64>,
     pub burn_subtitle: bool,
     pub subtitle_url: Option<String>,
+    /// The player's native WebVTT track id for `subtitle_url`, if attached.
+    pub subtitle_track_id: Option<u64>,
     /// Earliest clock time at which a lost stream may start a new session.
     pub recover_at: f64,
 }
@@ -963,6 +980,32 @@ pub fn apply_wanted(state: &mut State, body: &str) {
         .collect();
 }
 
+/// Fill the Seasons screen's missing-episodes list from `/api/v1/items/{id}/missing-episodes`.
+pub fn apply_missing_episodes(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(seasons) = value["seasons"].as_array() else {
+        return;
+    };
+    state.missing_episodes = seasons
+        .iter()
+        .map(|season| MissingSeason {
+            season_number: season["season_number"].as_i64().unwrap_or_default(),
+            episodes: season["missing"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| MissingEpisode {
+                    episode_number: e["episode_number"].as_i64().unwrap_or_default(),
+                    title: e["title"].as_str().unwrap_or_default().to_string(),
+                    air_date: e["air_date"].as_str().map(str::to_string),
+                })
+                .collect(),
+        })
+        .collect();
+}
+
 /// Fill the task table from `/api/v1/tasks`.
 pub fn apply_tasks(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -1173,6 +1216,8 @@ pub struct State {
     pub library: Vec<LibraryItem>,
     pub latest: Vec<LibraryItem>,
     pub wanted: Vec<LibraryItem>,
+    /// Missing episodes of the series currently open on the Seasons screen.
+    pub missing_episodes: Vec<MissingSeason>,
     pub calendar_items: Vec<LibraryItem>,
     pub subtitles: Vec<String>,
     pub subtitle_query: TextEdit,
@@ -1286,6 +1331,7 @@ impl Default for State {
             library: Vec::new(),
             latest: Vec::new(),
             wanted: Vec::new(),
+            missing_episodes: Vec::new(),
             calendar_items: Vec::new(),
             subtitles: Vec::new(),
             subtitle_query: TextEdit::new(""),
@@ -1388,12 +1434,18 @@ impl State {
         if !matches!(self.screen, Screen::ItemDetail | Screen::Seasons) {
             self.back_screen = self.screen;
         }
-        self.selected_item = Some(id);
+        self.selected_item = Some(id.clone());
+        self.missing_episodes.clear();
         self.screen = if episode {
             Screen::Seasons
         } else {
             Screen::ItemDetail
         };
+        if episode && self.caps.tmdb {
+            crate::client::spawn_get(&format!("items/{id}/missing-episodes"), |s, body| {
+                crate::apply_missing_episodes(s, &body);
+            });
+        }
     }
 
     pub fn next(&self) -> u64 {

@@ -2,9 +2,10 @@
 
 use crate::catalog::{self, Series};
 use crate::screens::detail::{back_button, mark_watched, play_buttons, poster};
-use crate::{LibraryItem, State, components, format_time};
+use crate::{LibraryItem, MissingEpisode, State, components, format_time};
 use rune::{Cx, El, TextStyle, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
+use serde_json::json;
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
@@ -57,11 +58,19 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                         .font(TextStyle::new(28.0, 600.0).lh(36.0))
                         .color(kit.c.text_base),
                 )
-                .child(
-                    text(format!("{total} episodes · {done} watched"))
-                        .font(kit.ty.body)
-                        .color(kit.c.text_muted),
-                ),
+                .child({
+                    let missing: usize = state
+                        .missing_episodes
+                        .iter()
+                        .map(|s| s.episodes.len())
+                        .sum();
+                    let summary = if missing > 0 {
+                        format!("{total} episodes · {done} watched · {missing} missing")
+                    } else {
+                        format!("{total} episodes · {done} watched")
+                    };
+                    text(summary).font(kit.ty.body).color(kit.c.text_muted)
+                }),
         )
         .child(actions);
     let mut page = col()
@@ -75,7 +84,14 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .child(poster(kit, &series.name, state.poster(series.episodes[0])))
                 .child(header),
         );
-    for season in series.seasons() {
+    let mut seasons = series.seasons();
+    for missing in &state.missing_episodes {
+        if !seasons.contains(&missing.season_number) {
+            seasons.push(missing.season_number);
+        }
+    }
+    seasons.sort_unstable();
+    for season in seasons {
         page = page.child(season_block(state, kit, &series, season));
     }
     page
@@ -88,22 +104,116 @@ fn season_block(state: &State, kit: &Kit, series: &Series, season: i64) -> El {
         .copied()
         .filter(|e| e.season_number() == season)
         .collect();
+    let missing = state
+        .missing_episodes
+        .iter()
+        .find(|s| s.season_number == season);
+
+    let mut rows: Vec<El> = episodes
+        .iter()
+        .map(|episode| episode_row(state, kit, episode))
+        .collect();
+    if let Some(missing) = missing {
+        rows.extend(
+            missing
+                .episodes
+                .iter()
+                .map(|ep| missing_episode_row(state, kit, &series.name, season, ep)),
+        );
+    }
     let mut list = col()
         .w_full()
         .radius(kit.radius.lg)
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_muted);
-    for (index, episode) in episodes.iter().enumerate() {
+    for (index, row_el) in rows.into_iter().enumerate() {
         if index > 0 {
             list = list.child(components::divider(kit));
         }
-        list = list.child(episode_row(state, kit, episode));
+        list = list.child(row_el);
     }
-    col()
+
+    let mut title = row()
+        .gap(8.0)
+        .items_center()
+        .child(components::section_title(kit, &format!("Season {season}")));
+    if let Some(missing) = missing.filter(|m| !m.episodes.is_empty())
+        && state.caps.arr
+    {
+        let body = json!({
+            "title": series.name,
+            "kind": "series",
+            "season": season,
+        })
+        .to_string();
+        title = title.child(
+            Button::new(format!("Request {} missing", missing.episodes.len()))
+                .variant(ButtonVariant::Ghost)
+                .on_press(move |_: &mut State| crate::screens::library::request(body.clone()))
+                .build(kit),
+        );
+    }
+    col().w_full().gap(12.0).child(title).child(list)
+}
+
+/// A season's episode TMDB knows about but that has no file on disk: the Request button
+/// asks the download pipeline for it, same as the library search's remote cards.
+fn missing_episode_row(
+    state: &State,
+    kit: &Kit,
+    series_name: &str,
+    season: i64,
+    episode: &MissingEpisode,
+) -> El {
+    let title = if episode.title.is_empty() {
+        format!("Episode {}", episode.episode_number)
+    } else {
+        episode.title.clone()
+    };
+    let status = match &episode.air_date {
+        Some(date) => format!("Missing · aired {date}"),
+        None => "Missing".to_string(),
+    };
+    let action: El = if state.caps.arr {
+        let body = json!({
+            "title": series_name,
+            "kind": "series",
+            "season": season,
+            "episode": episode.episode_number,
+        })
+        .to_string();
+        Button::new("Request")
+            .variant(ButtonVariant::GhostMuted)
+            .on_press(move |_: &mut State| crate::screens::library::request(body.clone()))
+            .build(kit)
+    } else {
+        text("Missing").font(kit.ty.small).color(kit.c.text_muted)
+    };
+    row()
         .w_full()
-        .gap(12.0)
-        .child(components::section_title(kit, &format!("Season {season}")))
-        .child(list)
+        .gap(16.0)
+        .px(16.0)
+        .py(12.0)
+        .items_center()
+        .child(
+            text(episode.episode_number.to_string())
+                .font(kit.ty.body_medium)
+                .color(kit.c.text_muted)
+                .w(32.0),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(
+                    text(title)
+                        .font(kit.ty.body_medium)
+                        .color(kit.c.text_muted)
+                        .truncate(),
+                )
+                .child(text(status).font(kit.ty.small).color(kit.c.text_muted)),
+        )
+        .child(action)
 }
 
 /// One episode: pressing the row plays it (resuming when started); the button on the

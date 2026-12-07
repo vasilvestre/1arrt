@@ -8,7 +8,7 @@ Legend:
 - **Missing**: not implemented.
 - **Blocked**: needs a real device, client, credential, or product decision that this environment cannot supply.
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-07.
 
 ## Summary
 
@@ -61,6 +61,7 @@ Last updated: 2026-12-06.
 | Calendar | Done | `/api/v1/calendar` + Calendar screen + test |
 | History | Done | imports table + `/api/v1/history` + History screen |
 | Wanted/missing | Done | `/api/v1/wanted` + Wanted screen + test |
+| Season view: downloaded vs. missing episodes | Done | `/api/v1/items/{id}/missing-episodes` matches the series on TMDB and diffs its seasons against the `episodes` table; Seasons screen renders missing rows with a per-episode and per-season Request button + test |
 | Cut-off unmet | Done | `/cutoff-unmet` + `/upgrade` + test |
 
 ## 2. Release pipeline

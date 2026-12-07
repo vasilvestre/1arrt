@@ -425,3 +425,71 @@ async fn item_poster_is_looked_up_once_then_served_from_the_saved_match() {
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["tmdb_id"], 603);
 }
+
+#[tokio::test]
+async fn missing_episodes_lists_what_tmdb_has_and_the_library_does_not() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/tv"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"results":[{"id":100,"name":"My Show","first_air_date":"2020-01-01"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/100"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":100,"name":"My Show","seasons":[{"season_number":1,"episode_count":2}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/100/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"season_number":1,"episodes":[
+                {"id":1,"episode_number":1,"name":"Pilot","air_date":"2020-01-01"},
+                {"id":2,"episode_number":2,"name":"Second","air_date":"2020-01-08"}
+            ]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
+         VALUES ('e1', 'series', 'My Show - S01E01 - Pilot', NULL,
+                 '/tv/My Show/Season 01/My Show - S01E01 - Pilot.mkv', 1, '2024-01-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO episodes (id, series_id, season, episode, title, path)
+         VALUES ('ep1', 'series1', 1, 1, 'My Show - S01E01 - Pilot',
+                 '/tv/My Show/Season 01/My Show - S01E01 - Pilot.mkv')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_cache(MetadataCache::new(pool.clone()));
+    state.tmdb = Some(Arc::new(provider));
+    let app = router_with_state(state);
+
+    let response = app
+        .oneshot(get("/api/v1/items/e1/missing-episodes"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["tmdb_id"], 100);
+    assert_eq!(body["seasons"][0]["season_number"], 1);
+    assert_eq!(body["seasons"][0]["missing"].as_array().unwrap().len(), 1);
+    assert_eq!(body["seasons"][0]["missing"][0]["episode_number"], 2);
+    assert_eq!(body["seasons"][0]["missing"][0]["title"], "Second");
+}

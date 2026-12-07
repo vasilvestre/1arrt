@@ -250,7 +250,7 @@ fn remote_card(state: &State, kit: &Kit, item: &MetadataRow) -> El {
 
 /// Create a request and approve it straight away: the person searching is the one who
 /// decides here, so the pipeline starts looking for a release at once.
-fn request(body: String) {
+pub(crate) fn request(body: String) {
     crate::client::spawn_post_json("requests", body, |s, resp| {
         let id = serde_json::from_str::<serde_json::Value>(&resp)
             .ok()

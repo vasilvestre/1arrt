@@ -443,6 +443,97 @@ pub(crate) async fn item_poster(
     }
 }
 
+/// `GET /api/v1/items/{id}/missing-episodes`: episodes TMDB lists for `id`'s series that
+/// have no file on disk, grouped by season. Matches the series once like the poster
+/// endpoint; returns an empty list when the item is not an episode or TMDB has no match.
+#[cfg(feature = "media")]
+pub(crate) async fn missing_episodes(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let pool = db_pool(&state)?;
+    let row = sqlx::query("SELECT kind, title, path, metadata_json FROM media_items WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+        .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
+    let kind: String = row.get("kind");
+    let series = kind.eq_ignore_ascii_case("series") || kind.eq_ignore_ascii_case("anime");
+    let Some(series_name) = series
+        .then(|| series_folder(&row.get::<String, _>("path")))
+        .flatten()
+    else {
+        return Ok(Json(json!({"tmdb_id": null, "seasons": []})));
+    };
+
+    let mut meta: serde_json::Value = row
+        .try_get::<String, _>("metadata_json")
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let client = tmdb(&state)?;
+    if meta.get("tmdb_id").is_none() {
+        let query = MatchQuery::parse(&series_name);
+        let found = client.search_series(&query.title, query.year).await?;
+        let best = found.into_iter().next();
+        meta["tmdb_id"] = json!(best.as_ref().and_then(|c| c.ids.tmdb));
+        meta["poster_url"] = json!(best.and_then(|c| c.poster).and_then(|p| p.url));
+        sqlx::query("UPDATE media_items SET metadata_json = ? WHERE id = ?")
+            .bind(meta.to_string())
+            .bind(&id)
+            .execute(pool)
+            .await
+            .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    }
+    let Some(tmdb_id) = meta["tmdb_id"].as_i64() else {
+        return Ok(Json(json!({"tmdb_id": null, "seasons": []})));
+    };
+
+    let rows = sqlx::query("SELECT path, season, episode FROM episodes")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    let on_disk: std::collections::HashSet<(i64, i64)> = rows
+        .iter()
+        .filter(|r| {
+            series_folder(&r.get::<String, _>("path")).as_deref() == Some(series_name.as_str())
+        })
+        .map(|r| (r.get::<i64, _>("season"), r.get::<i64, _>("episode")))
+        .collect();
+
+    let series_meta = client.get_series(tmdb_id).await?;
+    let mut seasons = Vec::new();
+    for summary in &series_meta.seasons {
+        if summary.season_number == 0 {
+            continue; // specials are not tracked as missing
+        }
+        let season_meta = client.get_season(tmdb_id, summary.season_number).await?;
+        let missing: Vec<serde_json::Value> = season_meta
+            .episodes
+            .iter()
+            .filter(|e| {
+                !on_disk.contains(&(
+                    i64::from(summary.season_number),
+                    i64::from(e.episode_number),
+                ))
+            })
+            .map(|e| {
+                json!({
+                    "episode_number": e.episode_number,
+                    "title": e.name,
+                    "air_date": e.air_date,
+                })
+            })
+            .collect();
+        if !missing.is_empty() {
+            seasons.push(json!({"season_number": summary.season_number, "missing": missing}));
+        }
+    }
+    Ok(Json(json!({"tmdb_id": tmdb_id, "seasons": seasons})))
+}
+
 #[derive(Deserialize)]
 pub(crate) struct DiscoverQuery {
     #[serde(default)]
