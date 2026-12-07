@@ -509,8 +509,19 @@ pub fn seek_to(state: &mut State, target: f64) {
     }
 }
 
-/// Stop playback and close the player, back to the page it was opened from.
+/// Close the player, back to the page it was opened from. Picture-in-Picture keeps the
+/// video playing in its own floating window, so dropping the player would stop that too:
+/// only hide the full-window overlay and leave the stream running.
 pub fn close(state: &mut State) {
+    let in_pip = state
+        .playback
+        .player
+        .as_ref()
+        .is_some_and(Player::is_picture_in_picture);
+    if in_pip {
+        state.playback.item_id = None;
+        return;
+    }
     stop(state);
     state.playback = PlaybackState::default();
 }

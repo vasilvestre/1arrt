@@ -20,9 +20,9 @@ for (const [type, failed] of [['error', true], ['load', false]]) {
 }
 </script>
 <script type="module">
-import init from './app.js?v=1796636153';
+import init from './app.js?v=1796638095';
 try {
-    await init({ module_or_path: './app_bg.wasm?v=1796636153' });
+    await init({ module_or_path: './app_bg.wasm?v=1796638095' });
     document.querySelector('#status').remove();
 } catch (error) {
     document.querySelector('#status').textContent = String(error);
