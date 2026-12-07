@@ -3,6 +3,7 @@
 //! walks through the same forms.
 
 mod access;
+mod api_keys;
 mod downloads;
 mod general;
 mod indexers;
@@ -17,7 +18,7 @@ mod transcoding;
 mod users;
 
 use crate::{Caps, State, i18n};
-use rune::{Cx, El, TextStyle, col, row, text};
+use rune::{Cx, El, TextEdit, TextStyle, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 pub use transcoding::{TranscodeInfo, apply as apply_transcode};
@@ -36,6 +37,7 @@ pub enum Section {
     Access,
     Operations,
     Users,
+    ApiKeys,
     RequestRules,
     Torrents,
     Automation,
@@ -43,7 +45,7 @@ pub enum Section {
 }
 
 /// Every area in list order: URL name, title and what it covers.
-const SECTIONS: [(Section, &str, &str, &str); 15] = [
+const SECTIONS: [(Section, &str, &str, &str); 16] = [
     (
         Section::General,
         "general",
@@ -109,6 +111,12 @@ const SECTIONS: [(Section, &str, &str, &str); 15] = [
         "users",
         "Users",
         "Accounts allowed to sign in, their roles and what each one may do.",
+    ),
+    (
+        Section::ApiKeys,
+        "api-keys",
+        "API keys",
+        "Keys the MCP server and scripts use to call this server, and the role each one gets.",
     ),
     (
         Section::RequestRules,
@@ -184,6 +192,10 @@ pub fn open(state: &mut State, section: Section) {
         Section::Transcoding => transcoding::load(),
         Section::Operations => logs::load(&state.logs_level),
         Section::Users => users::load(state),
+        Section::ApiKeys => {
+            state.new_api_key_secret = TextEdit::new("");
+            api_keys::load(state);
+        }
         Section::RequestRules => request_rules::load(state),
         Section::Torrents => downloads::torrents::load(state),
         Section::Automation => downloads::automation::load(state),
@@ -246,6 +258,7 @@ pub fn body(state: &State, kit: &Kit, section: Section) -> El {
         Section::Access => access::view(state, kit),
         Section::Operations => logs::view(state, kit),
         Section::Users => users::view(state, kit),
+        Section::ApiKeys => api_keys::view(state, kit),
         Section::RequestRules => request_rules::view(state, kit),
         Section::Torrents => downloads::torrents::view(state, kit),
         Section::Automation => downloads::automation::view(state, kit),

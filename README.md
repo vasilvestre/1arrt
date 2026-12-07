@@ -84,8 +84,21 @@ onerarrt doctor --json
 onerarrt config print --json
 onerarrt routes
 onerarrt db --sql "SELECT ..." --json
-onerarrt mcp serve
+onerarrt mcp            # MCP server over stdio
 ```
+
+### MCP
+
+`onerarrt mcp` exposes the database over stdio for a local MCP client.
+Add `--url` to go through the HTTP API with an API key instead:
+
+```bash
+ONERARRT_API_KEY=onr_... onerarrt mcp --url http://127.0.0.1:8096 --allow-writes
+```
+
+API key mode can read and write settings, search TMDB and request media. Write
+tools need `--allow-writes`, and settings writes need an admin key. See
+[docs/mcp.md](docs/mcp.md).
 
 ## API
 

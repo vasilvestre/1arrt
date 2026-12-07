@@ -452,6 +452,27 @@ pub(crate) struct SearchQuery {
     strict: bool,
 }
 
+/// The caller behind an API key or proxy identity, so clients can name the key
+/// they hold without listing every key on the server.
+async fn whoami(user: Option<Extension<CurrentUser>>) -> Json<serde_json::Value> {
+    match user {
+        Some(Extension(user)) => Json(json!({
+            "name": user.name,
+            "role": user.role,
+            "id": user.id,
+            "authenticated": true,
+        })),
+        // A local install without authentication is trusted like an admin, which
+        // matches `require_admin`.
+        None => Json(json!({
+            "name": "local",
+            "role": "admin",
+            "id": null,
+            "authenticated": false,
+        })),
+    }
+}
+
 pub fn router() -> Router {
     router_with_state(AppState::default())
 }
@@ -509,6 +530,7 @@ pub fn router_with_state(state: AppState) -> Router {
         )
         .route("/api/v1/exclusions/{id}", delete(delete_exclusion))
         .route("/api/v1/version", get(version))
+        .route("/api/v1/whoami", get(whoami))
         .route("/api/v1/openapi.json", get(openapi))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/debug/routes", get(debug_routes))
@@ -1070,7 +1092,6 @@ impl ApiError {
 /// headers, bearer token, or API key) passes, matching how installs that
 /// have not configured authentication already behave for every other
 /// endpoint.
-#[cfg(feature = "arr")]
 fn require_admin(user: Option<&crate::auth::CurrentUser>) -> Result<(), ApiError> {
     match user {
         Some(user) if !user.is_admin() => Err(ApiError::forbidden("admin role required")),
@@ -1600,8 +1621,10 @@ async fn test_download_client(
 #[cfg(feature = "arr")]
 async fn set_completed_downloads(
     State(s): State<AppState>,
+    user: Option<Extension<CurrentUser>>,
     Json(path): Json<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(user.as_ref().map(|Extension(user)| user))?;
     let p = std::path::PathBuf::from(path.trim());
     if let Ok(pool) = db_pool(&s) {
         sqlx::query("INSERT INTO settings (key, value) VALUES ('completed_downloads', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")

@@ -545,20 +545,29 @@ pub(crate) async fn quickconnect_status(
 
 pub(crate) async fn list_api_keys(
     State(s): State<AppState>,
+    user: Option<Extension<CurrentUser>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(user.as_ref().map(|Extension(user)| user))?;
     let pool = db_pool(&s)?;
-    let rows = sqlx::query("SELECT id, name, role, created_at FROM api_keys ORDER BY id")
-        .fetch_all(pool)
-        .await
-        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    let rows = sqlx::query(
+        "SELECT k.id, k.name, k.scope, COALESCE(u.role, k.role) AS role, k.created_at, k.user_id, u.name AS user_name
+           FROM api_keys k LEFT JOIN users u ON u.id = k.user_id
+          ORDER BY k.id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
     let items: Vec<serde_json::Value> = rows
         .iter()
         .map(|r| {
             json!({
                 "id": r.get::<i64,_>("id"),
                 "name": r.get::<String,_>("name"),
+                "scope": r.get::<String,_>("scope"),
                 "role": r.get::<String,_>("role"),
                 "created_at": r.get::<String,_>("created_at"),
+                "user_id": r.get::<Option<String>,_>("user_id"),
+                "user_name": r.get::<Option<String>,_>("user_name"),
             })
         })
         .collect();
@@ -570,35 +579,77 @@ pub(crate) struct ApiKeyReq {
     name: String,
     #[serde(default)]
     role: Option<String>,
+    #[serde(default)]
+    user_id: Option<String>,
+    /// `read` or `read_write`. Absent keeps the old behaviour: read and write.
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 pub(crate) async fn create_api_key(
     State(s): State<AppState>,
+    user: Option<Extension<CurrentUser>>,
     Json(req): Json<ApiKeyReq>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    require_admin(user.as_ref().map(|Extension(user)| user))?;
     if req.name.trim().is_empty() {
         return Err(ApiError::bad_request("name is required"));
     }
-    let key = format!("onr_{}", uuid::Uuid::new_v4().simple());
-    let role = req.role.unwrap_or_else(|| "user".to_string());
+    let scope = match req.scope.as_deref() {
+        None | Some("read_write") => "read_write",
+        Some("read") => "read",
+        Some(_) => return Err(ApiError::bad_request("scope must be read or read_write")),
+    };
     let pool = db_pool(&s)?;
-    let result = sqlx::query("INSERT INTO api_keys (name, key, role) VALUES (?, ?, ?)")
-        .bind(req.name.trim())
-        .bind(&key)
-        .bind(&role)
-        .execute(pool)
-        .await
-        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    // A bound key takes the user's role; `role` only applies to server keys.
+    let (user_id, role) = match req
+        .user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(id) => {
+            let owner = sqlx::query("SELECT role FROM users WHERE id = ?")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+                .ok_or_else(|| ApiError::not_found("user not found"))?;
+            (Some(id.to_string()), owner.get::<String, _>("role"))
+        }
+        None => (None, req.role.unwrap_or_else(|| "user".to_string())),
+    };
+    let key = format!("onr_{}", uuid::Uuid::new_v4().simple());
+    let result = sqlx::query(
+        "INSERT INTO api_keys (name, key, role, user_id, scope) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(req.name.trim())
+    .bind(&key)
+    .bind(&role)
+    .bind(&user_id)
+    .bind(scope)
+    .execute(pool)
+    .await
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"id": result.last_insert_rowid(), "name": req.name, "role": role, "key": key})),
+        Json(json!({
+            "id": result.last_insert_rowid(),
+            "name": req.name,
+            "scope": scope,
+            "role": role,
+            "user_id": user_id,
+            "key": key,
+        })),
     ))
 }
 
 pub(crate) async fn delete_api_key(
     State(s): State<AppState>,
+    user: Option<Extension<CurrentUser>>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
+    require_admin(user.as_ref().map(|Extension(user)| user))?;
     let pool = db_pool(&s)?;
     crate::db::delete_api_key(pool, id)
         .await

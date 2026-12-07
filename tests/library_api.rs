@@ -427,6 +427,187 @@ async fn api_keys_authenticate_requests() {
 }
 
 #[tokio::test]
+async fn an_api_key_bound_to_a_user_acts_as_that_user() {
+    let (_dir, pool, _) = app().await;
+    let metrics = onerarrt::web::Metrics::new().unwrap();
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let app = onerarrt::web::router(state, pool.clone(), metrics);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/users")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"alice","role":"user"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let user_id = body_json(res).await["id"].as_str().unwrap().to_string();
+
+    // The key asks for admin; the user owns it, so the user's role wins.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/api-keys")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(
+                    r#"{{"name":"alice-mcp","role":"admin","user_id":"{user_id}"}}"#
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let created = body_json(res).await;
+    assert_eq!(created["role"], "user");
+    let key = created["key"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/version")
+                .header("x-api-key", &key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get("x-onerarrt-user").unwrap(), "alice");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/whoami")
+                .header("x-api-key", &key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let who = body_json(res).await;
+    assert_eq!(who["name"], "alice");
+    assert_eq!(who["role"], "user");
+    assert_eq!(who["id"], user_id);
+    assert_eq!(who["authenticated"], true);
+
+    // A user-owned key keeps the user's limits.
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/api-keys")
+                .header("x-api-key", &key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn an_api_key_for_an_unknown_user_is_refused() {
+    let (_dir, pool, _) = app().await;
+    let metrics = onerarrt::web::Metrics::new().unwrap();
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let app = onerarrt::web::router(state, pool, metrics);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/api-keys")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"ghost","user_id":"does-not-exist"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+async fn create_key(app: &Router, body: &str) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/api-keys")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn add_genre(app: &Router, key: &str) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/items/ro1/genres")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-api-key", key)
+                .body(Body::from(r#"{"genres":["Action"]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_read_only_api_key_cannot_write() {
+    let (_dir, pool, _) = app().await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('ro1','Movie','Read Only',2024,'/tmp/ro1.mp4',10,'2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let metrics = onerarrt::web::Metrics::new().unwrap();
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let app = onerarrt::web::router(state, pool.clone(), metrics);
+
+    let res = create_key(&app, r#"{"name":"ro","scope":"read"}"#).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let read_key = body_json(res).await["key"].as_str().unwrap().to_string();
+
+    let res = create_key(&app, r#"{"name":"rw","scope":"read_write"}"#).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let write_key = body_json(res).await["key"].as_str().unwrap().to_string();
+
+    let res = create_key(&app, r#"{"name":"bad","scope":"everything"}"#).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = add_genre(&app, &read_key).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(res).await["error"], "read-only API key");
+
+    let res = add_genre(&app, &write_key).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/items")
+                .header("x-api-key", &read_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn user_management_roles_and_password() {
     let (_dir, _pool, app) = app().await;
     let create = Request::builder()

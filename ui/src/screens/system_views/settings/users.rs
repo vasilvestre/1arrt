@@ -1,7 +1,7 @@
 //! Users: accounts, roles, per-user permissions, request settings and quota.
 
 use super::{ChipAction, chips, group, labelled};
-use crate::{State, components};
+use crate::{State, components, responses::error_text};
 use rune::{El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Switch, TextInput};
 
@@ -36,13 +36,6 @@ pub fn load_user(id: &str) {
 
 fn whole(n: i64) -> String {
     n.to_string()
-}
-
-/// The message of a `{"error": "..."}` body, if the reply is one.
-fn error_text(resp: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(resp)
-        .ok()
-        .and_then(|v| v.get("error").and_then(|e| e.as_str().map(str::to_string)))
 }
 
 fn role_button(kit: &Kit, user: &crate::UserRow) -> El {

@@ -144,8 +144,10 @@ pub(crate) async fn get_request_settings(
 
 pub(crate) async fn save_request_settings(
     State(s): State<AppState>,
+    user: Option<Extension<CurrentUser>>,
     Json(body): Json<RequestAutoApprove>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(user.as_ref().map(|Extension(user)| user))?;
     let pool = db_pool(&s)?;
     let value = serde_json::to_string(&body).unwrap_or_default();
     sqlx::query(

@@ -332,6 +332,19 @@ pub struct UserRow {
     pub has_password: bool,
 }
 
+/// One key from `GET /api/v1/api-keys`; the secret is only shown on creation.
+#[derive(Default, Clone)]
+pub struct ApiKeyRow {
+    pub id: i64,
+    pub name: String,
+    /// `read` or `read_write`.
+    pub scope: String,
+    pub role: String,
+    pub created_at: String,
+    pub user_id: Option<String>,
+    pub user_name: Option<String>,
+}
+
 /// Per-user permissions from `GET /users/{id}/permissions`.
 #[derive(Default, Clone)]
 pub struct UserPermissionsRow {
@@ -881,6 +894,15 @@ pub struct State {
     pub users: Vec<UserRow>,
     /// The user id selected in the Users screen.
     pub admin_user: String,
+    /// API keys usable by the MCP server and scripts.
+    pub api_keys: Vec<ApiKeyRow>,
+    /// True when the server refused the key list: the caller is not an admin.
+    pub api_keys_denied: bool,
+    pub new_api_key_name: TextEdit,
+    pub new_api_key_role: String,
+    pub new_api_key_scope: String,
+    pub new_api_key_user: Option<String>,
+    pub new_api_key_secret: TextEdit,
     pub user_permissions: Option<UserPermissionsRow>,
     pub user_settings: Option<UserSettingsRow>,
     pub user_quota: Option<UserQuotaRow>,
@@ -1057,6 +1079,13 @@ impl Default for State {
             indexer_kind: "torznab".to_string(),
             users: Vec::new(),
             admin_user: String::new(),
+            api_keys: Vec::new(),
+            api_keys_denied: false,
+            new_api_key_name: TextEdit::new(""),
+            new_api_key_role: "user".to_string(),
+            new_api_key_scope: "read".to_string(),
+            new_api_key_user: None,
+            new_api_key_secret: TextEdit::new(""),
             user_permissions: None,
             user_settings: None,
             user_quota: None,

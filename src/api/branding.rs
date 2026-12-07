@@ -16,8 +16,10 @@ pub(crate) async fn get_general_settings(
 /// default (`onerarrt`), and empty slogan/disclaimer clear those settings.
 pub(crate) async fn save_general_settings(
     State(s): State<AppState>,
+    user: Option<Extension<CurrentUser>>,
     Json(body): Json<Branding>,
 ) -> Result<Json<Branding>, ApiError> {
+    require_admin(user.as_ref().map(|Extension(user)| user))?;
     let pool = db_pool(&s)?;
     branding::save(pool, &body)
         .await

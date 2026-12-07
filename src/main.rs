@@ -124,6 +124,12 @@ enum Commands {
         config: Option<String>,
         #[arg(long)]
         allow_writes: bool,
+        /// Talk to a running server instead of opening the database.
+        #[arg(long)]
+        url: Option<String>,
+        /// API key for `--url`; defaults to ONERARRT_API_KEY.
+        #[arg(long)]
+        api_key: Option<String>,
     },
 }
 
@@ -367,6 +373,7 @@ async fn main() -> anyhow::Result<()> {
                 "GET /readyz",
                 "GET /metrics",
                 "GET /api/v1/version",
+                "GET /api/v1/whoami",
                 "GET /api/v1/capabilities",
                 "GET /api/v1/debug/config",
                 "GET /api/v1/settings/access",
@@ -417,9 +424,11 @@ async fn main() -> anyhow::Result<()> {
         Commands::Mcp {
             config,
             allow_writes,
+            url,
+            api_key,
         } => {
             let cfg = config::load(config.as_deref())?;
-            onerarrt::mcp::serve(cfg, allow_writes).await
+            onerarrt::mcp::serve(cfg, allow_writes, url, api_key).await
         }
     }
 }

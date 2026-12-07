@@ -205,10 +205,23 @@ fn request_identity(headers: &axum::http::HeaderMap) -> Option<crate::auth::prox
     crate::auth::proxy::from_bearer(token)
 }
 
+fn is_read_method(method: &axum::http::Method) -> bool {
+    matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS")
+}
+
+struct KeyIdentity {
+    user: crate::auth::CurrentUser,
+    /// `read` or `read_write`. A read key may only send GET, HEAD and OPTIONS.
+    scope: String,
+}
+
+/// A key bound to a user resolves to that user, id included, so requests and
+/// quotas attribute it like the user's own login. An unbound key stays a
+/// server key named `api:<key name>` with the role stored on the key.
 async fn api_key_identity(
     pool: &SqlitePool,
     headers: &axum::http::HeaderMap,
-) -> Option<crate::auth::proxy::ProxyIdentity> {
+) -> Option<KeyIdentity> {
     let key = headers
         .get("x-api-key")
         .and_then(|value| value.to_str().ok())?
@@ -216,21 +229,30 @@ async fn api_key_identity(
     if key.is_empty() {
         return None;
     }
-    let row = sqlx::query("SELECT name, role FROM api_keys WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .ok()??;
-    let name: String = row.try_get("name").ok()?;
-    let role: String = row.try_get("role").ok()?;
-    Some(crate::auth::proxy::ProxyIdentity {
-        user: format!("api:{name}"),
-        groups: if role == "admin" {
-            vec!["admin".to_string()]
-        } else {
-            Vec::new()
+    let row = sqlx::query(
+        "SELECT k.name AS key_name, k.role AS key_role, k.scope AS key_scope,
+                u.id AS user_id, u.name AS user_name, u.role AS user_role
+           FROM api_keys k LEFT JOIN users u ON u.id = k.user_id
+          WHERE k.key = ?",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let scope: String = row.try_get("key_scope").ok()?;
+    let user = match row.try_get::<Option<String>, _>("user_id").ok().flatten() {
+        Some(id) => crate::auth::CurrentUser {
+            id: Some(id),
+            name: row.try_get("user_name").ok()?,
+            role: row.try_get("user_role").ok()?,
         },
-    })
+        None => crate::auth::CurrentUser {
+            id: None,
+            name: format!("api:{}", row.try_get::<String, _>("key_name").ok()?),
+            role: row.try_get("key_role").ok()?,
+        },
+    };
+    Some(KeyIdentity { user, scope })
 }
 
 async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: Next) -> Response {
@@ -240,13 +262,28 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: N
         .extensions()
         .get::<access::Client>()
         .is_none_or(|c| c.trusted_proxy);
-    let mut identity = if trusted {
+    let identity = if trusted {
         request_identity(request.headers())
     } else {
         None
     };
-    if identity.is_none() {
-        identity = api_key_identity(&auth.pool, request.headers()).await;
+    if identity.is_none()
+        && let Some(key) = api_key_identity(&auth.pool, request.headers()).await
+    {
+        if key.scope == "read" && !is_read_method(request.method()) {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({ "error": "read-only API key" })),
+            )
+                .into_response();
+        }
+        let name = key.user.name.clone();
+        request.extensions_mut().insert(key.user);
+        let mut response = next.run(request).await;
+        if let Ok(value) = axum::http::HeaderValue::from_str(&name) {
+            response.headers_mut().insert("x-onerarrt-user", value);
+        }
+        return response;
     }
     let path = request.uri().path().to_string();
     let protected = path.starts_with("/api/v1");

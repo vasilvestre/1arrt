@@ -627,8 +627,10 @@ pub(crate) struct MetadataSettingsReq {
 /// config.toml or the environment). Applies at once.
 pub(crate) async fn save_metadata_settings(
     State(s): State<AppState>,
+    user: Option<Extension<CurrentUser>>,
     Json(body): Json<MetadataSettingsReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(user.as_ref().map(|Extension(user)| user))?;
     let pool = db_pool(&s)?.clone();
     let key = body.tmdb_api_key.trim();
     if key.is_empty() {

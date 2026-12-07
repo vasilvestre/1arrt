@@ -331,6 +331,7 @@ pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
         "GET /readyz",
         "GET /metrics",
         "GET /api/v1/version",
+        "GET /api/v1/whoami",
         "GET /api/v1/capabilities",
         "GET /api/v1/debug/config",
         "GET /api/v1/settings/access",
@@ -837,8 +838,10 @@ pub(crate) async fn get_transcode_settings() -> Json<serde_json::Value> {
 #[cfg(feature = "media")]
 pub(crate) async fn save_transcode_settings(
     State(s): State<AppState>,
+    user: Option<Extension<CurrentUser>>,
     Json(body): Json<crate::media::streaming::TranscodeSettings>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(user.as_ref().map(|Extension(user)| user))?;
     use crate::media::hwaccel::HwAccel;
     let known = [
         HwAccel::Vaapi,

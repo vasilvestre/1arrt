@@ -711,6 +711,40 @@ pub fn apply_users(state: &mut State, body: &str) {
         .collect();
 }
 
+/// The message of a `{"error": "..."}` body, if the reply is one.
+pub fn error_text(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str().map(str::to_string)))
+}
+
+/// Fill the API key list from `GET /api/v1/api-keys`. A non-admin caller gets a
+/// 403 body, which turns the screen into an explanation instead of an empty list.
+pub fn apply_api_keys(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        state.api_keys_denied = true;
+        state.api_keys.clear();
+        state.status = error_text(body).unwrap_or_else(|| "Admin role required.".to_string());
+        return;
+    };
+    state.api_keys_denied = false;
+    state.api_keys = items
+        .iter()
+        .map(|key| ApiKeyRow {
+            id: key["id"].as_i64().unwrap_or(0),
+            name: key["name"].as_str().unwrap_or_default().to_string(),
+            scope: key["scope"].as_str().unwrap_or("read_write").to_string(),
+            role: key["role"].as_str().unwrap_or_default().to_string(),
+            created_at: key["created_at"].as_str().unwrap_or_default().to_string(),
+            user_id: key["user_id"].as_str().map(str::to_string),
+            user_name: key["user_name"].as_str().map(str::to_string),
+        })
+        .collect();
+}
+
 /// Fill one user's permissions from `GET /users/{id}/permissions`.
 pub fn apply_user_permissions(state: &mut State, body: &str) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {

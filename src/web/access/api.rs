@@ -2,10 +2,10 @@
 
 use super::manager::Access;
 use super::settings::Settings;
-use crate::auth::hash_password;
+use crate::auth::{CurrentUser, hash_password};
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Extension, State},
     http::StatusCode,
     routing::{get, post},
 };
@@ -48,10 +48,21 @@ struct Update {
 
 type ApiErr = (StatusCode, String);
 
+fn require_admin(user: Option<Extension<CurrentUser>>) -> Result<(), ApiErr> {
+    match user {
+        Some(Extension(user)) if !user.is_admin() => {
+            Err((StatusCode::FORBIDDEN, "admin role required".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn update(
     State(a): State<Arc<Access>>,
+    user: Option<Extension<CurrentUser>>,
     Json(u): Json<Update>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
+    require_admin(user)?;
     let bad = |e: String| (StatusCode::BAD_REQUEST, e);
     let clean = |v: Vec<String>| -> Vec<String> {
         v.into_iter()
@@ -85,7 +96,11 @@ async fn update(
     Ok(Json(a.view()))
 }
 
-async fn reset(State(a): State<Arc<Access>>) -> Result<Json<serde_json::Value>, ApiErr> {
+async fn reset(
+    State(a): State<Arc<Access>>,
+    user: Option<Extension<CurrentUser>>,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    require_admin(user)?;
     let seed = a.seed.clone();
     let result = a.apply(seed, a.seed_source, false).await;
     crate::api::system::insert_audit(&a.pool, "access.reset", None, "ui", "ok").await;

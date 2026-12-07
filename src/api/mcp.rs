@@ -3,10 +3,100 @@ use crate::db;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-pub async fn serve(cfg: Config, allow_writes: bool) -> anyhow::Result<()> {
-    db::migrate(&cfg).await?;
-    let pool = db::connect(&cfg).await?;
+/// Where the tools read and write: the local database, or the running HTTP
+/// API authenticated with an API key.
+enum Backend {
+    Db {
+        cfg: Box<Config>,
+        pool: sqlx::SqlitePool,
+    },
+    Http(HttpApi),
+}
 
+/// A JSON-RPC client for the server's REST API. The key travels in
+/// `X-Api-Key`, never in a URL, so it does not land in proxy logs.
+struct HttpApi {
+    base: String,
+    key: String,
+    client: reqwest::Client,
+}
+
+impl HttpApi {
+    fn new(base: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            base: base.into().trim_end_matches('/').to_string(),
+            key: key.into(),
+            client: reqwest::Client::new(),
+        }
+    }
+
+    async fn get(&self, path: &str, query: &[(&str, String)]) -> anyhow::Result<Value> {
+        let request = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header("x-api-key", &self.key)
+            .query(query);
+        self.send(request, "GET", path).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> anyhow::Result<Value> {
+        let request = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header("x-api-key", &self.key)
+            .json(&body);
+        self.send(request, "POST", path).await
+    }
+
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        method: &str,
+        path: &str,
+    ) -> anyhow::Result<Value> {
+        let response = request.send().await?;
+        let status = response.status();
+        let text = response.text().await?;
+        let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "body": text }));
+        if !status.is_success() {
+            anyhow::bail!("{method} {path} returned {status}: {value}");
+        }
+        Ok(value)
+    }
+
+    async fn whoami(&self) -> anyhow::Result<Value> {
+        self.get("/api/v1/whoami", &[]).await
+    }
+}
+
+pub async fn serve(
+    cfg: Config,
+    allow_writes: bool,
+    url: Option<String>,
+    api_key: Option<String>,
+) -> anyhow::Result<()> {
+    let backend = match url {
+        Some(url) => {
+            let key = api_key
+                .or_else(|| std::env::var("ONERARRT_API_KEY").ok())
+                .map(|key| key.trim().to_string())
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("an API key is required with --url"))?;
+            Backend::Http(HttpApi::new(url, key))
+        }
+        None => {
+            db::migrate(&cfg).await?;
+            let pool = db::connect(&cfg).await?;
+            Backend::Db {
+                cfg: Box::new(cfg),
+                pool,
+            }
+        }
+    };
+    run(backend, allow_writes).await
+}
+
+async fn run(backend: Backend, allow_writes: bool) -> anyhow::Result<()> {
     let stdin = tokio::io::stdin();
     let mut reader = BufReader::new(stdin);
     let mut stdout = tokio::io::stdout();
@@ -53,7 +143,7 @@ pub async fn serve(cfg: Config, allow_writes: bool) -> anyhow::Result<()> {
             "tools/list" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": { "tools": tool_list() }
+                "result": { "tools": tool_list(&backend, allow_writes) }
             }),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -61,7 +151,7 @@ pub async fn serve(cfg: Config, allow_writes: bool) -> anyhow::Result<()> {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let result = call_tool(&cfg, &pool, name, &args, allow_writes).await;
+                let result = call_tool(&backend, name, &args, allow_writes).await;
                 match result {
                     Ok(value) => json!({
                         "jsonrpc": "2.0",
@@ -88,7 +178,7 @@ pub async fn serve(cfg: Config, allow_writes: bool) -> anyhow::Result<()> {
             }),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-                match read_resource(&cfg, &pool, uri).await {
+                match read_resource(&backend, uri).await {
                     Ok(text) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -125,7 +215,14 @@ async fn write_response(stdout: &mut tokio::io::Stdout, response: &Value) -> any
     Ok(())
 }
 
-fn tool_list() -> Value {
+fn tool_list(backend: &Backend, allow_writes: bool) -> Value {
+    match backend {
+        Backend::Db { .. } => tool_list_db(),
+        Backend::Http(_) => tool_list_http(allow_writes),
+    }
+}
+
+fn tool_list_db() -> Value {
     json!([
         { "name": "version", "description": "Return server version", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
         { "name": "doctor", "description": "Run health checks", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
@@ -149,7 +246,41 @@ fn tool_list() -> Value {
     ])
 }
 
+/// Tools that go through the REST API. There is no `db_query` here: an API
+/// key must not reach the database directly.
+fn tool_list_http(allow_writes: bool) -> Value {
+    let mut tools = vec![
+        json!({ "name": "version", "description": "Return server version", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } }),
+        json!({ "name": "whoami", "description": "Return the caller identity: user name, role and id", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } }),
+        json!({ "name": "health", "description": "Show component health", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } }),
+        json!({ "name": "stats", "description": "Return media item counts", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } }),
+        json!({ "name": "library_list", "description": "List media items", "inputSchema": { "type": "object", "properties": { "kind": { "type": "string" }, "limit": { "type": "integer" } }, "additionalProperties": false } }),
+        json!({ "name": "settings_get", "description": "Read a settings section: general, metadata, requests, transcode, access", "inputSchema": { "type": "object", "properties": { "section": { "type": "string" } }, "required": ["section"], "additionalProperties": false } }),
+        json!({ "name": "search_media", "description": "Search TMDB for a movie or series", "inputSchema": { "type": "object", "properties": { "query": { "type": "string" }, "kind": { "type": "string" } }, "required": ["query"], "additionalProperties": false } }),
+        json!({ "name": "request_media", "description": "Create a media request", "inputSchema": { "type": "object", "properties": { "title": { "type": "string" }, "year": { "type": "integer" }, "kind": { "type": "string" } }, "required": ["title"], "additionalProperties": false } }),
+        json!({ "name": "requests_list", "description": "List media requests", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } }),
+    ];
+    if allow_writes {
+        tools.push(json!({ "name": "settings_set", "description": "Write a settings section (admin key): general, metadata, requests, transcode or completed-downloads", "inputSchema": { "type": "object", "properties": { "section": { "type": "string" }, "value": {} }, "required": ["section", "value"], "additionalProperties": false } }));
+        tools.push(json!({ "name": "request_approve", "description": "Approve request by id", "inputSchema": { "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"], "additionalProperties": false } }));
+        tools.push(json!({ "name": "request_decline", "description": "Decline request by id", "inputSchema": { "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"], "additionalProperties": false } }));
+    }
+    json!(tools)
+}
+
 async fn call_tool(
+    backend: &Backend,
+    name: &str,
+    args: &Value,
+    allow_writes: bool,
+) -> anyhow::Result<Value> {
+    match backend {
+        Backend::Db { cfg, pool } => call_tool_db(cfg, pool, name, args, allow_writes).await,
+        Backend::Http(api) => call_tool_http(api, name, args, allow_writes).await,
+    }
+}
+
+async fn call_tool_db(
     cfg: &Config,
     pool: &sqlx::SqlitePool,
     name: &str,
@@ -512,6 +643,125 @@ async fn call_tool(
     }
 }
 
+fn settings_section(section: &str) -> Option<&'static str> {
+    match section {
+        "general" => Some("/api/v1/settings/general"),
+        "metadata" => Some("/api/v1/settings/metadata"),
+        "requests" => Some("/api/v1/settings/requests"),
+        "transcode" => Some("/api/v1/settings/transcode"),
+        "completed-downloads" => Some("/api/v1/settings/completed-downloads"),
+        "access" => Some("/api/v1/settings/access"),
+        _ => None,
+    }
+}
+
+/// `completed-downloads` has no GET route, so it is write-only.
+fn readable_section(section: &str) -> Option<&'static str> {
+    match section {
+        "completed-downloads" => None,
+        _ => settings_section(section),
+    }
+}
+
+fn http_arg_str<'a>(args: &'a Value, key: &str) -> anyhow::Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("{key} required"))
+}
+
+async fn call_tool_http(
+    api: &HttpApi,
+    name: &str,
+    args: &Value,
+    allow_writes: bool,
+) -> anyhow::Result<Value> {
+    match name {
+        "version" => api.get("/api/v1/version", &[]).await,
+        "whoami" => api.whoami().await,
+        "health" => api.get("/api/v1/debug/health", &[]).await,
+        "stats" => api.get("/api/v1/stats", &[]).await,
+        "library_list" => {
+            let mut query = Vec::new();
+            if let Some(kind) = args.get("kind").and_then(Value::as_str) {
+                query.push(("kind", kind.to_string()));
+            }
+            if let Some(limit) = args.get("limit").and_then(Value::as_i64) {
+                query.push(("limit", limit.to_string()));
+            }
+            api.get("/api/v1/items", &query).await
+        }
+        "settings_get" => {
+            let section = http_arg_str(args, "section")?;
+            let path = readable_section(section)
+                .ok_or_else(|| anyhow::anyhow!("unknown settings section: {section}"))?;
+            api.get(path, &[]).await
+        }
+        "settings_set" => {
+            if !allow_writes {
+                anyhow::bail!("settings_set requires --allow-writes");
+            }
+            let section = http_arg_str(args, "section")?;
+            let path = settings_section(section)
+                .filter(|_| section != "access")
+                .ok_or_else(|| anyhow::anyhow!("cannot write settings section: {section}"))?;
+            let who = api.whoami().await?;
+            if who.get("role").and_then(Value::as_str) != Some("admin") {
+                anyhow::bail!("settings_set requires an admin API key");
+            }
+            let value = args
+                .get("value")
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("value required"))?;
+            api.post(path, value).await
+        }
+        "search_media" => {
+            let query = http_arg_str(args, "query")?;
+            let kind = args.get("kind").and_then(Value::as_str).unwrap_or("movie");
+            let path = match kind {
+                "series" | "tv" => "/api/v1/metadata/series/search",
+                _ => "/api/v1/metadata/movie/search",
+            };
+            api.get(path, &[("q", query.to_string())]).await
+        }
+        "request_media" => {
+            let title = http_arg_str(args, "title")?;
+            let kind = match args.get("kind").and_then(Value::as_str).unwrap_or("movie") {
+                "series" | "tv" => "series",
+                _ => "movie",
+            };
+            let requested_by = api
+                .whoami()
+                .await
+                .ok()
+                .and_then(|who| who.get("name").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| "mcp".to_string());
+            let mut body = json!({ "title": title, "kind": kind, "requested_by": requested_by });
+            if let Some(year) = args.get("year").and_then(Value::as_i64) {
+                body["year"] = json!(year);
+            }
+            api.post("/api/v1/requests", body).await
+        }
+        "requests_list" => api.get("/api/v1/requests", &[]).await,
+        "request_approve" | "request_decline" => {
+            if !allow_writes {
+                anyhow::bail!("{name} requires --allow-writes");
+            }
+            let id = args
+                .get("id")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| anyhow::anyhow!("id required"))?;
+            let action = if name == "request_approve" {
+                "approve"
+            } else {
+                "decline"
+            };
+            api.post(&format!("/api/v1/requests/{id}/{action}"), json!({}))
+                .await
+        }
+        _ => anyhow::bail!("unknown tool: {name}"),
+    }
+}
+
 fn resource_list() -> Value {
     json!([
         { "uri": "onerarrt://config", "name": "config", "mimeType": "application/json" },
@@ -519,7 +769,27 @@ fn resource_list() -> Value {
     ])
 }
 
-async fn read_resource(cfg: &Config, pool: &sqlx::SqlitePool, uri: &str) -> anyhow::Result<String> {
+async fn read_resource(backend: &Backend, uri: &str) -> anyhow::Result<String> {
+    match backend {
+        Backend::Db { cfg, pool } => read_resource_db(cfg, pool, uri).await,
+        Backend::Http(api) => read_resource_http(api, uri).await,
+    }
+}
+
+async fn read_resource_http(api: &HttpApi, uri: &str) -> anyhow::Result<String> {
+    let path = match uri {
+        "onerarrt://config" => "/api/v1/debug/config",
+        "onerarrt://schema" => "/api/v1/debug/schema",
+        _ => anyhow::bail!("unknown resource: {uri}"),
+    };
+    Ok(serde_json::to_string_pretty(&api.get(path, &[]).await?)?)
+}
+
+async fn read_resource_db(
+    cfg: &Config,
+    pool: &sqlx::SqlitePool,
+    uri: &str,
+) -> anyhow::Result<String> {
     match uri {
         "onerarrt://config" => Ok(serde_json::to_string_pretty(&json!({
             "bind": cfg.bind,
@@ -547,5 +817,79 @@ async fn read_resource(cfg: &Config, pool: &sqlx::SqlitePool, uri: &str) -> anyh
             Ok(serde_json::to_string_pretty(&items)?)
         }
         _ => anyhow::bail!("unknown resource: {uri}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, routing::get};
+
+    fn tool_names(allow_writes: bool) -> String {
+        tool_list_http(allow_writes).to_string()
+    }
+
+    #[test]
+    fn http_tools_hide_database_access() {
+        let tools = tool_names(true);
+        assert!(!tools.contains("db_query"));
+        assert!(!tools.contains("backup"));
+        assert!(!tools.contains("restore"));
+        assert!(tools.contains("settings_set"));
+    }
+
+    #[test]
+    fn http_tools_hide_writes_without_the_flag() {
+        let tools = tool_names(false);
+        assert!(!tools.contains("settings_set"));
+        assert!(!tools.contains("request_approve"));
+        assert!(tools.contains("request_media"));
+    }
+
+    #[test]
+    fn settings_sections_are_allowlisted() {
+        assert!(settings_section("general").is_some());
+        assert!(settings_section("access").is_some());
+        assert!(settings_section("db").is_none());
+        assert!(readable_section("completed-downloads").is_none());
+        assert!(readable_section("general").is_some());
+    }
+
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn http_backend_reads_the_api() {
+        let app = Router::new().route(
+            "/api/v1/version",
+            get(|| async { Json(json!({ "name": "onerarrt" })) }),
+        );
+        let api = HttpApi::new(serve(app).await, "test");
+        let value = call_tool_http(&api, "version", &json!({}), false)
+            .await
+            .unwrap();
+        assert_eq!(value["name"], "onerarrt");
+    }
+
+    #[tokio::test]
+    async fn settings_set_refuses_a_non_admin_key() {
+        let app = Router::new().route(
+            "/api/v1/whoami",
+            get(|| async { Json(json!({ "name": "bob", "role": "user" })) }),
+        );
+        let api = HttpApi::new(serve(app).await, "test");
+        let error = call_tool_http(
+            &api,
+            "settings_set",
+            &json!({ "section": "general", "value": {} }),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("admin"));
     }
 }

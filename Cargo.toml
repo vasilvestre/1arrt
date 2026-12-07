@@ -26,7 +26,7 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 thiserror = "2"
 anyhow = "1"
-reqwest = { version = "0.13", features = ["json", "rustls", "form"] }
+reqwest = { version = "0.13", features = ["json", "rustls", "form", "query"] }
 prometheus = "0.14"
 tower-http = { version = "0.6", features = ["fs", "compression-gzip", "compression-br", "cors", "trace"] }
 sha2 = "0.11"
