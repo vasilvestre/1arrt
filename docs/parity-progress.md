@@ -132,7 +132,7 @@ Last updated: 2026-12-07.
 | Track selection | Done | audio track index applied in HLS + test (subtitles off) |
 | Resume/watched state | Done | `playback_state` table; player saves position on pause, stop and quality change |
 | Continue watching / Next up / series pages | Done | `/api/v1/items` carries resume, watched, season and episode; Home shelves, series episode list, mark watched + tests |
-| Sessions/remote control | Done | list/detail + playing/progress/stop + ping/logout + test |
+| Sessions/remote control | Done | list/detail + playing/progress/stop + ping/logout + admin revoke (`DELETE /Sessions/{id}`, `/api/v1/sessions/{id}`) with token invalidation + `ForceLogout` + test |
 | Sync/offline | Done | manifest + download + Jellyfin Download + test |
 
 ## 7. Users and security

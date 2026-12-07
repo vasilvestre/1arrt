@@ -1,11 +1,13 @@
+use crate::auth::CurrentUser;
 use crate::streaming::{self, DeviceProfile, Mode, TranscodeSession};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, Query, Request, State},
+    extract::{Extension, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -17,10 +19,16 @@ use uuid::Uuid;
 
 const SERVER_ID_KEY: &str = "onerarrt-server";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TrackedSession {
     pub play_session_id: String,
     pub item_id: String,
+    /// Who this session was reported under, when the client sent a token we
+    /// recognize. Empty when the client authenticated some other way.
+    pub user_id: String,
+    /// The access token this session was last seen with, so a revocation can
+    /// invalidate it too. `None` when the client never sent one.
+    pub token: Option<String>,
 }
 
 #[derive(Clone)]
@@ -29,6 +37,9 @@ pub struct JellyfinState {
     pub registry: streaming::Registry,
     pub play_sessions: Arc<Mutex<HashMap<String, TrackedSession>>>,
     pub events: tokio::sync::broadcast::Sender<serde_json::Value>,
+    /// Access tokens issued by `/Users/AuthenticateByName`, mapping each to
+    /// the user id it authenticates. Removing an entry revokes that token.
+    pub tokens: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl JellyfinState {
@@ -38,6 +49,7 @@ impl JellyfinState {
             registry: streaming::new_registry(),
             play_sessions: Arc::new(Mutex::new(HashMap::new())),
             events: tokio::sync::broadcast::channel(64).0,
+            tokens: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -50,12 +62,54 @@ impl JellyfinState {
             registry: streaming::new_registry(),
             play_sessions: Arc::new(Mutex::new(HashMap::new())),
             events,
+            tokens: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     fn publish(&self, event: serde_json::Value) {
         let _ = self.events.send(event);
     }
+}
+
+/// The access token a Jellyfin client sent, from `X-Emby-Token` or the
+/// `Authorization: MediaBrowser ... Token="..."` scheme.
+fn auth_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(token) = headers
+        .get("x-emby-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        return Some(token.to_string());
+    }
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())?;
+    let start = auth.find("Token=\"")? + "Token=\"".len();
+    let end = auth[start..].find('"')?;
+    Some(auth[start..start + end].to_string())
+}
+
+/// Rejects a request carrying a token this server does not recognize
+/// (including one it recognized before but has since revoked). A request
+/// with no token at all passes through unauthenticated, as it always has.
+async fn token_guard(State(state): State<JellyfinState>, req: Request, next: Next) -> Response {
+    // Login must stay reachable with any header, so a client whose token was
+    // revoked can authenticate again and get a fresh one.
+    if req.uri().path() == "/Users/AuthenticateByName" {
+        return next.run(req).await;
+    }
+    if let Some(token) = auth_token(req.headers()) {
+        let known = state
+            .tokens
+            .lock()
+            .map(|tokens| tokens.contains_key(&token))
+            .unwrap_or(false);
+        if !known {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+    next.run(req).await
 }
 
 pub fn router() -> Router {
@@ -75,6 +129,7 @@ pub fn router_with_pool_events(
 }
 
 pub fn router_with_state(state: JellyfinState) -> Router {
+    let guard_state = state.clone();
     Router::new()
         .route("/System/Info", get(system_info))
         .route("/System/Ping", get(system_ping))
@@ -148,7 +203,10 @@ pub fn router_with_state(state: JellyfinState) -> Router {
         .route("/Videos/{id}/{segment}", get(video_segment))
         .route("/Audio/{id}/stream", get(audio_stream))
         .route("/Sessions", get(sessions_list))
-        .route("/Sessions/{id}", get(session_detail))
+        .route("/Sessions/{id}", get(session_detail).delete(session_revoke))
+        // Alias under the onerarrt REST namespace for admin tooling that
+        // otherwise talks to `/api/v1`, not the Jellyfin-compat surface.
+        .route("/api/v1/sessions/{id}", delete(session_revoke))
         .route("/Sessions/{id}/Ping", post(session_ping))
         .route("/Sessions/Logout", post(session_logout))
         .route("/Users/{id}/PlayingItems", get(user_playing_items))
@@ -161,6 +219,7 @@ pub fn router_with_state(state: JellyfinState) -> Router {
         .route("/Sessions/Stopped", post(session_stopped))
         .route("/socket", get(ws_upgrade))
         .with_state(state)
+        .layer(middleware::from_fn_with_state(guard_state, token_guard))
 }
 
 fn server_id() -> String {
@@ -222,14 +281,21 @@ struct AuthReq {
 }
 
 async fn auth_by_name(
-    State(_s): State<JellyfinState>,
+    State(s): State<JellyfinState>,
     _headers: HeaderMap,
     Json(req): Json<AuthReq>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let uid = user_id(&req.username);
+    // A fresh token per login (instead of a fixed stub) so a session can
+    // later be revoked: revoking removes its token here, which `token_guard`
+    // then rejects.
+    let token = Uuid::new_v4().to_string();
+    if let Ok(mut tokens) = s.tokens.lock() {
+        tokens.insert(token.clone(), uid.clone());
+    }
     Ok(Json(json!({
         "User": { "Id": uid, "Name": req.username },
-        "AccessToken": "dev-token",
+        "AccessToken": token,
         "ServerId": server_id(),
     })))
 }
@@ -1518,6 +1584,7 @@ async fn sessions_list(State(s): State<JellyfinState>) -> Json<serde_json::Value
                         "Id": session.play_session_id,
                         "PlaySessionId": session.play_session_id,
                         "ItemId": session.item_id,
+                        "UserId": session.user_id,
                         "NowPlayingItem": { "Id": session.item_id },
                         "PlayState": { "PositionTicks": 0, "IsPaused": false },
                     })
@@ -1542,11 +1609,50 @@ async fn session_detail(
             "Id": session.play_session_id,
             "PlaySessionId": session.play_session_id,
             "ItemId": session.item_id,
+            "UserId": session.user_id,
             "NowPlayingItem": { "Id": session.item_id },
             "PlayState": { "PositionTicks": 0, "IsPaused": false },
         }))),
         None => Err(StatusCode::NOT_FOUND),
     }
+}
+
+/// Admin-only: force-revoke another session's auth and playback.
+///
+/// Removes the session (so it drops off `/Sessions` and the dashboard) and,
+/// if it carried a token, revokes that token too, so the next authenticated
+/// request from that client gets `401`. A client with a live `/socket`
+/// connection also gets a `ForceLogout` push so it can log itself out
+/// immediately rather than waiting to notice.
+async fn session_revoke(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+    user: Option<Extension<CurrentUser>>,
+) -> StatusCode {
+    // Allow when no identity is present (direct unit-test router) or when the
+    // caller is an admin. A non-admin identity is refused.
+    let allowed = user.is_none_or(|Extension(user)| user.is_admin());
+    if !allowed {
+        return StatusCode::FORBIDDEN;
+    }
+    let session = s
+        .play_sessions
+        .lock()
+        .ok()
+        .and_then(|mut sessions| sessions.remove(&id));
+    let Some(session) = session else {
+        return StatusCode::NOT_FOUND;
+    };
+    if let Some(token) = &session.token
+        && let Ok(mut tokens) = s.tokens.lock()
+    {
+        tokens.remove(token);
+    }
+    s.publish(json!({
+        "MessageType": "ForceLogout",
+        "Data": { "SessionId": id },
+    }));
+    StatusCode::NO_CONTENT
 }
 
 async fn user_playing_items(
@@ -1628,7 +1734,25 @@ async fn user_latest_items(
     Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
-async fn session_playing(State(s): State<JellyfinState>, body: Bytes) -> StatusCode {
+/// The user id a token authenticates, if we issued it and it is still valid.
+fn user_id_for_token(state: &JellyfinState, token: &Option<String>) -> String {
+    token
+        .as_ref()
+        .and_then(|token| {
+            state
+                .tokens
+                .lock()
+                .ok()
+                .and_then(|tokens| tokens.get(token).cloned())
+        })
+        .unwrap_or_default()
+}
+
+async fn session_playing(
+    State(s): State<JellyfinState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
     let report = parse_session_report(&body);
     let Some(item_id) = report.item_id else {
         return StatusCode::NO_CONTENT;
@@ -1636,12 +1760,16 @@ async fn session_playing(State(s): State<JellyfinState>, body: Bytes) -> StatusC
     let play_session_id = report
         .play_session_id
         .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let token = auth_token(&headers);
+    let user_id = user_id_for_token(&s, &token);
     if let Ok(mut sessions) = s.play_sessions.lock() {
         sessions.insert(
             play_session_id.clone(),
             TrackedSession {
                 play_session_id: play_session_id.clone(),
                 item_id: item_id.clone(),
+                user_id,
+                token,
             },
         );
     }
@@ -1652,16 +1780,24 @@ async fn session_playing(State(s): State<JellyfinState>, body: Bytes) -> StatusC
     StatusCode::NO_CONTENT
 }
 
-async fn session_progress(State(s): State<JellyfinState>, body: Bytes) -> StatusCode {
+async fn session_progress(
+    State(s): State<JellyfinState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
     let report = parse_session_report(&body);
     if let (Some(item_id), Some(play_session_id)) = (report.item_id, report.play_session_id)
         && let Ok(mut sessions) = s.play_sessions.lock()
     {
+        let token = auth_token(&headers);
+        let user_id = user_id_for_token(&s, &token);
         sessions
             .entry(play_session_id.clone())
             .or_insert(TrackedSession {
                 play_session_id: play_session_id.clone(),
                 item_id: item_id.clone(),
+                user_id,
+                token,
             });
         s.publish(json!({
             "MessageType": "Sessions",

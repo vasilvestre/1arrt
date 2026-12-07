@@ -233,7 +233,7 @@ async fn api_key_identity(
     })
 }
 
-async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next) -> Response {
+async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: Next) -> Response {
     // Forwarded identity headers are only believed from a trusted proxy;
     // otherwise any remote client could claim to be an admin.
     let trusted = request
@@ -272,6 +272,13 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next)
             .bind(role)
             .execute(&auth.pool)
             .await;
+            // Let downstream handlers (e.g. admin-only actions) read who this is
+            // and what they belong to, without re-parsing headers themselves.
+            request.extensions_mut().insert(crate::auth::CurrentUser {
+                id: Some(id.clone()),
+                name: name.clone(),
+                role: role.to_string(),
+            });
             let mut response = next.run(request).await;
             if let Ok(value) = axum::http::HeaderValue::from_str(&name) {
                 response.headers_mut().insert("x-onerarrt-user", value);
@@ -282,6 +289,13 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, request: Request, next: Next)
             if auth.required && protected {
                 return (StatusCode::UNAUTHORIZED, "authentication required").into_response();
             }
+            // A local install with no auth configured treats the caller as a
+            // local admin, so admin-only actions still work without a proxy.
+            request.extensions_mut().insert(crate::auth::CurrentUser {
+                id: None,
+                name: "local".into(),
+                role: "admin".into(),
+            });
             next.run(request).await
         }
     }
