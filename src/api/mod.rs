@@ -313,6 +313,17 @@ impl AppState {
             if let Some(saved) = saved {
                 crate::media::streaming::set_transcode_settings(saved);
             }
+            // A folder saved from Settings wins over config.toml.
+            if let Some(saved) = sqlx::query_scalar::<_, String>(
+                "SELECT value FROM settings WHERE key = 'completed_downloads'",
+            )
+            .fetch_optional(&db_for_roots)
+            .await
+            .ok()
+            .flatten()
+            {
+                *state.completed_downloads.lock().unwrap() = Some(saved.into());
+            }
         }
         Ok(state)
     }
@@ -1654,16 +1665,34 @@ async fn set_completed_downloads(
     Json(path): Json<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let p = std::path::PathBuf::from(path.trim());
+    if let Ok(pool) = db_pool(&s) {
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('completed_downloads', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            .bind(p.to_string_lossy().to_string())
+            .execute(pool)
+            .await
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    }
     *s.completed_downloads.lock().unwrap() = Some(p.clone());
     Ok(Json(json!({"ok": true, "path": p})))
 }
 
 #[cfg(feature = "arr")]
 async fn scan_imports(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(json!(import_completed(&s, None).await?)))
+}
+
+/// Import the video files under the completed-downloads folder into the library.
+/// `only` restricts it to these top-level entries (torrent names the client reports
+/// as finished), so a file still being written is never touched.
+#[cfg(feature = "arr")]
+pub(crate) async fn import_completed(
+    s: &AppState,
+    only: Option<&std::collections::HashSet<String>>,
+) -> Result<Vec<serde_json::Value>, ApiError> {
     let root = s.completed_downloads.lock().unwrap().clone();
     let Some(root) = root else {
         return Err(ApiError::bad_request(
-            "completed_downloads not configured in config.toml",
+            "completed downloads folder is not set (Settings, or completed_downloads in config.toml)",
         ));
     };
     if !root.exists() {
@@ -1672,59 +1701,38 @@ async fn scan_imports(State(s): State<AppState>) -> Result<Json<serde_json::Valu
             root.display()
         )));
     }
-    let pool = db_pool(&s)?;
-    let mut reports = Vec::new();
-    let entries =
-        std::fs::read_dir(root.clone()).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let pool = db_pool(s)?;
+    let roots = s.roots.lock().unwrap().clone();
+    let fallback = root
+        .parent()
+        .map(|p| p.join("library"))
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp/onerarrt-library"));
+    let entries = std::fs::read_dir(&root).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let mut files = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if only.is_some_and(|only| !only.contains(&name)) {
             continue;
         }
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
+        collect_videos(&entry.path(), &mut files);
+    }
+    let mut reports = Vec::new();
+    for path in files {
+        let file_name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let meta = crate::importer::ImportMetadata {
-            title: title.clone(),
-            year: None,
-            quality_full: None,
-            video_codec: None,
-            audio_codec: None,
-            audio_channels: None,
-            release_group: None,
-            original_title: None,
-            original_filename: Some(
-                path.file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-            ),
-            tmdb_id: None,
-            imdb_id: None,
-            series_title: None,
-            season: None,
-            episodes: Vec::new(),
-            air_date: None,
-            absolute: None,
-            track: None,
-            track_title: None,
-            album: None,
-            artist: None,
-            medium: None,
-            medium_count: None,
-            media_info_video_codec: None,
-            media_info_audio_codec: None,
-            media_info_audio_channels: None,
-        };
-        let dest_root = root
-            .parent()
-            .map(|p| p.join("library"))
-            .unwrap_or_else(|| std::path::PathBuf::from("/tmp/onerarrt-library"));
+        let (kind, meta) = crate::importer::release_metadata(&file_name);
+        let dest_root = match kind {
+            crate::domain::MediaKind::Series => roots.tv.clone(),
+            _ => roots.movies.clone(),
+        }
+        .unwrap_or_else(|| fallback.clone());
         let _ = std::fs::create_dir_all(&dest_root);
         let req = crate::importer::ImportRequest {
             source: &path,
             root: &dest_root,
-            kind: crate::domain::MediaKind::Movie,
+            kind,
             metadata: &meta,
             mode: crate::import::Mode::HardlinkPreferred,
             trash_root: None,
@@ -1732,31 +1740,37 @@ async fn scan_imports(State(s): State<AppState>) -> Result<Json<serde_json::Valu
             dry_run: false,
         };
         let report = crate::importer::import_and_record(pool, &req).await;
-        if (report.status == crate::importer::ImportStatus::Imported
-            || report.status == crate::importer::ImportStatus::Duplicate)
+        if report.status == crate::importer::ImportStatus::Imported
             && let Some(dest) = &report.destination
-            && let Ok(meta) = std::fs::metadata(dest)
+            && let Ok(file) = std::fs::metadata(dest)
         {
-            let mtime = meta
+            let mtime = file
                 .modified()
                 .ok()
                 .map(chrono::DateTime::<chrono::Utc>::from)
                 .unwrap_or_else(chrono::Utc::now);
             let id = crate::domain::MediaItem::stable_id(&dest.to_string_lossy());
+            let kind_name = match kind {
+                crate::domain::MediaKind::Series => "Series",
+                _ => "Movie",
+            };
             let _ = sqlx::query(
-                        "INSERT INTO media_items (id, kind, title, year, path, size, mtime, content_hash, metadata_json)
-                         VALUES (?, 'Movie', ?, NULL, ?, ?, ?, NULL, NULL)
-                         ON CONFLICT(path) DO UPDATE SET
-                           id=excluded.id, kind=excluded.kind, title=excluded.title,
-                           size=excluded.size, mtime=excluded.mtime, updated_at=datetime('now')",
-                    )
-                    .bind(id.to_string())
-                    .bind(dest.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
-                    .bind(dest.to_string_lossy().to_string())
-                    .bind(meta.len() as i64)
-                    .bind(mtime.to_rfc3339())
-                    .execute(pool)
-                    .await;
+                "INSERT INTO media_items (id, kind, title, year, path, size, mtime, content_hash, metadata_json)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+                 ON CONFLICT(path) DO UPDATE SET
+                   id=excluded.id, kind=excluded.kind, title=excluded.title, year=excluded.year,
+                   size=excluded.size, mtime=excluded.mtime, updated_at=datetime('now')",
+            )
+            .bind(id.to_string())
+            .bind(kind_name)
+            .bind(meta.series_title.clone().unwrap_or_else(|| meta.title.clone()))
+            .bind(meta.year)
+            .bind(dest.to_string_lossy().to_string())
+            .bind(file.len() as i64)
+            .bind(mtime.to_rfc3339())
+            .execute(pool)
+            .await;
+            tracing::info!(source = %path.display(), destination = %dest.display(), "imported");
         }
         reports.push(serde_json::json!({
             "source": report.source,
@@ -1765,7 +1779,61 @@ async fn scan_imports(State(s): State<AppState>) -> Result<Json<serde_json::Valu
             "reason": report.reason,
         }));
     }
-    Ok(Json(json!(reports)))
+    Ok(reports)
+}
+
+/// Video files at `path`, or anywhere under it when it is a folder (season packs).
+#[cfg(feature = "arr")]
+fn collect_videos(path: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    const VIDEO: [&str; 6] = ["mkv", "mp4", "m4v", "avi", "ts", "webm"];
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            collect_videos(&entry.path(), out);
+        }
+    } else if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| VIDEO.contains(&e.to_ascii_lowercase().as_str()))
+        && !path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("sample")
+    {
+        out.push(path.to_path_buf());
+    }
+}
+
+/// Every minute, import the downloads the client reports as finished. Each torrent
+/// is imported once per run of the server; a restart retries, and the importer
+/// reports those files as duplicates.
+#[cfg(feature = "arr")]
+pub fn spawn_auto_import(s: AppState) {
+    tokio::spawn(async move {
+        let mut done = std::collections::HashSet::new();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            if s.completed_downloads.lock().unwrap().is_none() {
+                continue;
+            }
+            let client = s.download_client.lock().unwrap().clone();
+            let Some(client) = client else { continue };
+            let Ok(torrents) = client.list().await else {
+                continue;
+            };
+            let mut finished = std::collections::HashSet::new();
+            for t in torrents {
+                if t.progress >= 1.0 && done.insert(t.hash) {
+                    finished.insert(t.name);
+                }
+            }
+            if finished.is_empty() {
+                continue;
+            }
+            if let Err(e) = import_completed(&s, Some(&finished)).await {
+                tracing::warn!(error = %e.message, "automatic import failed");
+            }
+        }
+    });
 }
 
 async fn list_tasks(State(s): State<AppState>) -> Json<serde_json::Value> {

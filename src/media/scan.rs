@@ -270,7 +270,7 @@ fn classify(path: &Path) -> MediaKind {
 }
 
 /// Parse `S01E02` (case-insensitive) from a filename stem.
-fn parse_episode_number(name: &str) -> Option<(i32, i32)> {
+pub(crate) fn parse_episode_number(name: &str) -> Option<(i32, i32)> {
     use std::sync::OnceLock;
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r"(?i)s(\d{1,3})[ ._-]?e(\d{1,4})").unwrap());

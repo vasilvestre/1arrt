@@ -10,6 +10,54 @@ use crate::naming::{
     sanitize_relaxed,
 };
 
+/// Kind and naming metadata read from a release file name, e.g.
+/// `Show.Name.S01E02.1080p.WEB.x264-GRP.mkv` or `Movie.Name.1999.1080p.BluRay-GRP.mkv`.
+/// The title is the text before the episode tag (episodes) or the year (movies).
+pub fn release_metadata(file_name: &str) -> (MediaKind, ImportMetadata) {
+    let stem = Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_name.to_string());
+    let year = crate::media::matching::MatchQuery::parse(&stem).year;
+    let tokens: Vec<&str> = stem
+        .split(['.', '_', ' '])
+        .filter(|t| !t.is_empty())
+        .collect();
+    let episode = crate::media::scan::parse_episode_number(&stem);
+    // The title ends at the first token that is the episode tag or the year.
+    let end = tokens
+        .iter()
+        .position(|t| {
+            (episode.is_some() && crate::media::scan::parse_episode_number(t).is_some())
+                || (year.is_some()
+                    && t.trim_matches(['(', ')', '[', ']']) == year.unwrap().to_string())
+        })
+        .unwrap_or(tokens.len());
+    let title = tokens[..end].join(" ").trim_matches([' ', '-']).to_string();
+    let title = if title.is_empty() {
+        stem.clone()
+    } else {
+        title
+    };
+    let mut meta = ImportMetadata {
+        title: title.clone(),
+        original_filename: Some(file_name.to_string()),
+        ..Default::default()
+    };
+    match episode {
+        Some((season, episode)) => {
+            meta.series_title = Some(title);
+            meta.season = Some(season);
+            meta.episodes = vec![episode];
+            (MediaKind::Series, meta)
+        }
+        None => {
+            meta.year = year;
+            (MediaKind::Movie, meta)
+        }
+    }
+}
+
 /// Metadata needed to render a destination path.
 #[derive(Debug, Clone, Default)]
 pub struct ImportMetadata {
@@ -404,6 +452,25 @@ fn file_component(raw: &str, extension: &str) -> Result<String, Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_names_give_kind_title_and_numbers() {
+        let (kind, m) = super::release_metadata(
+            "Indefendable.Sans.Trace.S01E01.FRENCH.720p.WEB.AAC.2.0.H264-MTLQC.mkv",
+        );
+        assert_eq!(kind, MediaKind::Series);
+        assert_eq!(m.series_title.as_deref(), Some("Indefendable Sans Trace"));
+        assert_eq!((m.season, m.episodes.clone()), (Some(1), vec![1]));
+        let (kind, m) = super::release_metadata("The.Matrix.1999.1080p.BluRay.x264-GRP.mkv");
+        assert_eq!(kind, MediaKind::Movie);
+        assert_eq!((m.title.as_str(), m.year), ("The Matrix", Some(1999)));
+        let (kind, m) = super::release_metadata("Blade Runner 2049 (2017) 1080p.mkv");
+        assert_eq!(kind, MediaKind::Movie);
+        assert_eq!(
+            (m.title.as_str(), m.year),
+            ("Blade Runner 2049", Some(2017))
+        );
+    }
+
     use super::*;
 
     fn movie() -> ImportMetadata {
