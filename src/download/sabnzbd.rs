@@ -93,6 +93,7 @@ impl DownloadClient for SabnzbdClient {
                 state,
                 eta: parse_timeleft(slot["timeleft"].as_str().unwrap_or("0:00:00")),
                 size: (mb * 1024.0 * 1024.0) as u64,
+                ..Default::default()
             });
         }
         Ok(out)

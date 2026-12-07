@@ -146,12 +146,13 @@ impl From<String> for VersionRequirement {
 }
 
 /// State of a torrent as reported by qBittorrent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QueueState {
     Downloading,
     Seeding,
     Paused,
     Error,
+    #[default]
     Unknown,
 }
 
@@ -169,7 +170,7 @@ impl QueueState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Torrent {
     pub hash: String,
     pub name: String,
@@ -177,6 +178,14 @@ pub struct Torrent {
     pub state: QueueState,
     pub eta: i64,
     pub size: u64,
+    /// Unix timestamp the torrent was added, when the client reports one (0 if unknown).
+    pub added_on: i64,
+    /// Unix timestamp the torrent finished downloading (0 or negative if not completed).
+    pub completion_on: i64,
+    /// Seconds spent seeding, when the client reports one.
+    pub seeding_time: i64,
+    /// Upload/download ratio, when the client reports one.
+    pub ratio: f64,
 }
 
 /// A configured instance's live reachability, as reported by its own
@@ -907,6 +916,52 @@ impl QBittorrentClient {
         }
         Ok(())
     }
+
+    /// Pause a torrent by hash, used by torrent-lifecycle rules.
+    pub async fn pause(&self, hash: &str) -> Result<(), Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/torrents/pause"))
+            .header(COOKIE, cookie.clone())
+            .form(&[("hashes", hash)])
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent pause request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("pause", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!("qBittorrent pause failed: {status}")));
+        }
+        Ok(())
+    }
+
+    /// Add a tag to a torrent by hash, used by torrent-lifecycle rules.
+    pub async fn add_tag(&self, hash: &str, tag: &str) -> Result<(), Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/torrents/addTags"))
+            .header(COOKIE, cookie.clone())
+            .form(&[("hashes", hash), ("tags", tag)])
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent addTags request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("addTags", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!(
+                "qBittorrent addTags failed: {status}"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// One feed out of qBittorrent's RSS folder tree, flattened by
@@ -1082,6 +1137,10 @@ impl DownloadClient for QBittorrentClient {
                 state: QueueState::from_qbit_state(&torrent.state),
                 eta: torrent.eta,
                 size: torrent.size,
+                added_on: torrent.added_on,
+                completion_on: torrent.completion_on,
+                seeding_time: torrent.seeding_time,
+                ratio: torrent.ratio,
             })
             .collect())
     }
@@ -1141,6 +1200,12 @@ struct RawTorrent {
     eta: i64,
     #[serde(default)]
     size: u64,
+    #[serde(default)]
+    added_on: i64,
+    #[serde(default)]
+    completion_on: i64,
+    #[serde(default)]
+    seeding_time: i64,
     #[serde(default)]
     ratio: f64,
     #[serde(default)]

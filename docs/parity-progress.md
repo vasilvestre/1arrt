@@ -203,7 +203,8 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 | Feature | Status | Notes |
 |---|---|---|
 | Multi-instance | Done | registry + per-grab selection + test |
-| Automations | Done | table + CRUD + run + test |
+| Automations | Done | release-grab `automations` table + CRUD + run + test |
+| Torrent lifecycle rules | Done | `torrent_rules` table + CRUD + `/run?dry_run=` + 60s loop + tests; UI remaining |
 | Cross-seed | Done | table + title matching + test |
 | Backups/restore | Done | CLI backup + tests |
 | Orphan scan | Done | `/orphans` + test |
