@@ -233,8 +233,6 @@ async fn api_key_identity(
     })
 }
 
-
-
 async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: Next) -> Response {
     // Forwarded identity headers are only believed from a trusted proxy;
     // otherwise any remote client could claim to be an admin.

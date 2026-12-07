@@ -160,6 +160,9 @@ impl Default for AppState {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct DownloadClientCfg {
+    /// The `download_clients.id` row id. `None` for a config built in memory
+    /// (tests, config-file fallback) that was never persisted.
+    pub id: Option<i64>,
     pub kind: String,
     pub name: String,
     pub url: String,
@@ -168,6 +171,11 @@ pub struct DownloadClientCfg {
     pub save_path: Option<String>,
     pub category: Option<String>,
     pub tags: Option<String>,
+    /// Scoped credential for `/api/v1/download-clients/{id}/proxy/*path`.
+    /// Exposed to the caller only once, from `add_download_client`'s
+    /// response; never echoed back by `list_download_clients` or
+    /// `debug_config`.
+    pub proxy_token: Option<String>,
 }
 
 impl AppState {
@@ -248,6 +256,7 @@ impl AppState {
                 let password =
                     std::env::var("ONERARRT_QBIT_PASSWORD").unwrap_or_else(|_| q.password.clone());
                 let cfgc = DownloadClientCfg {
+                    id: None,
                     kind: "qbittorrent".to_string(),
                     name: "qBittorrent".to_string(),
                     url: q.url.clone(),
@@ -256,6 +265,7 @@ impl AppState {
                     save_path: None,
                     category: None,
                     tags: None,
+                    proxy_token: None,
                 };
                 state.download_client_cfgs.lock().unwrap().push(cfgc);
                 let client = crate::download::QBittorrentClient::with_paths(
@@ -649,6 +659,10 @@ pub fn router_with_state(state: AppState) -> Router {
             .route(
                 "/api/v1/download-clients/{name}/tracker-stats",
                 get(download_client_tracker_stats),
+            )
+            .route(
+                "/api/v1/download-clients/{id}/proxy/{*path}",
+                axum::routing::any(proxy_download_client),
             )
             .route(
                 "/api/v1/download-clients/{name}",
@@ -1324,9 +1338,26 @@ impl ApiError {
         }
     }
 
-    fn forbidden(message: impl Into<String>) -> Self {
+    #[cfg_attr(not(feature = "arr"), allow(dead_code))]
+    pub(crate) fn forbidden(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
+            message: message.into(),
+        }
+    }
+
+    #[cfg(feature = "webhooks_in")]
+    fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: message.into(),
+        }
+    }
+
+    #[cfg(feature = "arr")]
+    fn bad_gateway(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
             message: message.into(),
         }
     }
@@ -1344,22 +1375,6 @@ impl ApiError {
             message: message.into(),
         }
     }
-
-    #[cfg_attr(not(feature = "arr"), allow(dead_code))]
-    pub(crate) fn forbidden(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::FORBIDDEN,
-            message: message.into(),
-        }
-    }
-
-    #[cfg(feature = "webhooks_in")]
-    fn unauthorized(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::UNAUTHORIZED,
-            message: message.into(),
-        }
-    }
 }
 
 /// Reject the request unless its resolved identity (see [`crate::auth::CurrentUser`])
@@ -1373,7 +1388,6 @@ fn require_admin(user: Option<&crate::auth::CurrentUser>) -> Result<(), ApiError
         Some(user) if !user.is_admin() => Err(ApiError::forbidden("admin role required")),
         _ => Ok(()),
     }
-}
 }
 
 #[cfg(feature = "media")]
@@ -1451,13 +1465,14 @@ pub async fn load_indexers(db: &SqlitePool) -> Result<Vec<IndexerConfig>, Error>
 #[cfg(feature = "arr")]
 pub async fn load_download_clients(db: &SqlitePool) -> Result<Vec<DownloadClientCfg>, Error> {
     let rows =
-        sqlx::query("SELECT kind, name, url, username, password, save_path, category, tags FROM download_clients ORDER BY id")
+        sqlx::query("SELECT id, kind, name, url, username, password, save_path, category, tags, proxy_token FROM download_clients ORDER BY id")
             .fetch_all(db)
             .await
             .map_err(db_error)?;
     let mut out = Vec::new();
     for row in rows {
         out.push(DownloadClientCfg {
+            id: row.try_get::<i64, _>("id").ok(),
             kind: row.try_get("kind").map_err(db_error)?,
             name: row.try_get("name").map_err(db_error)?,
             url: row.try_get("url").map_err(db_error)?,
@@ -1466,9 +1481,22 @@ pub async fn load_download_clients(db: &SqlitePool) -> Result<Vec<DownloadClient
             save_path: row.try_get::<Option<String>, _>("save_path").ok().flatten(),
             category: row.try_get::<Option<String>, _>("category").ok().flatten(),
             tags: row.try_get::<Option<String>, _>("tags").ok().flatten(),
+            proxy_token: row
+                .try_get::<Option<String>, _>("proxy_token")
+                .ok()
+                .flatten(),
         });
     }
     Ok(out)
+}
+
+/// Generate a fresh per-download-client proxy token. Plaintext, the same
+/// convention as `onr_<uuid>` API keys in `api::users::create_api_key`: this
+/// codebase does not hash bearer-style tokens, it just keeps them out of any
+/// response but the one that creates them.
+#[cfg(feature = "arr")]
+fn generate_proxy_token() -> String {
+    format!("dct_{}", uuid::Uuid::new_v4().simple())
 }
 
 fn parse_categories(raw: &str) -> Vec<i32> {
@@ -1670,15 +1698,31 @@ async fn add_download_client(
     if req.name.trim().is_empty() || req.url.trim().is_empty() {
         return Err(ApiError::bad_request("name and url are required"));
     }
+    let name = req.name.trim().to_string();
+    // Keep the existing token when the same client is edited, so a tool that
+    // already holds it keeps working. A new client gets a fresh one.
+    let existing = s
+        .download_client_cfgs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|c| c.name == name)
+        .cloned();
+    let proxy_token = existing
+        .as_ref()
+        .and_then(|c| c.proxy_token.clone())
+        .unwrap_or_else(generate_proxy_token);
     let cfg = DownloadClientCfg {
+        id: existing.as_ref().and_then(|c| c.id),
         kind: req.kind.unwrap_or_else(|| "qbittorrent".to_string()),
-        name: req.name.trim().to_string(),
+        name,
         url: req.url.trim().to_string(),
         username: req.username,
         password: req.password,
         save_path: req.save_path,
         category: req.category,
         tags: req.tags,
+        proxy_token: Some(proxy_token.clone()),
     };
     {
         let mut cfgs = s.download_client_cfgs.lock().unwrap();
@@ -1706,7 +1750,7 @@ async fn add_download_client(
             .execute(db)
             .await;
         let _ = sqlx::query(
-            "INSERT INTO download_clients (kind, name, url, username, password, save_path, category, tags, webhook_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO download_clients (kind, name, url, username, password, save_path, category, tags, webhook_token, proxy_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&cfg.kind)
         .bind(&cfg.name)
@@ -1717,8 +1761,13 @@ async fn add_download_client(
         .bind(&cfg.category)
         .bind(&cfg.tags)
         .bind(&webhook_token)
+        .bind(&cfg.proxy_token)
         .execute(db)
         .await;
+        // Reload so the in-memory cfg carries the row id the proxy route needs.
+        if let Ok(loaded) = load_download_clients(db).await {
+            *s.download_client_cfgs.lock().unwrap() = loaded;
+        }
     }
     if cfg.kind == "qbittorrent" {
         let password = cfg.password.clone().unwrap_or_default();
@@ -1737,6 +1786,12 @@ async fn add_download_client(
     if let Some(token) = webhook_token {
         body["webhook_token"] = json!(token);
     }
+    // The proxy token is returned here and only here; list and debug never echo it.
+    body["proxy_token"] = json!(cfg.proxy_token);
+    body["proxy_url"] = json!(format!(
+        "/api/v1/download-clients/{}/proxy/",
+        cfg.id.unwrap_or_default()
+    ));
     Ok(Json(body))
 }
 
@@ -1927,39 +1982,13 @@ async fn download_client_tracker_stats(
         })
         .collect();
     Ok(Json(json!({ "name": name, "trackers": rows })))
+}
+
 // ---- qBittorrent RSS feeds and auto-download rules ----
 //
 // These proxy qBittorrent's own RSS reader (`rss/*` Web API v2 endpoints),
 // not onerarrt's generic `rss_feeds` table. Every handler resolves the named
 // download client, rejects non-qBittorrent kinds, and requires admin.
-
-/// Resolve a configured download client by name and build a qBittorrent
-/// client for it. Returns 404 for an unknown name and 400 for a non-qBittorrent
-/// kind.
-#[cfg(feature = "arr")]
-fn qbittorrent_by_name(
-    s: &AppState,
-    name: &str,
-) -> Result<crate::download::QBittorrentClient, ApiError> {
-    let cfgs = s.download_client_cfgs.lock().unwrap();
-    let cfg = cfgs
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(name))
-        .ok_or_else(|| ApiError::not_found(format!("download client not found: {name}")))?;
-    if !cfg.kind.eq_ignore_ascii_case("qbittorrent") {
-        return Err(ApiError::bad_request(format!(
-            "download client {name} is not qBittorrent"
-        )));
-    }
-    Ok(crate::download::QBittorrentClient::with_paths(
-        cfg.url.clone(),
-        cfg.username.clone().unwrap_or_default(),
-        cfg.password.clone().unwrap_or_default(),
-        cfg.save_path.clone(),
-        cfg.category.clone(),
-        cfg.tags.clone(),
-    ))
-}
 
 #[cfg(feature = "arr")]
 async fn list_qbittorrent_rss_feeds(
@@ -1968,7 +1997,7 @@ async fn list_qbittorrent_rss_feeds(
     user: Option<axum::extract::Extension<crate::auth::CurrentUser>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_admin(user.as_ref().map(|axum::Extension(u)| u))?;
-    let client = qbittorrent_by_name(&s, &name)?;
+    let client = qbit_client_by_name(&s, &name)?;
     let feeds = client.rss_items().await.map_err(ApiError::from)?;
     Ok(Json(json!(feeds)))
 }
@@ -1992,7 +2021,7 @@ async fn add_qbittorrent_rss_feed(
     if req.url.trim().is_empty() {
         return Err(ApiError::bad_request("url is required"));
     }
-    let client = qbittorrent_by_name(&s, &name)?;
+    let client = qbit_client_by_name(&s, &name)?;
     client
         .rss_add_feed(req.url.trim(), req.path.as_deref())
         .await
@@ -2017,7 +2046,7 @@ async fn remove_qbittorrent_rss_feed(
     if req.path.trim().is_empty() {
         return Err(ApiError::bad_request("path is required"));
     }
-    let client = qbittorrent_by_name(&s, &name)?;
+    let client = qbit_client_by_name(&s, &name)?;
     client
         .rss_remove_item(req.path.trim())
         .await
@@ -2032,7 +2061,7 @@ async fn list_qbittorrent_rss_rules(
     user: Option<axum::extract::Extension<crate::auth::CurrentUser>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_admin(user.as_ref().map(|axum::Extension(u)| u))?;
-    let client = qbittorrent_by_name(&s, &name)?;
+    let client = qbit_client_by_name(&s, &name)?;
     let rules = client.rss_rules().await.map_err(ApiError::from)?;
     let items: Vec<serde_json::Value> = rules
         .into_iter()
@@ -2060,7 +2089,7 @@ async fn set_qbittorrent_rss_rule(
     if req.name.trim().is_empty() {
         return Err(ApiError::bad_request("name is required"));
     }
-    let client = qbittorrent_by_name(&s, &name)?;
+    let client = qbit_client_by_name(&s, &name)?;
     client
         .rss_set_rule(req.name.trim(), &req.rule)
         .await
@@ -2085,12 +2114,135 @@ async fn remove_qbittorrent_rss_rule(
     if req.name.trim().is_empty() {
         return Err(ApiError::bad_request("name is required"));
     }
-    let client = qbittorrent_by_name(&s, &name)?;
+    let client = qbit_client_by_name(&s, &name)?;
     client
         .rss_remove_rule(req.name.trim())
         .await
         .map_err(ApiError::from)?;
     Ok(Json(json!({"ok": true, "name": req.name})))
+}
+
+/// Reverse proxy in front of a download client, so another tool can reach it
+/// without the real credentials. The caller proves it may use this instance
+/// with that instance's `proxy_token`; onerarrt logs in with the stored
+/// credentials and copies the upstream response back.
+#[cfg(feature = "arr")]
+async fn proxy_download_client(
+    State(s): State<AppState>,
+    Path((id, path)): Path<(i64, String)>,
+    Query(query): Query<Vec<(String, String)>>,
+    headers: axum::http::HeaderMap,
+    method: axum::http::Method,
+    body: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let cfg = s
+        .download_client_cfgs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|c| c.id == Some(id))
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("download client not found"))?;
+
+    let presented = headers
+        .get("x-proxy-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| {
+            query
+                .iter()
+                .find(|(k, _)| k == "token")
+                .map(|(_, v)| v.clone())
+        })
+        .unwrap_or_default();
+    let expected = cfg.proxy_token.clone().unwrap_or_default();
+    // Reject an empty token on either side: an unset token must never match.
+    if expected.is_empty() || presented.is_empty() || presented != expected {
+        return Err(ApiError::unauthorized("invalid proxy token"));
+    }
+
+    // Reject traversal before touching the upstream URL.
+    if path.split('/').any(|seg| seg == "..") {
+        return Err(ApiError::bad_request("invalid proxy path"));
+    }
+
+    let mut target = format!("{}/{}", cfg.url.trim_end_matches('/'), path);
+    if !query.is_empty() {
+        let qs = query
+            .iter()
+            .filter(|(k, _)| k != "token")
+            .map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        if !qs.is_empty() {
+            target.push('?');
+            target.push_str(&qs);
+        }
+    }
+
+    let client = crate::download::QBittorrentClient::with_paths(
+        cfg.url.clone(),
+        cfg.username.clone().unwrap_or_default(),
+        cfg.password.clone().unwrap_or_default(),
+        cfg.save_path.clone(),
+        cfg.category.clone(),
+        cfg.tags.clone(),
+    );
+    let cookie = client
+        .session_cookie_value()
+        .await
+        .map_err(ApiError::from)?;
+
+    let mut req = reqwest::Client::new()
+        .request(method, &target)
+        .header(reqwest::header::COOKIE, cookie);
+    if let Some(ct) = headers.get(axum::http::header::CONTENT_TYPE) {
+        req = req.header(reqwest::header::CONTENT_TYPE, ct.as_bytes());
+    }
+    if !body.is_empty() {
+        req = req.body(body.to_vec());
+    }
+    let upstream = req
+        .send()
+        .await
+        .map_err(|e| ApiError::bad_gateway(format!("download client proxy request failed: {e}")))?;
+
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let bytes = upstream.bytes().await.map_err(|e| {
+        ApiError::bad_gateway(format!("download client proxy response failed: {e}"))
+    })?;
+
+    let mut response = Response::new(axum::body::Body::from(bytes));
+    *response.status_mut() = status;
+    if let Some(ct) = content_type
+        && let Ok(value) = axum::http::HeaderValue::from_str(&ct)
+    {
+        response
+            .headers_mut()
+            .insert(axum::http::header::CONTENT_TYPE, value);
+    }
+    Ok(response)
+}
+
+/// Percent-encode a query component, keeping only unreserved characters.
+#[cfg(feature = "arr")]
+fn urlencode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 #[cfg(feature = "arr")]

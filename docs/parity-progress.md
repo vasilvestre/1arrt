@@ -91,6 +91,7 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 |---|---|---|
 | qBittorrent client | Done | Web API v2 + tests |
 | Transmission/Deluge/SABnzbd/NZBGet | Done | qBittorrent + Transmission + Deluge + SABnzbd + NZBGet + tests |
+| Credential-free reverse proxy | Done | `any /api/v1/download-clients/{id}/proxy/*path` with a per-client `proxy_token` (header or `?token=`), logs in with stored credentials, forwards method/body/content-type, rejects traversal + test |
 | Categories/tags | Done | persisted + sent to qBittorrent + test |
 | Hardlink/copy/move | Done | import module + tests |
 | Atomic transfer, no overwrite, trash | Done | import module + tests |

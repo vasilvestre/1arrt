@@ -42,5 +42,3 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 pub fn generate_csrf() -> String {
     uuid::Uuid::new_v4().to_string()
 }
-
-

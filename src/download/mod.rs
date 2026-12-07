@@ -380,6 +380,12 @@ impl QBittorrentClient {
         Ok(())
     }
 
+    /// Return the session cookie, logging in first when there is none. Used by
+    /// the download-client reverse proxy to forward requests.
+    pub async fn session_cookie_value(&self) -> Result<String, Error> {
+        self.ensure_session().await
+    }
+
     async fn ensure_session(&self) -> Result<String, Error> {
         if let Some(cookie) = self.session_cookie() {
             return Ok(cookie);

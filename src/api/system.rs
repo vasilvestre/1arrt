@@ -887,8 +887,8 @@ pub(crate) async fn encoder_capabilities() -> Json<serde_json::Value> {
 #[cfg(test)]
 mod debug_logs_tests {
     use super::*;
-    use crate::logs::{LogBuffer, LogLine};
     use crate::auth::CurrentUser;
+    use crate::logs::{LogBuffer, LogLine};
     use axum::extract::Extension;
 
     fn admin() -> CurrentUser {
