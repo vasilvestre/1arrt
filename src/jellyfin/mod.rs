@@ -1,4 +1,7 @@
 use crate::auth::CurrentUser;
+
+#[cfg(feature = "syncplay")]
+mod syncplay;
 use crate::streaming::{self, DeviceProfile, Mode, TranscodeSession};
 use axum::{
     Json, Router,
@@ -66,7 +69,7 @@ impl JellyfinState {
         }
     }
 
-    fn publish(&self, event: serde_json::Value) {
+    pub(crate) fn publish(&self, event: serde_json::Value) {
         let _ = self.events.send(event);
     }
 }
@@ -130,7 +133,7 @@ pub fn router_with_pool_events(
 
 pub fn router_with_state(state: JellyfinState) -> Router {
     let guard_state = state.clone();
-    Router::new()
+    let router = Router::new()
         .route("/System/Info", get(system_info))
         .route("/System/Ping", get(system_ping))
         .route("/System/Info/Public", get(system_info_public))
@@ -217,7 +220,10 @@ pub fn router_with_state(state: JellyfinState) -> Router {
         .route("/Sessions/Playing/Stopped", post(session_stopped))
         .route("/Sessions/Progress", post(session_progress))
         .route("/Sessions/Stopped", post(session_stopped))
-        .route("/socket", get(ws_upgrade))
+        .route("/socket", get(ws_upgrade));
+    #[cfg(feature = "syncplay")]
+    let router = router.merge(syncplay::router());
+    router
         .with_state(state)
         .layer(middleware::from_fn_with_state(guard_state, token_guard))
 }

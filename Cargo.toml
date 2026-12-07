@@ -118,6 +118,9 @@ platform = ["media"]
 platforms = ["platform"]
 jellyfin = ["platform"]
 emby = ["platform"]
+# Jellyfin-compatible SyncPlay (shared playback position/pause/seek across
+# sessions in a group). Implies `platform`, whose adapter it extends.
+syncplay = ["platform"]
 # Remote GPU transcode through rrffmpeg, a drop-in ffmpeg wrapper that runs the
 # job on a worker over SSH. Opt-in: also set ONERARRT_FFMPEG=rrffmpeg.
 # https://github.com/vasilvestre/rrffmpeg
@@ -132,7 +135,7 @@ plugins = ["platform", "dep:wasmtime"]
 # instead of only polling. Implies `arr`, since it feeds the *arr import pipeline.
 webhooks_in = ["arr"]
 # Everything.
-full = ["media", "arr", "platform", "rrffmpeg", "plugins", "webhooks_in"]
+full = ["media", "arr", "platform", "rrffmpeg", "plugins", "webhooks_in", "syncplay"]
 profiling = []
 # Use jemalloc instead of the system allocator. Cross-thread frees (values built
 # in one Tokio task and dropped in another) contend on the glibc arena lock.

@@ -20,7 +20,7 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 - Subtitles: Done.
 - UI: Done for the listed screens. Playwright smoke tests exist as a script outside `check.sh`.
 - Operations (tasks, health, backup, notifications, audit): Done.
-- Interoperability: Done for migration importers and the core Jellyfin adapter. Optional Jellyfin endpoints are tracked by the blocked client matrix. DLNA direct play is done; transcoding is blocked on a real DLNA client.
+- Interoperability: Done for migration importers and the core Jellyfin adapter. Optional Jellyfin endpoints are tracked by the blocked client matrix. DLNA direct play is done; transcoding is blocked on a real DLNA client. SyncPlay is partial (see gap 10).
 
 ## Remaining gaps
 
@@ -33,7 +33,8 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 7. Trickplay images are generated on demand, not pre-generated for a whole library.
 8. The filesystem watcher polls every tenth second with a configurable interval, so new files appear after a delay.
 9. The Jellyfin client matrix needs real clients (Jellyfin Web, Findroid, Infuse, Emby mobile). This host has none.
-10. Runtime plugins cover notification formatters only: a WASM module loaded from `ONERARRT_PLUGINS_DIR` (default `plugins/`) formats a webhook body, assigned per target through `GET/POST /api/v1/plugins`. Metadata-provider and subtitle-provider plugins are not implemented. See `docs/interop.md` §4.4, behind the `plugins` feature flag.
+10. SyncPlay covers group create/join/leave and play/pause/seek fan-out, behind the `syncplay` feature flag. Shared playlist/queue management, buffering negotiation and ping-based latency compensation are not implemented, and there is no session-expiry/presence mechanism, so a member that disconnects without calling `Leave` stays in the group until someone else's `Leave` empties it.
+11. Runtime plugins cover notification formatters only: a WASM module loaded from `ONERARRT_PLUGINS_DIR` (default `plugins/`) formats a webhook body, assigned per target through `GET/POST /api/v1/plugins`. Metadata-provider and subtitle-provider plugins are not implemented. See `docs/interop.md` §4.4, behind the `plugins` feature flag.
 
 ## 1. Library management
 
@@ -136,6 +137,7 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 | Continue watching / Next up / series pages | Done | `/api/v1/items` carries resume, watched, season and episode; Home shelves, series episode list, mark watched + tests |
 | Sessions/remote control | Done | list/detail + playing/progress/stop + ping/logout + admin revoke (`DELETE /Sessions/{id}`, `/api/v1/sessions/{id}`) with token invalidation + `ForceLogout` + test |
 | Sync/offline | Done | manifest + download + Jellyfin Download + test |
+| SyncPlay (group watch) | Partial | New/Join/Leave + Pause/Unpause/Seek fan-out over the session broadcast bus; behind `syncplay` feature flag. No shared queue, buffering negotiation, or ping compensation; see gap 10 |
 
 ## 7. Users and security
 
