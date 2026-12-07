@@ -55,7 +55,7 @@ fn check_cases(profile: &QualityProfile, cases: &[Case]) {
 
 #[test]
 fn loads_profiles_from_directory() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/quality/profiles");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/domain/quality/profiles");
     let profiles = QualityProfile::load_dir(dir).unwrap();
     let names: Vec<_> = profiles.iter().map(|item| item.name.as_str()).collect();
     assert_eq!(names, ["Anime", "HD 1080p", "UHD 2160p"]);
@@ -579,7 +579,7 @@ async fn stores_and_seeds_profiles() {
         .await
         .unwrap();
 
-    let body = include_str!("../src/quality/profiles/hd-1080p.toml");
+    let body = include_str!("../src/domain/quality/profiles/hd-1080p.toml");
     save_profile(&pool, "hd-1080p", body).await.unwrap();
     assert_eq!(
         stored_profile_body(&pool, "hd-1080p")
