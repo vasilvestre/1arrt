@@ -103,6 +103,9 @@ pub struct AppState {
     #[cfg(feature = "media")]
     pub playback: Arc<crate::media::streaming::PlaybackService>,
     pub config: Option<crate::config::Config>,
+    /// Grab-to-library transitions; see [`crate::pipeline`].
+    #[cfg(feature = "arr")]
+    pub pipeline: Arc<crate::pipeline::Events>,
 }
 
 impl Default for AppState {
@@ -128,6 +131,8 @@ impl Default for AppState {
             #[cfg(feature = "media")]
             playback: Arc::new(crate::media::streaming::PlaybackService::new()),
             config: None,
+            #[cfg(feature = "arr")]
+            pipeline: Arc::new(crate::pipeline::events()),
         }
     }
 }
@@ -196,6 +201,8 @@ impl AppState {
             #[cfg(feature = "media")]
             playback: Arc::new(crate::media::streaming::PlaybackService::new()),
             config: None,
+            #[cfg(feature = "arr")]
+            pipeline: Arc::new(crate::pipeline::events()),
         })
     }
 
@@ -578,6 +585,7 @@ pub fn router_with_state(state: AppState) -> Router {
             .route("/api/v1/profiles", get(list_profiles))
             .route("/api/v1/downloads", get(list_downloads).post(add_download))
             .route("/api/v1/import/scan", post(scan_imports))
+            .route("/api/v1/grabs", get(list_grabs))
             .route(
                 "/api/v1/settings/completed-downloads",
                 post(set_completed_downloads),
@@ -911,6 +919,7 @@ async fn fulfill_request(state: &AppState, item: &RequestRow) -> Result<(), ApiE
             releases
         }
     };
+    let releases = apply_blacklist(state, releases).await;
     if releases.is_empty() {
         return Err(ApiError::not_found("no releases found"));
     }
@@ -927,16 +936,18 @@ async fn fulfill_request(state: &AppState, item: &RequestRow) -> Result<(), ApiE
         .into_iter()
         .next()
         .ok_or_else(|| ApiError::not_found("no releases"))?;
-    let url = if !best.download_url.is_empty() {
-        best.download_url.clone()
-    } else {
-        best.magnet.clone().unwrap_or_default()
-    };
+    let url = release_url(&best);
     if url.is_empty() {
         return Err(ApiError::bad_request("no download url"));
     }
-    let hash = client.add(&url).await.map_err(ApiError::from)?;
-    tracing::info!(id = item.id, title = %item.title, hash = %hash, "request fulfilled via qBittorrent");
+    let release = crate::pipeline::Release {
+        url: &url,
+        title: &best.title,
+        request_id: Some(item.id),
+        item_id: None,
+    };
+    let hash = grab_release(state, client.as_ref(), release).await?;
+    tracing::info!(id = item.id, title = %item.title, hash = ?hash, "request grabbed");
     Ok(())
 }
 
@@ -1473,9 +1484,21 @@ async fn add_download(
             ApiError::bad_request("no download client configured; add one in Settings")
         })?
     };
-    let hash = client.add(&url).await.map_err(ApiError::from)?;
+    let title = body
+        .get("title")
+        .and_then(|t| t.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| redact_url(&url));
+    let release = crate::pipeline::Release {
+        url: &url,
+        title: &title,
+        request_id: None,
+        item_id: None,
+    };
+    let hash = grab_release(&s, client.as_ref(), release)
+        .await?
+        .unwrap_or_default();
     s.downloads.lock().unwrap().push(url.clone());
-    tracing::info!(url = %redact_url(&url), hash = %hash, client = ?selected, "grab sent to qBittorrent");
     Ok(Json(
         json!({ "ok": true, "hash": hash, "client": selected }),
     ))
@@ -1678,144 +1701,164 @@ async fn set_completed_downloads(
 
 #[cfg(feature = "arr")]
 async fn scan_imports(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(json!(import_completed(&s, None).await?)))
-}
-
-/// Import the video files under the completed-downloads folder into the library.
-/// `only` restricts it to these top-level entries (torrent names the client reports
-/// as finished), so a file still being written is never touched.
-#[cfg(feature = "arr")]
-pub(crate) async fn import_completed(
-    s: &AppState,
-    only: Option<&std::collections::HashSet<String>>,
-) -> Result<Vec<serde_json::Value>, ApiError> {
-    let root = s.completed_downloads.lock().unwrap().clone();
-    let Some(root) = root else {
-        return Err(ApiError::bad_request(
+    let library = library(&s).ok_or_else(|| {
+        ApiError::bad_request(
             "completed downloads folder is not set (Settings, or completed_downloads in config.toml)",
-        ));
-    };
-    if !root.exists() {
+        )
+    })?;
+    if !library.completed.exists() {
         return Err(ApiError::not_found(format!(
             "completed_downloads path not found: {}",
-            root.display()
+            library.completed.display()
         )));
     }
-    let pool = db_pool(s)?;
+    let reports = crate::pipeline::import_completed(db_pool(&s)?, &library, None).await;
+    Ok(Json(json!(
+        reports
+            .iter()
+            .map(|r| json!({
+                "source": r.source,
+                "destination": r.destination,
+                "status": format!("{:?}", r.status),
+                "reason": r.reason,
+            }))
+            .collect::<Vec<_>>()
+    )))
+}
+
+#[cfg(feature = "arr")]
+async fn list_grabs(State(s): State<AppState>) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    Ok(Json(
+        crate::pipeline::recent(db_pool(&s)?, 100)
+            .await
+            .map_err(ApiError::from)?,
+    ))
+}
+
+/// Where finished downloads are and where imports go: the configured roots, else a
+/// `library` folder beside the downloads.
+#[cfg(feature = "arr")]
+fn library(s: &AppState) -> Option<crate::pipeline::Library> {
+    let completed = s.completed_downloads.lock().unwrap().clone()?;
     let roots = s.roots.lock().unwrap().clone();
-    let fallback = root
+    let fallback = completed
         .parent()
         .map(|p| p.join("library"))
         .unwrap_or_else(|| std::path::PathBuf::from("/tmp/onerarrt-library"));
-    let entries = std::fs::read_dir(&root).map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if only.is_some_and(|only| !only.contains(&name)) {
-            continue;
-        }
-        collect_videos(&entry.path(), &mut files);
-    }
-    let mut reports = Vec::new();
-    for path in files {
-        let file_name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let (kind, meta) = crate::importer::release_metadata(&file_name);
-        let dest_root = match kind {
-            crate::domain::MediaKind::Series => roots.tv.clone(),
-            _ => roots.movies.clone(),
-        }
-        .unwrap_or_else(|| fallback.clone());
-        let _ = std::fs::create_dir_all(&dest_root);
-        let req = crate::importer::ImportRequest {
-            source: &path,
-            root: &dest_root,
-            kind,
-            metadata: &meta,
-            mode: crate::import::Mode::HardlinkPreferred,
-            trash_root: None,
-            trash_on_failure: false,
-            dry_run: false,
-        };
-        let report = crate::importer::import_and_record(pool, &req).await;
-        if report.status == crate::importer::ImportStatus::Imported
-            && let Some(dest) = &report.destination
-            && let Ok(file) = std::fs::metadata(dest)
-        {
-            let mtime = file
-                .modified()
-                .ok()
-                .map(chrono::DateTime::<chrono::Utc>::from)
-                .unwrap_or_else(chrono::Utc::now);
-            if let Err(e) = crate::media::scan::index_file(pool, dest, file.len(), mtime).await {
-                tracing::warn!(path = %dest.display(), error = %e, "imported file not indexed");
-            }
-            tracing::info!(source = %path.display(), destination = %dest.display(), "imported");
-        }
-        reports.push(serde_json::json!({
-            "source": report.source,
-            "destination": report.destination,
-            "status": format!("{:?}", report.status),
-            "reason": report.reason,
-        }));
-    }
-    Ok(reports)
+    Some(crate::pipeline::Library {
+        movies: roots.movies.unwrap_or_else(|| fallback.clone()),
+        tv: roots.tv.unwrap_or(fallback),
+        completed,
+    })
 }
 
-/// Video files at `path`, or anywhere under it when it is a folder (season packs).
+/// Send a release to a download client, tracked by the pipeline when there is a
+/// database. Returns the info hash when known.
 #[cfg(feature = "arr")]
-fn collect_videos(path: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    const VIDEO: [&str; 6] = ["mkv", "mp4", "m4v", "avi", "ts", "webm"];
-    if path.is_dir() {
-        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-            collect_videos(&entry.path(), out);
+pub(crate) async fn grab_release(
+    s: &AppState,
+    client: &dyn crate::download::DownloadClient,
+    release: crate::pipeline::Release<'_>,
+) -> Result<Option<String>, ApiError> {
+    let url = release.url.to_string();
+    let hash = match &s.db {
+        Some(pool) => {
+            crate::pipeline::grab(pool, &s.pipeline, client, release, chrono::Utc::now())
+                .await
+                .map_err(ApiError::from)?
+                .1
         }
-    } else if path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| VIDEO.contains(&e.to_ascii_lowercase().as_str()))
-        && !path
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .contains("sample")
-    {
-        out.push(path.to_path_buf());
+        None => {
+            Some(client.add(release.url).await.map_err(ApiError::from)?).filter(|h| !h.is_empty())
+        }
+    };
+    tracing::info!(url = %redact_url(&url), hash = ?hash, "grab sent to the download client");
+    Ok(hash)
+}
+
+/// The URL a release is fetched from: its download link, else its magnet.
+#[cfg(feature = "arr")]
+pub(crate) fn release_url(release: &Release) -> String {
+    if release.download_url.is_empty() {
+        release.magnet.clone().unwrap_or_default()
+    } else {
+        release.download_url.clone()
     }
 }
 
-/// Every minute, import the downloads the client reports as finished. Each torrent
-/// is imported once per run of the server; a restart retries, and the importer
-/// reports those files as duplicates.
+/// Run the pipeline every minute, and react to its events: a request becomes
+/// available once imported, a failed request searches again (three grabs at most),
+/// and both send notifications.
 #[cfg(feature = "arr")]
-pub fn spawn_auto_import(s: AppState) {
+pub fn spawn_pipeline(s: AppState) {
+    let Some(pool) = s.db.clone() else { return };
+    let ticker = s.clone();
+    let ticker_pool = pool.clone();
     tokio::spawn(async move {
-        let mut done = std::collections::HashSet::new();
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            if s.completed_downloads.lock().unwrap().is_none() {
-                continue;
-            }
-            let client = s.download_client.lock().unwrap().clone();
+            let client = ticker.download_client.lock().unwrap().clone();
             let Some(client) = client else { continue };
-            let Ok(torrents) = client.list().await else {
-                continue;
-            };
-            let mut finished = std::collections::HashSet::new();
-            for t in torrents {
-                if t.progress >= 1.0 && done.insert(t.hash) {
-                    finished.insert(t.name);
-                }
-            }
-            if finished.is_empty() {
-                continue;
-            }
-            if let Err(e) = import_completed(&s, Some(&finished)).await {
-                tracing::warn!(error = %e.message, "automatic import failed");
+            let library = library(&ticker);
+            let now = chrono::Utc::now();
+            if let Err(e) = crate::pipeline::tick(
+                &ticker_pool,
+                &ticker.pipeline,
+                client.as_ref(),
+                library.as_ref(),
+                now,
+            )
+            .await
+            {
+                tracing::warn!(error = %e, "pipeline tick failed");
             }
         }
     });
+    let mut rx = s.pipeline.subscribe();
+    tokio::spawn(async move {
+        use crate::pipeline::Event;
+        while let Ok(event) = rx.recv().await {
+            match &event {
+                Event::Grabbed { .. } => continue,
+                Event::Imported { request_id, .. } => {
+                    if let Some(id) = request_id {
+                        let _ = requests::set_request_status(&s, *id, "available").await;
+                    }
+                    crate::notifications::dispatch(&pool, "download.imported", json!(event)).await;
+                }
+                Event::Failed { request_id, .. } => {
+                    crate::notifications::dispatch(&pool, "download.failed", json!(event)).await;
+                    if let Some(id) = request_id {
+                        retry_request(&s, &pool, *id).await;
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Grab the next best release for a request whose grab failed; the failed release
+/// is blocklisted, so the search skips it.
+#[cfg(feature = "arr")]
+async fn retry_request(s: &AppState, pool: &SqlitePool, id: i64) {
+    const MAX_GRABS: i64 = 3;
+    let grabs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM grabs WHERE request_id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(MAX_GRABS);
+    if grabs >= MAX_GRABS {
+        tracing::warn!(request = id, grabs, "request gave up after failed grabs");
+        return;
+    }
+    match requests::request_by_id(pool, id).await {
+        Ok(item) => {
+            if let Err(e) = fulfill_request(s, &item).await {
+                tracing::warn!(request = id, error = %e.message, "request retry found nothing");
+            }
+        }
+        Err(e) => tracing::warn!(request = id, error = %e.message, "request retry: request gone"),
+    }
 }
 
 async fn list_tasks(State(s): State<AppState>) -> Json<serde_json::Value> {

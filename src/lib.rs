@@ -22,6 +22,8 @@ pub mod media;
 #[cfg(feature = "media")]
 pub mod naming;
 #[cfg(feature = "arr")]
+pub mod pipeline;
+#[cfg(feature = "arr")]
 pub mod quality;
 pub mod web;
 

@@ -1,3 +1,4 @@
+pub mod infohash;
 pub mod nzbget;
 
 pub mod sabnzbd;
@@ -533,8 +534,7 @@ impl DownloadClient for QBittorrentClient {
             )));
         }
 
-        // qBittorrent normally answers "Ok." with no hash. Some proxies and
-        // newer versions return the hash, so use it when present.
+        // qBittorrent before 5.2 answers "Ok." with no hash; 5.2+ returns JSON.
         Ok(parse_torrent_hash(&body).unwrap_or_default())
     }
 
@@ -645,10 +645,41 @@ fn session_cookie_from_set_cookie(value: &str) -> Option<String> {
 }
 
 fn parse_torrent_hash(body: &str) -> Option<String> {
+    // WebAPI 2.14+ (qBittorrent 5.2+) answers JSON with `added_torrent_ids`. It is empty
+    // while a URL is still being fetched (HTTP 202); the caller computes the hash then.
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(body) {
+        return json["added_torrent_ids"][0]
+            .as_str()
+            .map(str::to_ascii_lowercase);
+    }
     body.split_whitespace()
         .map(|token| token.trim_matches(|c: char| !c.is_ascii_hexdigit()))
         .find(|token| {
             matches!(token.len(), 40 | 64) && token.chars().all(|c| c.is_ascii_hexdigit())
         })
         .map(|token| token.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod add_response_tests {
+    use super::parse_torrent_hash;
+
+    #[test]
+    fn reads_the_hash_from_old_and_new_add_responses() {
+        let hash = "d050434cf9abd94cec3edb2c225c06229d401d7f";
+        assert_eq!(parse_torrent_hash("Ok."), None);
+        assert_eq!(
+            parse_torrent_hash(&format!(
+                r#"{{"success_count":1,"pending_count":0,"failure_count":0,"added_torrent_ids":["{}"]}}"#,
+                hash.to_uppercase()
+            )),
+            Some(hash.to_string())
+        );
+        assert_eq!(
+            parse_torrent_hash(
+                r#"{"success_count":0,"pending_count":1,"failure_count":0,"added_torrent_ids":[]}"#
+            ),
+            None
+        );
+    }
 }

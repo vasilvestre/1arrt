@@ -114,12 +114,14 @@ pub(crate) async fn upgrade_item(
     let mut grabbed = false;
     let client = s.download_client.lock().unwrap().clone();
     if let Some(client) = client {
-        let url = if !release.download_url.is_empty() {
-            release.download_url.clone()
-        } else {
-            release.magnet.clone().unwrap_or_default()
+        let url = super::release_url(&release);
+        let grab = crate::pipeline::Release {
+            url: &url,
+            title: &release.title,
+            request_id: None,
+            item_id: None,
         };
-        if !url.is_empty() && client.add(&url).await.is_ok() {
+        if !url.is_empty() && super::grab_release(&s, client.as_ref(), grab).await.is_ok() {
             grabbed = true;
         }
     }
@@ -245,11 +247,7 @@ pub(crate) async fn regrab_item(
             "reason": "no download client configured",
         })));
     };
-    let url = if !release.download_url.is_empty() {
-        release.download_url.clone()
-    } else {
-        release.magnet.clone().unwrap_or_default()
-    };
+    let url = super::release_url(&release);
     if url.is_empty() {
         return Ok(Json(json!({
             "grabbed": false,
@@ -258,7 +256,13 @@ pub(crate) async fn regrab_item(
             "reason": "release has no download URL",
         })));
     }
-    match client.add(&url).await {
+    let grab = crate::pipeline::Release {
+        url: &url,
+        title: &release.title,
+        request_id: None,
+        item_id: None,
+    };
+    match super::grab_release(&s, client.as_ref(), grab).await {
         Ok(hash) => Ok(Json(json!({
             "grabbed": true,
             "candidates": candidates,
@@ -269,7 +273,7 @@ pub(crate) async fn regrab_item(
             "grabbed": false,
             "candidates": candidates,
             "selected": preview,
-            "reason": error.to_string(),
+            "reason": error.message,
         }))),
     }
 }

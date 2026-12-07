@@ -474,7 +474,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         });
     }
     #[cfg(feature = "arr")]
-    crate::api::spawn_auto_import(state.clone());
+    crate::api::spawn_pipeline(state.clone());
     let access = access::Access::load(pool.clone(), &cfg).await;
     let app = mount(
         router_with_access(state, pool, metrics, access.clone()),

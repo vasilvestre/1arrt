@@ -64,10 +64,9 @@ pub(crate) async fn approve_request(
     if let Some(pool) = &state.db {
         insert_audit(pool, "request.approve", Some(&id.to_string()), "api", "ok").await;
     }
+    // It turns "available" when the pipeline imports the grab, not when it is sent.
     if let Err(err) = fulfill_request(&state, &item).await {
         tracing::warn!(id = item.id, error = ?err, "request fulfillment failed");
-    } else if state.download_client.lock().unwrap().is_some() {
-        let _ = set_request_status(&state, id, "available").await;
     }
     let pool = db_pool(&state)?;
     let item = request_by_id(pool, id).await.unwrap_or(item);

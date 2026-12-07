@@ -306,7 +306,21 @@ pub(crate) async fn debug_config(State(s): State<AppState>) -> Json<serde_json::
         })).collect::<Vec<_>>(),
         "tmdb_configured": tmdb_configured,
         "completed_downloads": s.completed_downloads.lock().unwrap().clone(),
+        "pipeline": pipeline_timings(),
     }))
+}
+
+#[cfg(feature = "arr")]
+fn pipeline_timings() -> serde_json::Value {
+    serde_json::json!({
+        "stall_after_seconds": crate::pipeline::STALL_AFTER.num_seconds(),
+        "missing_after_seconds": crate::pipeline::MISSING_AFTER.num_seconds(),
+    })
+}
+
+#[cfg(not(feature = "arr"))]
+fn pipeline_timings() -> serde_json::Value {
+    serde_json::Value::Null
 }
 
 pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
@@ -331,6 +345,7 @@ pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
         "GET /api/v1/system/performance",
         "POST /api/v1/scan",
         "GET /api/v1/events",
+        "GET /api/v1/grabs",
         "GET /api/v1/audit",
         "GET /api/v1/openapi.json",
         "GET /api/v1/indexers",
@@ -519,7 +534,8 @@ pub(crate) async fn rebuild_index(
 
 /// Server-sent events for the UI: `server` once on connect (who is answering, so a
 /// restart is noticed when the stream reconnects), `scan` while a scan runs, and
-/// `library` when it ends (or when events were missed), meaning "refetch the catalog".
+/// `library` when it ends (or when events were missed), meaning "refetch the catalog",
+/// and `grab` for each download step (grabbed, imported, failed).
 #[cfg(feature = "media")]
 pub(crate) async fn events(
     State(s): State<AppState>,
@@ -541,6 +557,18 @@ pub(crate) async fn events(
                 _ => Event::default().event("library").data("{}"),
             })
         });
+    // `grab` carries the pipeline's transitions (grabbed, imported, failed).
+    #[cfg(feature = "arr")]
+    let live = live.merge(
+        tokio_stream::wrappers::BroadcastStream::new(s.pipeline.subscribe())
+            .filter_map(|event| event.ok())
+            .map(|event| {
+                Ok(Event::default()
+                    .event("grab")
+                    .json_data(&event)
+                    .unwrap_or_default())
+            }),
+    );
     axum::response::sse::Sse::new(tokio_stream::once(Ok(hello)).chain(live))
         .keep_alive(axum::response::sse::KeepAlive::default())
 }

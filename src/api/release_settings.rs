@@ -789,8 +789,14 @@ pub(crate) async fn run_automation(
             Some(client) => Some(std::sync::Arc::new(client)),
             None => s.download_client.lock().unwrap().clone(),
         };
+        let grab = crate::pipeline::Release {
+            url,
+            title: &req.title,
+            request_id: None,
+            item_id: None,
+        };
         if let Some(client) = client
-            && client.add(url).await.is_ok()
+            && super::grab_release(&s, client.as_ref(), grab).await.is_ok()
         {
             grabbed = true;
         }
@@ -944,8 +950,14 @@ pub(crate) async fn ingest_announce(
         && let Some(url) = req.url.as_deref().filter(|u| !u.is_empty())
     {
         let client = s.download_client.lock().unwrap().clone();
+        let grab = crate::pipeline::Release {
+            url,
+            title: &req.title,
+            request_id: None,
+            item_id: None,
+        };
         if let Some(client) = client
-            && client.add(url).await.is_ok()
+            && super::grab_release(&s, client.as_ref(), grab).await.is_ok()
         {
             status = "grabbed";
         }
