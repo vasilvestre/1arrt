@@ -129,19 +129,22 @@ fn default_db_path() -> PathBuf {
 }
 
 impl Config {
-    pub fn all_roots(&self) -> Vec<PathBuf> {
+    /// Each configured root with the kind it holds. The folder name itself can be
+    /// anything (a user's own language, say); only this mapping says what it is.
+    pub fn all_roots(&self) -> Vec<(crate::domain::MediaKind, PathBuf)> {
+        use crate::domain::MediaKind;
         let mut v = Vec::new();
         if let Some(p) = &self.roots.movies {
-            v.push(p.clone());
+            v.push((MediaKind::Movie, p.clone()));
         }
         if let Some(p) = &self.roots.tv {
-            v.push(p.clone());
+            v.push((MediaKind::Series, p.clone()));
         }
         if let Some(p) = &self.roots.anime {
-            v.push(p.clone());
+            v.push((MediaKind::Anime, p.clone()));
         }
         if let Some(p) = &self.roots.music {
-            v.push(p.clone());
+            v.push((MediaKind::Music, p.clone()));
         }
         v
     }

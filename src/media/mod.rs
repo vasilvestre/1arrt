@@ -1,3 +1,4 @@
+pub mod copies;
 pub mod dlna;
 pub mod ffprobe;
 pub mod hwaccel;

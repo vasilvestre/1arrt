@@ -1,5 +1,6 @@
 //! Metadata types, the TMDB provider, and its read-through cache.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::Duration;
@@ -47,6 +48,15 @@ pub struct ImageConfig {
     pub still_sizes: Vec<String>,
 }
 
+/// One localized title and synopsis, keyed by language code in
+/// [`MovieMetadata::translations`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalizedText {
+    pub title: Option<String>,
+    pub overview: Option<String>,
+    pub tagline: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MovieMetadata {
     pub ids: ExternalIds,
@@ -62,6 +72,10 @@ pub struct MovieMetadata {
     pub vote_average: Option<f32>,
     pub status: Option<String>,
     pub tagline: Option<String>,
+    /// Localized titles and synopses keyed by language code, so a library can
+    /// show an item in the viewer's language without asking TMDB again.
+    #[serde(default)]
+    pub translations: BTreeMap<String, LocalizedText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +94,8 @@ pub struct SeriesMetadata {
     pub number_of_seasons: Option<u32>,
     pub number_of_episodes: Option<u32>,
     pub seasons: Vec<SeasonSummary>,
+    #[serde(default)]
+    pub translations: BTreeMap<String, LocalizedText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -467,7 +483,10 @@ impl TmdbProvider {
     }
 
     pub async fn get_movie(&self, id: i64) -> Result<MovieMetadata, MetadataError> {
-        let url = self.build_url(&format!("/movie/{id}"), &[])?;
+        let url = self.build_url(
+            &format!("/movie/{id}"),
+            &[("append_to_response", "translations".to_string())],
+        )?;
         let key = format!("tmdb:movie:{id}");
         let body = self.get_text_cached(&key, DETAIL_TTL_SECONDS, &url).await?;
         let detail: TmdbMovieDetail = decode(&url, &body)?;
@@ -498,11 +517,18 @@ impl TmdbProvider {
             vote_average: detail.vote_average,
             status: detail.status,
             tagline: detail.tagline,
+            translations: detail
+                .translations
+                .map(TmdbTranslations::into_map)
+                .unwrap_or_default(),
         })
     }
 
     pub async fn get_series(&self, id: i64) -> Result<SeriesMetadata, MetadataError> {
-        let url = self.build_url(&format!("/tv/{id}"), &[])?;
+        let url = self.build_url(
+            &format!("/tv/{id}"),
+            &[("append_to_response", "translations".to_string())],
+        )?;
         let key = format!("tmdb:tv:{id}");
         let body = self.get_text_cached(&key, DETAIL_TTL_SECONDS, &url).await?;
         let detail: TmdbSeriesDetail = decode(&url, &body)?;
@@ -543,6 +569,10 @@ impl TmdbProvider {
             number_of_seasons: detail.number_of_seasons,
             number_of_episodes: detail.number_of_episodes,
             seasons,
+            translations: detail
+                .translations
+                .map(TmdbTranslations::into_map)
+                .unwrap_or_default(),
         })
     }
 
@@ -944,6 +974,8 @@ struct TmdbMovieDetail {
     imdb_id: Option<String>,
     #[serde(default)]
     external_ids: Option<TmdbExternalIds>,
+    #[serde(default)]
+    translations: Option<TmdbTranslations>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -975,6 +1007,53 @@ struct TmdbSeriesDetail {
     seasons: Vec<TmdbSeasonSummary>,
     #[serde(default)]
     external_ids: Option<TmdbExternalIds>,
+    #[serde(default)]
+    translations: Option<TmdbTranslations>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TmdbTranslations {
+    #[serde(default)]
+    translations: Vec<TmdbTranslation>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbTranslation {
+    #[serde(default)]
+    iso_639_1: String,
+    #[serde(default)]
+    data: Option<TmdbTranslationData>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TmdbTranslationData {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    overview: Option<String>,
+    #[serde(default)]
+    tagline: Option<String>,
+}
+
+impl TmdbTranslations {
+    fn into_map(self) -> BTreeMap<String, LocalizedText> {
+        self.translations
+            .into_iter()
+            .filter(|entry| !entry.iso_639_1.is_empty())
+            .filter_map(|entry| {
+                let data = entry.data?;
+                let title = data.title.or(data.name);
+                let text = LocalizedText {
+                    title,
+                    overview: data.overview,
+                    tagline: data.tagline,
+                };
+                (text.title.is_some() || text.overview.is_some()).then_some((entry.iso_639_1, text))
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -33,7 +33,8 @@ pub(crate) use subtitles::*;
 /// flag and, for episodes, season and episode numbers.
 macro_rules! item_select {
     ($tail:literal) => {
-        concat!("SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime, \
+        concat!("SELECT m.id, m.kind, COALESCE(m.display_title, m.title) AS title, m.year, m.path, m.size, m.mtime, \
+    m.metadata_json, \
     m.monitor_mode, m.quality_profile, \
     COALESCE(p.position_seconds, 0.0) AS resume_seconds, COALESCE(p.watched, 0) AS watched, \
     p.updated_at AS played_at, \
@@ -52,10 +53,12 @@ pub(crate) struct ItemQuery {
 pub(crate) async fn list_items(
     State(s): State<AppState>,
     Query(q): Query<ItemQuery>,
+    current: Option<Extension<CurrentUser>>,
 ) -> Json<serde_json::Value> {
     let Some(db) = &s.db else {
         return Json(json!([]));
     };
+    let language = display_language(db, current.as_deref()).await;
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     let rows = if let Some(kind) = q.kind {
         sqlx::query(item_select!(
@@ -73,39 +76,52 @@ pub(crate) async fn list_items(
             .await
             .unwrap_or_default()
     };
-    Json(items_json(&rows))
+    Json(items_json(&rows, &language))
 }
 
-pub(crate) async fn list_latest(State(s): State<AppState>) -> Json<serde_json::Value> {
+pub(crate) async fn list_latest(
+    State(s): State<AppState>,
+    current: Option<Extension<CurrentUser>>,
+) -> Json<serde_json::Value> {
     let Some(db) = &s.db else {
         return Json(json!([]));
     };
+    let language = display_language(db, current.as_deref()).await;
     let rows = sqlx::query(item_select!("ORDER BY m.updated_at DESC LIMIT 12"))
         .fetch_all(db)
         .await
         .unwrap_or_default();
-    Json(items_json(&rows))
+    Json(items_json(&rows, &language))
 }
 
 pub(crate) async fn get_item(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    current: Option<Extension<CurrentUser>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let Some(db) = &s.db else {
         return Err(ApiError::not_found("no database"));
     };
+    let language = display_language(db, current.as_deref()).await;
     let row = sqlx::query(
-        "SELECT id, kind, title, year, path, size, mtime, monitor_mode, quality_profile, target_path FROM media_items WHERE id = ?",
+        "SELECT id, kind, COALESCE(display_title, title) AS title, year, path, size, mtime, monitor_mode, quality_profile, target_path, metadata_json FROM media_items WHERE id = ?",
     )
     .bind(&id)
     .fetch_optional(db)
     .await
     .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
     .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
+    let stored_title: String = row.get("title");
+    let title = row
+        .try_get::<Option<String>, _>("metadata_json")
+        .ok()
+        .flatten()
+        .and_then(|meta| crate::domain::languages::localized_title(&meta, &language))
+        .unwrap_or(stored_title);
     Ok(Json(json!({
         "id": row.get::<String, _>("id"),
         "kind": row.get::<String, _>("kind"),
-        "title": row.get::<String, _>("title"),
+        "title": title,
         "year": row.try_get::<i64, _>("year").ok(),
         "path": row.get::<String, _>("path"),
         "size": row.get::<i64, _>("size"),
@@ -363,6 +379,7 @@ pub(crate) fn routes() -> Router<AppState> {
             .route("/api/v1/metadata/match", post(metadata_match))
             .route("/api/v1/items/{id}/poster", get(item_poster))
             .route("/api/v1/items/{id}/backdrop", get(item_backdrop))
+            .route("/api/v1/items/{id}/overview", get(item_overview))
             .route("/api/v1/items/{id}/missing-episodes", get(missing_episodes))
             .route("/api/v1/metadata/find", get(metadata_find))
             .route("/api/v1/metadata/tvdb/search", get(tvdb_search))

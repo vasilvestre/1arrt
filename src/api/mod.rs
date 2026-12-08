@@ -42,6 +42,31 @@ use crate::api::arr::release_settings::{apply_release_profiles, apply_restrictio
 use crate::api::downloads::grabs::{apply_blacklist, grab_release, redact_url, release_url};
 use crate::auth::CurrentUser;
 use crate::domain::Error;
+
+/// Language the library lists titles in for this viewer: their own setting,
+/// else the shared `default` setting, else empty (keep the stored title).
+pub(crate) async fn display_language(pool: &SqlitePool, current: Option<&CurrentUser>) -> String {
+    let user = current
+        .and_then(|current| current.id.clone())
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    let lookup = |user: String| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT metadata_language FROM user_player_settings WHERE user_id = ?",
+        )
+        .bind(user)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    };
+    let language = lookup(user.clone()).await;
+    if language.is_empty() && user != "default" {
+        return lookup("default".to_string()).await;
+    }
+    language
+}
 #[cfg(feature = "arr")]
 use crate::download::DownloadClient;
 #[cfg(feature = "arr")]
@@ -76,6 +101,10 @@ pub struct AppState {
     /// server runs, so read it through `tmdb()` and replace it with `set_tmdb()`.
     #[cfg(feature = "media")]
     pub tmdb: Arc<std::sync::RwLock<Option<Arc<TmdbProvider>>>>,
+    /// TheTVDB client: an alternate to TMDB, picked per kind (anime, say) in
+    /// Settings > General > Metadata. `None` without a key.
+    #[cfg(feature = "media")]
+    pub tvdb: Arc<std::sync::RwLock<Option<Arc<crate::media::tvdb::TvdbProvider>>>>,
     #[cfg(feature = "media")]
     pub scan_progress: Arc<tokio::sync::broadcast::Sender<crate::domain::ScanProgress>>,
     #[cfg(feature = "media")]
@@ -108,6 +137,8 @@ impl Default for AppState {
             scan_roots: Vec::new(),
             #[cfg(feature = "media")]
             tmdb: Default::default(),
+            #[cfg(feature = "media")]
+            tvdb: Default::default(),
             #[cfg(feature = "media")]
             scan_progress: Arc::new(tokio::sync::broadcast::channel(64).0),
             #[cfg(feature = "media")]
@@ -152,6 +183,16 @@ impl AppState {
         self.tmdb.read().unwrap().is_some()
     }
 
+    #[cfg(feature = "media")]
+    pub fn set_tvdb(&self, provider: Option<Arc<crate::media::tvdb::TvdbProvider>>) {
+        *self.tvdb.write().unwrap() = provider;
+    }
+
+    #[cfg(feature = "media")]
+    pub fn tvdb_configured(&self) -> bool {
+        self.tvdb.read().unwrap().is_some()
+    }
+
     /// `path` as a client must request it: behind `url_base` when one is set.
     pub fn url(&self, path: &str) -> String {
         let base = self.config.as_ref().map_or("", |c| c.url_base.as_str());
@@ -188,6 +229,8 @@ impl AppState {
             scan_roots: Vec::new(),
             #[cfg(feature = "media")]
             tmdb: Default::default(),
+            #[cfg(feature = "media")]
+            tvdb: Default::default(),
             #[cfg(feature = "media")]
             scan_progress: Arc::new(tokio::sync::broadcast::channel(64).0),
             #[cfg(feature = "media")]
@@ -281,14 +324,14 @@ impl AppState {
             let mut cfg = cfg.clone();
             cfg.roots = merged;
             state.config = Some(cfg.clone());
-            state.scan_roots = cfg.all_roots();
+            state.scan_roots = cfg.all_roots().into_iter().map(|(_, p)| p).collect();
             if state.library_root.is_none() {
                 state.library_root = cfg.roots.movies.clone();
             }
         } else {
             *state.roots.lock().unwrap() = cfg.roots.clone();
             state.config = Some(cfg.clone());
-            state.scan_roots = cfg.all_roots();
+            state.scan_roots = cfg.all_roots().into_iter().map(|(_, p)| p).collect();
             if state.library_root.is_none() {
                 state.library_root = cfg.roots.movies.clone();
             }
@@ -305,6 +348,15 @@ impl AppState {
             .flatten();
             let key = saved.or_else(|| config_tmdb_key(Some(cfg)));
             state.set_tmdb(tmdb_from_key(cache_pool, key)?);
+            let saved_tvdb = sqlx::query_scalar::<_, String>(
+                "SELECT value FROM settings WHERE key = 'tvdb_api_key'",
+            )
+            .fetch_optional(&db_for_roots)
+            .await
+            .ok()
+            .flatten()
+            .or_else(|| std::env::var("ONERARRT_TVDB_API_KEY").ok());
+            state.set_tvdb(tvdb_from_key(saved_tvdb));
             let saved = sqlx::query_scalar::<_, String>(
                 "SELECT value FROM settings WHERE key = 'transcode'",
             )
@@ -373,6 +425,18 @@ pub(crate) fn tmdb_from_key(
         .map_err(|error| Error::Other(error.to_string()))?
         .with_cache(MetadataCache::new(db));
     Ok(Some(Arc::new(provider)))
+}
+
+#[cfg(feature = "media")]
+/// Build the TVDB client from a key, or `None` without one.
+pub(crate) fn tvdb_from_key(
+    api_key: Option<String>,
+) -> Option<Arc<crate::media::tvdb::TvdbProvider>> {
+    let api_key = api_key?;
+    if api_key.trim().is_empty() {
+        return None;
+    }
+    Some(Arc::new(crate::media::tvdb::TvdbProvider::new(api_key)))
 }
 
 #[cfg(feature = "arr")]
@@ -677,6 +741,20 @@ async fn list_profiles() -> Json<serde_json::Value> {
 }
 
 #[cfg(feature = "arr")]
+/// The profile to rank with when the request names none, or names one that
+/// no longer exists.
+fn fallback_profile() -> Result<crate::quality::QualityProfile, ApiError> {
+    crate::quality::builtin_profile("hd-1080p")
+        .or_else(|_| {
+            crate::quality::builtin_profiles()
+                .ok()
+                .and_then(|mut p| p.drain(..).next())
+                .ok_or_else(|| crate::domain::Error::Other("no profile".into()))
+        })
+        .map_err(ApiError::from)
+}
+
+#[cfg(feature = "arr")]
 async fn fulfill_request(state: &AppState, item: &RequestRow) -> Result<(), ApiError> {
     let client = state
         .download_client
@@ -711,14 +789,27 @@ async fn fulfill_request(state: &AppState, item: &RequestRow) -> Result<(), ApiE
     if releases.is_empty() {
         return Err(ApiError::not_found("no releases found"));
     }
-    let profile = crate::quality::builtin_profile("hd-1080p")
-        .or_else(|_| {
-            crate::quality::builtin_profiles()
-                .ok()
-                .and_then(|mut p| p.drain(..).next())
-                .ok_or_else(|| crate::domain::Error::Other("no profile".into()))
-        })
-        .map_err(ApiError::from)?;
+    let requested_profile: Option<String> = match &state.db {
+        Some(pool) => sqlx::query_scalar("SELECT quality_profile_id FROM requests WHERE id = ?")
+            .bind(item.id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    let profile = match (&requested_profile, &state.db) {
+        (Some(name), Some(pool)) if !name.trim().is_empty() => {
+            match crate::quality::resolve_profile(pool, name).await {
+                Ok(profile) => profile,
+                Err(error) => {
+                    tracing::warn!(profile = %name, %error, "unknown request profile; ranking with hd-1080p");
+                    fallback_profile()?
+                }
+            }
+        }
+        _ => fallback_profile()?,
+    };
     let ranked = crate::quality::rank(&profile, &releases);
     let (best, _) = ranked
         .into_iter()
@@ -996,6 +1087,13 @@ pub(crate) struct NewRequest {
 fn tmdb(state: &AppState) -> Result<Arc<TmdbProvider>, ApiError> {
     state.tmdb.read().unwrap().clone().ok_or_else(|| {
         ApiError::service_unavailable("TMDB is not connected; add an API key in Settings > General")
+    })
+}
+
+#[cfg(feature = "media")]
+pub(crate) fn tvdb(state: &AppState) -> Result<Arc<crate::media::tvdb::TvdbProvider>, ApiError> {
+    state.tvdb.read().unwrap().clone().ok_or_else(|| {
+        ApiError::service_unavailable("TVDB is not connected; add an API key in Settings > General")
     })
 }
 

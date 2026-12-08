@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 pub mod features;
 pub mod ffmpeg;
+pub mod languages;
 
 #[cfg(feature = "media")]
 pub mod naming;

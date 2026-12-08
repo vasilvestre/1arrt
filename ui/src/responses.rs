@@ -195,6 +195,7 @@ pub fn apply_capabilities(state: &mut State, body: &str) {
         platform: flag("platform"),
         rrffmpeg: flag("rrffmpeg"),
         tmdb: value["tmdb_configured"].as_bool().unwrap_or(false),
+        tvdb: value["tvdb_configured"].as_bool().unwrap_or(false),
     };
     if !state.available(state.screen) {
         state.screen = Screen::Home;
@@ -476,6 +477,26 @@ pub fn apply_wanted(state: &mut State, body: &str) {
         .collect();
 }
 
+/// `/api/v1/settings/metadata`: TVDB's connected state and the anime provider choice.
+/// TMDB's own connected state already comes from `/capabilities`.
+pub fn apply_metadata_settings(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.caps.tvdb = value["tvdb_configured"].as_bool().unwrap_or(false);
+    if let Some(source) = value["anime_metadata_source"].as_str() {
+        state.anime_metadata_source = source.to_string();
+    }
+}
+
+/// Set the ItemDetail/Seasons synopsis from `/api/v1/items/{id}/overview`.
+pub fn apply_overview(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.overview = value["overview"].as_str().map(str::to_string);
+}
+
 /// Fill the Seasons screen's missing-episodes list from `/api/v1/items/{id}/missing-episodes`.
 pub fn apply_missing_episodes(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -607,6 +628,10 @@ pub fn apply_player_settings(state: &mut State, body: &str) {
     settings.auto_hide = value["auto_hide"].as_bool().unwrap_or(true);
     settings.audio_language = value["audio_language"].as_str().unwrap_or("").to_string();
     settings.subtitle_language = value["subtitle_language"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    settings.metadata_language = value["metadata_language"]
         .as_str()
         .unwrap_or("")
         .to_string();

@@ -108,6 +108,25 @@ pub fn tracks(path: &str) -> anyhow::Result<(Vec<TrackInfo>, Vec<TrackInfo>)> {
     Ok((audio, subtitles))
 }
 
+/// Audio languages present in a file, as canonical codes. `None` when ffprobe
+/// is missing or fails: the caller then trusts the release name.
+pub fn audio_languages(path: &std::path::Path) -> Option<Vec<&'static str>> {
+    let (audio, _) = tracks(path.to_str()?).ok()?;
+    let mut languages = Vec::new();
+    for track in audio {
+        let Some(tag) = track.language.as_deref() else {
+            continue;
+        };
+        let Some(code) = crate::domain::languages::canonical_language(tag) else {
+            continue;
+        };
+        if !languages.contains(&code) {
+            languages.push(code);
+        }
+    }
+    Some(languages)
+}
+
 pub fn available() -> bool {
     Command::new("ffprobe")
         .arg("-version")

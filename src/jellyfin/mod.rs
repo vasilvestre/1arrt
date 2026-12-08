@@ -1,6 +1,9 @@
+mod audio;
 mod sessions;
+mod sources;
 #[cfg(feature = "syncplay")]
 mod syncplay;
+use self::audio::preferred_audio_language;
 use crate::streaming::{self, DeviceProfile, Mode, TranscodeSession};
 use axum::{
     Json, Router,
@@ -367,16 +370,29 @@ struct DbItem {
     path: String,
     size: i64,
     mtime: String,
+    #[sqlx(default)]
+    metadata_json: Option<String>,
+}
+
+/// The title to show the viewer: their language when the item carries a
+/// translation, the stored title otherwise.
+fn display_name(it: &DbItem, language: &str) -> String {
+    it.metadata_json
+        .as_deref()
+        .and_then(|meta| crate::domain::languages::localized_title(meta, language))
+        .unwrap_or_else(|| it.title.clone())
 }
 
 async fn load_items(pool: &Option<SqlitePool>) -> Vec<DbItem> {
     let Some(pool) = pool else {
         return vec![];
     };
-    sqlx::query_as::<_, DbItem>("SELECT id, kind, title, year, path, size, mtime FROM media_items")
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
+    sqlx::query_as::<_, DbItem>(
+        "SELECT id, kind, title, year, path, size, mtime, metadata_json FROM media_items",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
 }
 
 fn jf_type(kind: &str) -> &'static str {
@@ -406,14 +422,6 @@ fn container_of(path: &str) -> String {
         .to_lowercase()
 }
 
-fn media_source_id(item_id: &str) -> String {
-    Uuid::new_v5(
-        &Uuid::NAMESPACE_URL,
-        format!("mediasource:{item_id}").as_bytes(),
-    )
-    .to_string()
-}
-
 fn video_codec_of(path: &str) -> &'static str {
     match container_of(path).as_str() {
         "mkv" => "h264",
@@ -426,10 +434,10 @@ fn audio_codec_of(_path: &str) -> &'static str {
     "aac"
 }
 
-fn item_json(it: &DbItem) -> serde_json::Value {
+fn item_json(it: &DbItem, language: &str) -> serde_json::Value {
     json!({
         "Id": it.id,
-        "Name": it.title,
+        "Name": display_name(it, language),
         "Type": jf_type(&it.kind),
         "MediaType": media_type(&it.kind),
         "RunTimeTicks": 0,
@@ -468,8 +476,10 @@ struct ItemsQuery {
 
 async fn items_list(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Query(q): Query<ItemsQuery>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let mut items = load_items(&s.pool).await;
     // filter by include types
     if let Some(types) = &q.include_item_types {
@@ -505,7 +515,10 @@ async fn items_list(
     // if limit 0, treat as all
     let limit = if q.limit.is_none() { total } else { limit };
     let slice: Vec<_> = items.into_iter().skip(start).take(limit).collect();
-    let arr: Vec<serde_json::Value> = slice.iter().map(item_json).collect();
+    let arr: Vec<serde_json::Value> = slice
+        .iter()
+        .map(|item| item_json(item, &language))
+        .collect();
     Json(json!({
         "Items": arr,
         "TotalRecordCount": total,
@@ -515,8 +528,10 @@ async fn items_list(
 
 async fn items_latest(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let limit = q
         .get("Limit")
         .or_else(|| q.get("limit"))
@@ -524,7 +539,7 @@ async fn items_latest(
         .unwrap_or(20);
     let rows = match &s.pool {
         Some(pool) => sqlx::query(
-            "SELECT id, kind, title, year, path, size, mtime FROM media_items ORDER BY updated_at DESC LIMIT ?",
+            "SELECT id, kind, title, year, path, size, mtime, metadata_json FROM media_items ORDER BY updated_at DESC LIMIT ?",
         )
         .bind(limit as i64)
         .fetch_all(pool)
@@ -543,8 +558,9 @@ async fn items_latest(
                 path: r.get("path"),
                 size: r.get("size"),
                 mtime: r.get("mtime"),
+                metadata_json: r.try_get("metadata_json").ok().flatten(),
             };
-            item_json(&item)
+            item_json(&item, &language)
         })
         .collect();
     Json(json!(items))
@@ -610,11 +626,13 @@ async fn shows_upcoming(State(_s): State<JellyfinState>) -> Json<serde_json::Val
 
 async fn item_by_id(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    let language = audio::display_language(&s, &headers).await;
     let items = load_items(&s.pool).await;
     if let Some(it) = items.into_iter().find(|x| x.id == id) {
-        Ok(Json(item_json(&it)))
+        Ok(Json(item_json(&it, &language)))
     } else {
         Err(StatusCode::NOT_FOUND)
     }
@@ -637,8 +655,10 @@ async fn item_download(State(s): State<JellyfinState>, Path(id): Path<String>) -
 
 async fn similar_items(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let items = load_items(&s.pool).await;
     let Some(target) = items.iter().find(|x| x.id == id) else {
         return Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }));
@@ -647,7 +667,7 @@ async fn similar_items(
         .iter()
         .filter(|x| x.id != id && x.kind.eq_ignore_ascii_case(&target.kind))
         .take(24)
-        .map(item_json)
+        .map(|item| item_json(item, &language))
         .collect();
     let total = similar.len();
     Json(json!({ "Items": similar, "TotalRecordCount": total, "StartIndex": 0 }))
@@ -663,28 +683,32 @@ async fn item_images(
 async fn item_media_sources(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Json<serde_json::Value> {
     let items = load_items(&s.pool).await;
     match items.iter().find(|x| x.id == id) {
-        Some(item) => Json(json!([{
-            "Id": media_source_id(&item.id),
-            "Name": item.title,
-            "Path": item.path,
-            "Protocol": "File",
-            "Container": container_of(&item.path),
-            "Size": item.size,
-            "SupportsDirectPlay": true,
-            "SupportsDirectStream": true,
-            "SupportsTranscoding": true,
-        }])),
+        Some(item) => {
+            let preferred = preferred_audio_language(&s, &headers).await;
+            let files = sources::files(s.pool.as_ref(), item).await;
+            let infos = tokio::task::spawn_blocking(move || sources::streams(files, &preferred))
+                .await
+                .unwrap_or_default();
+            let list: Vec<serde_json::Value> = infos
+                .iter()
+                .map(|info| sources::json(item, info, true, ""))
+                .collect();
+            Json(json!(list))
+        }
         None => Json(json!([])),
     }
 }
 
 async fn person_items(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let key = id.trim_start_matches("person-");
     let rows = match &s.pool {
         Some(pool) => {
@@ -699,7 +723,7 @@ async fn person_items(
             };
             match person_id {
                 Some(person_id) => sqlx::query(
-                    "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+                    "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime, m.metadata_json
                      FROM media_items m JOIN item_persons i ON i.item_id = m.id
                      WHERE i.person_id = ? ORDER BY m.title COLLATE NOCASE",
                 )
@@ -712,7 +736,7 @@ async fn person_items(
         }
         None => Vec::new(),
     };
-    let items = rows_to_items(&rows);
+    let items = rows_to_items(&rows, &language);
     let total = items.len();
     Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
@@ -852,11 +876,13 @@ async fn create_playlist(
 
 async fn playlist_items(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let rows = match &s.pool {
         Some(pool) => sqlx::query(
-            "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+            "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime, m.metadata_json
              FROM media_items m JOIN playlist_items p ON p.item_id = m.id
              WHERE p.playlist_id = ? ORDER BY p.position",
         )
@@ -877,8 +903,9 @@ async fn playlist_items(
                 path: r.get("path"),
                 size: r.get("size"),
                 mtime: r.get("mtime"),
+                metadata_json: r.try_get("metadata_json").ok().flatten(),
             };
-            item_json(&item)
+            item_json(&item, &language)
         })
         .collect();
     let total = items.len();
@@ -911,12 +938,14 @@ async fn collections_list(State(s): State<JellyfinState>) -> Json<serde_json::Va
 
 async fn collection_items_list(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let numeric = id.trim_start_matches("collection-").parse::<i64>().ok();
     let rows = match (&s.pool, numeric) {
         (Some(pool), Some(collection_id)) => sqlx::query(
-            "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+            "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime, m.metadata_json
              FROM media_items m JOIN collection_items c ON c.item_id = m.id
              WHERE c.collection_id = ? ORDER BY m.title COLLATE NOCASE",
         )
@@ -937,8 +966,9 @@ async fn collection_items_list(
                 path: r.get("path"),
                 size: r.get("size"),
                 mtime: r.get("mtime"),
+                metadata_json: r.try_get("metadata_json").ok().flatten(),
             };
-            item_json(&item)
+            item_json(&item, &language)
         })
         .collect();
     let total = items.len();
@@ -1070,8 +1100,10 @@ async fn persons_list(State(s): State<JellyfinState>) -> Json<serde_json::Value>
 
 async fn genre_items(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let key = id.trim_start_matches("genre-");
     let rows = match &s.pool {
         Some(pool) => {
@@ -1086,7 +1118,7 @@ async fn genre_items(
             };
             match genre_id {
                 Some(genre_id) => sqlx::query(
-                    "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+                    "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime, m.metadata_json
                      FROM media_items m JOIN item_genres i ON i.item_id = m.id
                      WHERE i.genre_id = ? ORDER BY m.title COLLATE NOCASE",
                 )
@@ -1099,7 +1131,7 @@ async fn genre_items(
         }
         None => Vec::new(),
     };
-    let items = rows_to_items(&rows);
+    let items = rows_to_items(&rows, &language);
     let total = items.len();
     Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
@@ -1224,11 +1256,16 @@ async fn media_folders(State(s): State<JellyfinState>) -> Json<serde_json::Value
 
 async fn user_items(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(_user): Path<String>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let items = load_items(&s.pool).await;
     let total = items.len();
-    let items: Vec<serde_json::Value> = items.iter().map(item_json).collect();
+    let items: Vec<serde_json::Value> = items
+        .iter()
+        .map(|item| item_json(item, &language))
+        .collect();
     Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
@@ -1276,6 +1313,7 @@ struct PlaybackInfoRequest {
 async fn playback_info(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let items = load_items(&s.pool).await;
@@ -1288,47 +1326,26 @@ async fn playback_info(
     };
 
     let psid = play_session_id(&id);
-    let source_id = media_source_id(&it.id);
-    let container = container_of(&it.path);
-    let video_codec = video_codec_of(&it.path);
-    let audio_codec = audio_codec_of(&it.path);
-    let mode = streaming::decide_with_profile(
-        &container,
-        video_codec,
-        audio_codec,
-        req.device_profile.as_ref(),
-    );
-    let direct = mode == Mode::Direct;
-
-    let source = json!({
-        "Id": source_id,
-        "Name": it.title,
-        "Path": it.path,
-        "Protocol": "File",
-        "SupportsDirectPlay": direct,
-        "SupportsDirectStream": true,
-        "SupportsTranscoding": true,
-        "Container": container,
-        "Size": it.size,
-        "RunTimeTicks": 0,
-        "Bitrate": 0,
-        "MediaStreams": [
-            { "Index": 0, "Type": "Video", "Codec": video_codec, "IsDefault": true },
-            { "Index": 1, "Type": "Audio", "Codec": audio_codec, "IsDefault": true, "Language": "eng" }
-        ],
-        "DirectStreamUrl": format!(
-            "/Videos/{}/stream?static=true&mediaSourceId={}",
-            it.id, source_id
-        ),
-        "TranscodingUrl": format!(
-            "/Videos/{}/master.m3u8?MediaSourceId={}&PlaySessionId={}",
-            it.id, source_id, psid
-        ),
-        "TranscodingSubProtocol": "hls",
-        "TranscodeReasons": if direct { json!([]) } else { json!(["ContainerNotSupported"]) },
-    });
+    let preferred = preferred_audio_language(&s, &headers).await;
+    let files = sources::files(s.pool.as_ref(), it).await;
+    let infos = tokio::task::spawn_blocking(move || sources::streams(files, &preferred))
+        .await
+        .unwrap_or_default();
+    let list: Vec<serde_json::Value> = infos
+        .iter()
+        .map(|info| {
+            let path = info.path.to_string_lossy().to_string();
+            let mode = streaming::decide_with_profile(
+                &container_of(&path),
+                video_codec_of(&path),
+                audio_codec_of(&path),
+                req.device_profile.as_ref(),
+            );
+            sources::json(it, info, mode == Mode::Direct, &psid)
+        })
+        .collect();
     Ok(Json(json!({
-        "MediaSources": [source],
+        "MediaSources": list,
         "PlaySessionId": psid,
         "ErrorCode": "NoError",
     })))
@@ -1337,21 +1354,37 @@ async fn playback_info(
 async fn video_stream(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
-    Query(_q): Query<HashMap<String, String>>,
+    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    stream_file(&s.pool, &id, &headers).await
+    let source = media_source_param(&q);
+    stream_file(&s.pool, &id, &headers, source).await
 }
 
 async fn audio_stream(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    stream_file(&s.pool, &id, &headers).await
+    let source = media_source_param(&q);
+    stream_file(&s.pool, &id, &headers, source).await
 }
 
-async fn stream_file(pool: &Option<SqlitePool>, id: &str, headers: &HeaderMap) -> Response {
+/// Clients spell this parameter both ways.
+fn media_source_param(query: &HashMap<String, String>) -> Option<&str> {
+    query
+        .get("MediaSourceId")
+        .or_else(|| query.get("mediaSourceId"))
+        .map(String::as_str)
+}
+
+async fn stream_file(
+    pool: &Option<SqlitePool>,
+    id: &str,
+    headers: &HeaderMap,
+    media_source: Option<&str>,
+) -> Response {
     let range = headers
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok())
@@ -1379,7 +1412,10 @@ async fn stream_file(pool: &Option<SqlitePool>, id: &str, headers: &HeaderMap) -
     }
     let items = load_items(pool).await;
     match find_item(&items, id) {
-        Some(item) => streaming::serve_file(FsPath::new(&item.path), range.as_deref()).await,
+        Some(item) => {
+            let path = sources::resolve(pool.as_ref(), item, media_source).await;
+            streaming::serve_file(&path, range.as_deref()).await
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -1469,16 +1505,23 @@ async fn wait_for_playlist(state: &JellyfinState, id: &str, attempts: u32) -> bo
     transcode_playlist_path(state, id).is_some_and(|p| p.exists())
 }
 
-async fn video_master(State(s): State<JellyfinState>, Path(id): Path<String>) -> Response {
+async fn video_master(
+    State(s): State<JellyfinState>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let items = load_items(&s.pool).await;
     let Some(item) = find_item(&items, &id) else {
         return synthetic_playlist(&id);
     };
-    if !FsPath::new(&item.path).exists() {
+    let path = sources::resolve(s.pool.as_ref(), item, media_source_param(&q)).await;
+    if !path.exists() {
         return synthetic_playlist(&id);
     }
 
-    ensure_transcode_session(&s, item);
+    let mut chosen = item.clone();
+    chosen.path = path.to_string_lossy().to_string();
+    ensure_transcode_session(&s, &chosen);
     if wait_for_playlist(&s, &id, 100).await
         && let Some(playlist) = transcode_playlist_path(&s, &id)
         && let Ok(data) = tokio::fs::read(&playlist).await
@@ -1491,6 +1534,7 @@ async fn video_master(State(s): State<JellyfinState>, Path(id): Path<String>) ->
 async fn video_segment(
     State(s): State<JellyfinState>,
     Path((id, segment)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
     if segment.contains("..") || segment.contains('/') || segment.contains('\\') {
         return StatusCode::NOT_FOUND.into_response();
@@ -1503,20 +1547,11 @@ async fn video_segment(
     let Some(segment_path) = segment_path else {
         return StatusCode::NOT_FOUND.into_response();
     };
-
-    match tokio::fs::read(segment_path).await {
-        Ok(data) => {
-            let content_type = if segment.ends_with(".m3u8") {
-                "application/vnd.apple.mpegurl"
-            } else if segment.ends_with(".mp4") {
-                "video/mp4"
-            } else {
-                "video/iso.segment"
-            };
-            (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], data).into_response()
-        }
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    streaming::serve_file(&segment_path, range.as_deref()).await
 }
 
 #[derive(Deserialize, Default)]
@@ -1588,7 +1623,7 @@ async fn user_playing_items(
     Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
 }
 
-fn rows_to_items(rows: &[sqlx::sqlite::SqliteRow]) -> Vec<serde_json::Value> {
+fn rows_to_items(rows: &[sqlx::sqlite::SqliteRow], language: &str) -> Vec<serde_json::Value> {
     rows.iter()
         .map(|r| {
             let item = DbItem {
@@ -1599,19 +1634,22 @@ fn rows_to_items(rows: &[sqlx::sqlite::SqliteRow]) -> Vec<serde_json::Value> {
                 path: r.get("path"),
                 size: r.get("size"),
                 mtime: r.get("mtime"),
+                metadata_json: r.try_get("metadata_json").ok().flatten(),
             };
-            item_json(&item)
+            item_json(&item, language)
         })
         .collect()
 }
 
 async fn user_resume_items(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(_user): Path<String>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let rows = match &s.pool {
         Some(pool) => sqlx::query(
-            "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime
+            "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime, m.metadata_json
              FROM media_items m JOIN playback_state p ON p.item_id = m.id
              WHERE p.position_seconds > 0 AND p.watched = 0
              ORDER BY p.updated_at DESC LIMIT 50",
@@ -1621,41 +1659,45 @@ async fn user_resume_items(
         .unwrap_or_default(),
         None => Vec::new(),
     };
-    let items = rows_to_items(&rows);
+    let items = rows_to_items(&rows, &language);
     let total = items.len();
     Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
 async fn user_items_latest(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(_user): Path<String>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let rows = match &s.pool {
         Some(pool) => sqlx::query(
-            "SELECT id, kind, title, year, path, size, mtime FROM media_items ORDER BY updated_at DESC LIMIT 20",
+            "SELECT id, kind, title, year, path, size, mtime, metadata_json FROM media_items ORDER BY updated_at DESC LIMIT 20",
         )
         .fetch_all(pool)
         .await
         .unwrap_or_default(),
         None => Vec::new(),
     };
-    Json(json!(rows_to_items(&rows)))
+    Json(json!(rows_to_items(&rows, &language)))
 }
 
 async fn user_latest_items(
     State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
     Path(_user): Path<String>,
 ) -> Json<serde_json::Value> {
+    let language = audio::display_language(&s, &headers).await;
     let rows = match &s.pool {
         Some(pool) => sqlx::query(
-            "SELECT id, kind, title, year, path, size, mtime FROM media_items ORDER BY updated_at DESC LIMIT 20",
+            "SELECT id, kind, title, year, path, size, mtime, metadata_json FROM media_items ORDER BY updated_at DESC LIMIT 20",
         )
         .fetch_all(pool)
         .await
         .unwrap_or_default(),
         None => Vec::new(),
     };
-    let items = rows_to_items(&rows);
+    let items = rows_to_items(&rows, &language);
     let total = items.len();
     Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }

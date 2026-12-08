@@ -20,7 +20,8 @@ pub(crate) async fn scan_imports(
             library.completed.display()
         )));
     }
-    let reports = crate::download::pipeline::import_completed(db_pool(&s)?, &library, None).await;
+    let reports =
+        crate::download::pipeline::import_completed(db_pool(&s)?, &library, None, &[]).await;
     Ok(Json(json!(
         reports
             .iter()
@@ -70,7 +71,7 @@ pub(crate) async fn download_webhook(
     }
     let only = query.get("name").cloned();
     let reports =
-        crate::download::pipeline::import_completed(pool, &library, only.as_deref()).await;
+        crate::download::pipeline::import_completed(pool, &library, only.as_deref(), &[]).await;
     Ok(Json(json!(
         reports
             .iter()
@@ -148,12 +149,20 @@ pub(crate) async fn grab_release(
     release: crate::download::pipeline::Release<'_>,
 ) -> Result<Option<String>, ApiError> {
     let url = release.url.to_string();
+    let required = required_audio(s, &release).await;
     let hash = match &s.db {
         Some(pool) => {
-            crate::download::pipeline::grab(pool, &s.pipeline, client, release, chrono::Utc::now())
-                .await
-                .map_err(ApiError::from)?
-                .1
+            crate::download::pipeline::grab(
+                pool,
+                &s.pipeline,
+                client,
+                release,
+                &required,
+                chrono::Utc::now(),
+            )
+            .await
+            .map_err(ApiError::from)?
+            .1
         }
         None => {
             Some(client.add(release.url).await.map_err(ApiError::from)?).filter(|h| !h.is_empty())
@@ -161,6 +170,44 @@ pub(crate) async fn grab_release(
     };
     tracing::info!(url = %redact_url(&url), hash = ?hash, "grab sent to the download client");
     Ok(hash)
+}
+
+/// Audio languages the grabbed item must really carry, from its quality
+/// profile. Library items read their own profile; request grabs read the
+/// profile the request targets. A bare release search has no requirement.
+async fn required_audio(
+    s: &AppState,
+    release: &crate::download::pipeline::Release<'_>,
+) -> Vec<String> {
+    let Some(pool) = &s.db else {
+        return Vec::new();
+    };
+    let profile: Option<String> = match release.item_id {
+        Some(item_id) => sqlx::query_scalar("SELECT quality_profile FROM media_items WHERE id = ?")
+            .bind(item_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten(),
+        None => match release.request_id {
+            Some(request_id) => {
+                sqlx::query_scalar("SELECT quality_profile_id FROM requests WHERE id = ?")
+                    .bind(request_id)
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => return Vec::new(),
+        },
+    };
+    let Some(profile) = profile.filter(|name| !name.is_empty()) else {
+        return Vec::new();
+    };
+    match crate::domain::quality::resolve_profile(pool, &profile).await {
+        Ok(profile) => profile.required_audio,
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The URL a release is fetched from: its download link, else its magnet.

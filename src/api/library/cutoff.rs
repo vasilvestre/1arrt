@@ -119,7 +119,7 @@ pub(crate) async fn upgrade_item(
             url: &url,
             title: &release.title,
             request_id: None,
-            item_id: None,
+            item_id: Some(id.as_str()),
         };
         if !url.is_empty() && super::grab_release(&s, client.as_ref(), grab).await.is_ok() {
             grabbed = true;
@@ -260,7 +260,7 @@ pub(crate) async fn regrab_item(
         url: &url,
         title: &release.title,
         request_id: None,
-        item_id: None,
+        item_id: Some(id.as_str()),
     };
     match super::grab_release(&s, client.as_ref(), grab).await {
         Ok(hash) => Ok(Json(json!({

@@ -8,7 +8,7 @@ Legend:
 - **Missing**: not implemented.
 - **Blocked**: needs a real device, client, credential, or product decision that this environment cannot supply.
 
-Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Settings > Remote access, which already covered listen/allow-list/proxies/basic auth).
+Last updated: 2026-12-08 (multi-version files; per-user library display language from TMDB translations).
 
 ## Summary
 
@@ -51,6 +51,7 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 | Server branding | Done | Settings > General takes the server name, slogan and login disclaimer; `GET/POST /settings/general` stores them in `settings`; `/System/Info`, `/System/Info/Public`, `/System/Configuration` and `/Branding/Configuration` report them; empty reverts to `onerarrt` + test |
 | Hardware transcoding choice (UI) | Done | `GET/POST /settings/transcode` saved in `settings`, wins over `ONERARRT_ENCODER` / `ONERARRT_VAAPI_DEVICE` + test + e2e |
 | Preferred audio / subtitle language | Done | Picked when a video's tracks arrive (text subtitles first, one restart at most) + unit test |
+| Required audio per quality profile | Done | `required_audio` rejects a release whose name lacks a required language (`missing required audio: <code>`); Latin American Spanish `es-419` and Castilian `es-ES` stay distinct; builtin `bilingual-1080p` needs English and `es-419`; a grab stores the requirement and the import checks the file's real audio tracks with ffprobe, refusing the import (blocklist + re-search) when one is missing + tests |
 | Path per item | Done | `target_path` column + endpoint + test |
 | Quality profile per item | Done | column + endpoint + test |
 | Monitor mode (all/future/first/latest/none) | Done | backend + UI selector + tests |
@@ -158,6 +159,9 @@ Last updated: 2026-12-07 (added `base_url` and `enable_remote_access` to Setting
 |---|---|---|
 | REST endpoints | Done | Jellyfin core items/sessions/playback + `/api/v3` + Seerr with tests; `/System/Info` reports `12.4.0` (override `ONERARRT_JELLYFIN_VERSION`) |
 | WebSocket | Done | `/socket` upgrade + session/scan events + keepalive + test |
+| Audio tracks and per-user default language | Done | `PlaybackInfo` and `MediaSources` report one `MediaStream` per real audio track (ffprobe) and set `DefaultAudioStreamIndex` from the user's `audio_language` player setting, then the file's default track, then the first track + unit tests. The client matrix stays blocked; no real clients on this host |
+| Per-user library display language | Done | TMDB `translations` are stored in `metadata_json` when an item is matched. `GET /api/v1/items`, `/items/latest`, `/items/{id}` and the Jellyfin item lists show the title in the viewer's `metadata_language` player setting, falling back to the original title, then to the `default` row. Exact code first, then the base language (`es-419` -> `es`). Overviews are stored but not yet shown translated |
+| Multi-version files (separate per-language copies) | Done | `media_item_copies` stores extra files of an item; movies group by folder, so a second file in the same folder is a copy, not a second movie. Playback picks the copy whose audio matches the player's preferred language; `MediaSources` lists one source per file, preferred first, each with a stable `MediaSourceId` that streaming and transcoding resolve. Series episodes and music tracks stay one item per file |
 | DLNA | Blocked | direct play per container + ConnectionManager/GetProtocolInfo + tests; transcoding needs a real DLNA client, none on this host |
 | Plugin system (runtime plugins) | Partial | WASM notification formatters loaded from `ONERARRT_PLUGINS_DIR`, assigned per target via `/api/v1/plugins`; metadata/subtitle plugin kinds not implemented. See `docs/interop.md` §4.4, `plugins` feature flag |
 

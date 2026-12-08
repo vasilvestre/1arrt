@@ -484,7 +484,7 @@ mod pipeline {
         let client = FakeClient::default();
         let name = "Some.Show.S01E02.720p.WEB-GRP.mkv";
 
-        let (id, hash) = pipeline::grab(&pool, &events, &client, release(name), t0())
+        let (id, hash) = pipeline::grab(&pool, &events, &client, release(name), &[], t0())
             .await
             .unwrap();
         assert_eq!(hash.as_deref(), Some(HASH), "the client's hash, lowercased");
@@ -536,7 +536,7 @@ mod pipeline {
         let events = pipeline::events();
         let client = FakeClient::default();
         let title = "Movie.2020.1080p-GRP";
-        pipeline::grab(&pool, &events, &client, release(title), t0())
+        pipeline::grab(&pool, &events, &client, release(title), &[], t0())
             .await
             .unwrap();
         *client.torrents.lock().unwrap() = vec![torrent(title, 0.2, QueueState::Downloading)];
@@ -580,7 +580,7 @@ mod pipeline {
         let (_dir, pool, library) = setup().await;
         let events = pipeline::events();
         let client = FakeClient::default();
-        pipeline::grab(&pool, &events, &client, release("Lost.Release"), t0())
+        pipeline::grab(&pool, &events, &client, release("Lost.Release"), &[], t0())
             .await
             .unwrap();
         pipeline::tick(
@@ -606,6 +606,87 @@ mod pipeline {
         assert!(
             client.removed.lock().unwrap().is_empty(),
             "nothing to remove"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_import_missing_a_required_audio_language_is_refused() {
+        let ffmpeg = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false);
+        if !ffmpeg {
+            return;
+        }
+        let (_dir, pool, library) = setup().await;
+        let events = pipeline::events();
+        let client = FakeClient::default();
+        let name = "Movie.2020.1080p.WEB-DL.x264-GRP.mp4";
+        // A real file with a single English track, so the probe has something
+        // to read.
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-metadata:s:a:0",
+                "language=eng",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(library.completed.join(name))
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let required = vec!["en".to_string(), "es-419".to_string()];
+        pipeline::grab(&pool, &events, &client, release(name), &required, t0())
+            .await
+            .unwrap();
+        *client.torrents.lock().unwrap() = vec![torrent(name, 1.0, QueueState::Seeding)];
+        pipeline::tick(
+            &pool,
+            &events,
+            &client,
+            Some(&library),
+            t0() + Duration::minutes(1),
+        )
+        .await
+        .unwrap();
+
+        let (state, error) = state(&pool).await;
+        assert_eq!(state, "failed");
+        assert!(
+            error.unwrap().contains("missing required audio: es-419"),
+            "the refusal names the missing language"
+        );
+        // The refused file stays in the download folder so you can inspect it.
+        assert!(client.removed.lock().unwrap().is_empty());
+        let blocked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM blacklist WHERE title = ?")
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(blocked, 1);
+        assert!(
+            !library.movies.exists(),
+            "nothing is filed when the audio check refuses the file"
         );
     }
 }

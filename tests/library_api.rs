@@ -1220,3 +1220,62 @@ async fn legacy_import_brings_credentials_and_settings() {
         .unwrap();
     assert_eq!(value, "tmdb-key");
 }
+
+#[tokio::test]
+async fn library_titles_follow_the_metadata_language_setting() {
+    let (_directory, pool, app) = app().await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime, metadata_json)
+         VALUES ('m1','Movie','The Thing',1982,'/m/m1.mkv',1,'2026-01-01T00:00:00Z',
+                 '{\"translations\":{\"es-419\":{\"title\":\"La cosa\"}}}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/items")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let list = body_json(response).await;
+    assert_eq!(list[0]["title"], "The Thing");
+
+    sqlx::query(
+        "INSERT INTO user_player_settings (user_id, metadata_language) VALUES ('default','es-419')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/items")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list = body_json(response).await;
+    assert_eq!(list[0]["title"], "La cosa", "{list}");
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/items/m1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let item = body_json(response).await;
+    assert_eq!(item["title"], "La cosa");
+}

@@ -903,6 +903,8 @@ pub(crate) struct PlayerSettings {
     pub auto_hide: bool,
     pub audio_language: String,
     pub subtitle_language: String,
+    /// Language the library lists titles in. Empty means the stored title.
+    pub metadata_language: String,
 }
 
 impl Default for PlayerSettings {
@@ -916,6 +918,7 @@ impl Default for PlayerSettings {
             auto_hide: true,
             audio_language: String::new(),
             subtitle_language: String::new(),
+            metadata_language: String::new(),
         }
     }
 }
@@ -948,6 +951,7 @@ fn from_row(row: &sqlx::sqlite::SqliteRow) -> PlayerSettings {
         auto_hide: row.get::<i64, _>("auto_hide") != 0,
         audio_language: row.get("audio_language"),
         subtitle_language: row.get("subtitle_language"),
+        metadata_language: row.get("metadata_language"),
     }
 }
 
@@ -973,6 +977,7 @@ pub(crate) async fn get_player_settings(
         "auto_hide": settings.auto_hide,
         "audio_language": settings.audio_language,
         "subtitle_language": settings.subtitle_language,
+        "metadata_language": settings.metadata_language,
     })))
 }
 
@@ -986,8 +991,8 @@ pub(crate) async fn save_player_settings(
     sqlx::query(
         "INSERT INTO user_player_settings
             (user_id, quality, speed, resume_behavior, autoplay_next, volume, auto_hide,
-             audio_language, subtitle_language, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+             audio_language, subtitle_language, metadata_language, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
          ON CONFLICT(user_id) DO UPDATE SET
             quality=excluded.quality,
             speed=excluded.speed,
@@ -997,6 +1002,7 @@ pub(crate) async fn save_player_settings(
             auto_hide=excluded.auto_hide,
             audio_language=excluded.audio_language,
             subtitle_language=excluded.subtitle_language,
+            metadata_language=excluded.metadata_language,
             updated_at=datetime('now')",
     )
     .bind(&user)
@@ -1008,6 +1014,7 @@ pub(crate) async fn save_player_settings(
     .bind(i64::from(settings.auto_hide))
     .bind(&settings.audio_language)
     .bind(&settings.subtitle_language)
+    .bind(&settings.metadata_language)
     .execute(pool)
     .await
     .map_err(|error| ApiError::from(Error::Db(error.to_string())))?;

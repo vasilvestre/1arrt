@@ -43,7 +43,7 @@ pub async fn run_with_progress(
         .map(|entry| entry.1)
         .collect();
 
-    for root in cfg.all_roots() {
+    for (kind, root) in cfg.all_roots() {
         if !root.exists() {
             continue;
         }
@@ -82,6 +82,33 @@ pub async fn run_with_progress(
             ) {
                 continue;
             }
+            // Only index finished media: a download client's own in-progress files
+            // (qBittorrent's hashed ".parts", ".!qb", partial ".torrent" sidecars) have
+            // no video or audio extension, so they fall out of this allowlist.
+            if !matches!(
+                ext.as_str(),
+                "mkv"
+                    | "mp4"
+                    | "avi"
+                    | "mov"
+                    | "m4v"
+                    | "ts"
+                    | "wmv"
+                    | "flv"
+                    | "webm"
+                    | "mpg"
+                    | "mpeg"
+                    | "mp3"
+                    | "flac"
+                    | "m4a"
+                    | "ogg"
+                    | "wav"
+                    | "aac"
+                    | "wma"
+                    | "opus"
+            ) {
+                continue;
+            }
 
             let meta = match std::fs::metadata(path) {
                 Ok(m) => m,
@@ -94,15 +121,47 @@ pub async fn run_with_progress(
                 .unwrap_or_else(Utc::now);
             let size = meta.len();
             files_seen += 1;
+            let path_string = path.to_string_lossy().to_string();
+
+            if kind == MediaKind::Movie
+                && let Some(folder) = crate::media::copies::folder_of(path)
+            {
+                let _ = sqlx::query(
+                    "UPDATE media_items SET folder = ? WHERE path = ? AND folder IS NULL",
+                )
+                .bind(folder)
+                .bind(&path_string)
+                .execute(pool)
+                .await;
+            }
+
+            if matches!(kind, MediaKind::Movie | MediaKind::Music)
+                && let Some(title) = sqlx::query("SELECT title FROM media_items WHERE path = ?")
+                    .bind(&path_string)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| Error::Db(e.to_string()))?
+                    .map(|r| r.get::<String, _>("title"))
+            {
+                let guess = crate::media::matching::guess_display_title(&title);
+                let _ = sqlx::query(
+                    "UPDATE media_items SET display_title = ? WHERE path = ? AND display_title IS NULL",
+                )
+                .bind(guess)
+                .bind(&path_string)
+                .execute(pool)
+                .await;
+            }
 
             // incremental: skip if mtime+size unchanged
             let existing: Option<(String, i64)> =
                 sqlx::query("SELECT mtime, size FROM media_items WHERE path = ?")
-                    .bind(path.to_string_lossy().to_string())
+                    .bind(&path_string)
                     .fetch_optional(pool)
                     .await
                     .map_err(|e| Error::Db(e.to_string()))?
-                    .map(|r| (r.get::<String, _>("mtime"), r.get::<i64, _>("size")));
+                    .map(|r| (r.get::<String, _>("mtime"), r.get::<i64, _>("size")))
+                    .or(crate::media::copies::existing(pool, &path_string).await?);
             if let Some((em, es)) = existing
                 && em == mtime.to_rfc3339()
                 && es == size as i64
@@ -110,7 +169,7 @@ pub async fn run_with_progress(
                 continue;
             }
 
-            index_file(pool, path, size, mtime).await?;
+            index_file(pool, path, size, mtime, kind).await?;
             files_changed += 1;
         }
 
@@ -146,19 +205,6 @@ pub async fn run_with_progress(
     Ok(())
 }
 
-fn classify(path: &Path) -> MediaKind {
-    let s = path.to_string_lossy().to_lowercase();
-    if s.contains("/music/") {
-        MediaKind::Music
-    } else if s.contains("/anime/") {
-        MediaKind::Anime
-    } else if s.contains("/tv/") {
-        MediaKind::Series
-    } else {
-        MediaKind::Movie
-    }
-}
-
 /// Record one media file: its library item, its episode row for series, and the
 /// genres and people of a neighbouring NFO. The scan and the importer share it.
 pub async fn index_file(
@@ -166,14 +212,30 @@ pub async fn index_file(
     path: &Path,
     size: u64,
     mtime: chrono::DateTime<Utc>,
+    kind: MediaKind,
 ) -> Result<(), Error> {
-    // determine kind from path heuristics
-    let kind = classify(path);
     let title = path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
     let id = MediaItem::stable_id(&path.to_string_lossy());
+    let folder = (kind == MediaKind::Movie)
+        .then(|| crate::media::copies::folder_of(path))
+        .flatten();
+    // A second movie file in a folder that already holds a movie is another
+    // copy of it, not a second movie: Jellyfin would offer both as sources.
+    if let Some(folder) = &folder
+        && let Some(existing) = crate::media::copies::item_in_folder(pool, folder).await?
+        && sqlx::query_scalar::<_, String>("SELECT path FROM media_items WHERE id = ?")
+            .bind(&existing)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|own| own != path.to_string_lossy())
+    {
+        return crate::media::copies::record(pool, &existing, path, size, mtime).await;
+    }
     let item = MediaItem {
         id,
         kind,
@@ -185,24 +247,33 @@ pub async fn index_file(
         content_hash: None,
         metadata_json: None,
     };
+    // A readable guess, replaced by a provider's own title once `tmdb_match` finds one.
+    // Series and anime keep the raw title here: their shown name comes from the series
+    // folder, not this column, and the episode marker this would strip is still useful.
+    let display_title = matches!(item.kind, MediaKind::Movie | MediaKind::Music)
+        .then(|| crate::media::matching::guess_display_title(&item.title));
 
     sqlx::query(
-        "INSERT INTO media_items (id, kind, title, year, path, size, mtime, content_hash, metadata_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO media_items (id, kind, title, display_title, year, path, size, mtime, content_hash, metadata_json, folder)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(path) DO UPDATE SET
            id=excluded.id, kind=excluded.kind, title=excluded.title, year=excluded.year,
            size=excluded.size, mtime=excluded.mtime, content_hash=excluded.content_hash,
-           metadata_json=COALESCE(excluded.metadata_json, media_items.metadata_json), updated_at=datetime('now')",
+           metadata_json=COALESCE(excluded.metadata_json, media_items.metadata_json),
+           display_title=COALESCE(media_items.display_title, excluded.display_title),
+           folder=COALESCE(media_items.folder, excluded.folder), updated_at=datetime('now')",
     )
     .bind(item.id.to_string())
     .bind(format!("{:?}", item.kind))
     .bind(&item.title)
+    .bind(&display_title)
     .bind(item.year)
     .bind(item.path.to_string_lossy().to_string())
     .bind(item.size as i64)
     .bind(item.mtime.to_rfc3339())
     .bind(&item.content_hash)
     .bind(&item.metadata_json)
+    .bind(&folder)
     .execute(pool)
     .await
     .map_err(|e| Error::Db(e.to_string()))?;

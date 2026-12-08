@@ -52,7 +52,36 @@ async fn item_path(pool: &SqlitePool, id: &str) -> Result<(String, String), ApiE
         .await
         .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
         .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
-    Ok((row.get("path"), row.get("title")))
+    let path: String = row.get("path");
+    let title: String = row.get("title");
+    let Ok(copies) = crate::media::copies::list(pool, id).await else {
+        return Ok((path, title));
+    };
+    if copies.is_empty() {
+        return Ok((path, title));
+    }
+    let mut files = vec![std::path::PathBuf::from(&path)];
+    files.extend(copies.into_iter().map(|copy| copy.path));
+    let preferred = preferred_audio_language(pool).await;
+    let chosen = crate::media::copies::choose(&files, &preferred)
+        .and_then(|index| files.get(index))
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or(path);
+    Ok((chosen, title))
+}
+
+/// The playback language the built-in player starts with. The UI saves its
+/// settings under the `default` user, so that row is the source of truth.
+async fn preferred_audio_language(pool: &SqlitePool) -> String {
+    sqlx::query_scalar::<_, String>(
+        "SELECT audio_language FROM user_player_settings
+         WHERE user_id = 'default' AND audio_language <> ''",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default()
 }
 
 async fn resume_state(state: &AppState, id: &str) -> (f64, bool) {

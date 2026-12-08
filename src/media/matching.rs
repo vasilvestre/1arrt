@@ -208,6 +208,25 @@ pub fn evaluate(query: MatchQuery, candidates: &[SearchCandidate]) -> MatchOutco
     outcome
 }
 
+/// A readable guess at a release's real title, for display before (or in place of) a
+/// provider match: [`normalize_title`]'s cleaned words, title-cased.
+///
+/// This is a heuristic, not a match: it only removes known noise, so a token it does not
+/// recognize (an episode marker, an uncommon tag) still shows up verbatim.
+pub fn guess_display_title(input: &str) -> String {
+    normalize_title(input)
+        .split(' ')
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Lowercase the title and drop punctuation, the year, quality tokens and ids.
 pub fn normalize_title(input: &str) -> String {
     let source = title_source(input);
@@ -472,6 +491,13 @@ fn is_noise_token(token: &str) -> bool {
             | "vision"
             | "subs"
             | "sub"
+            | "subfrench"
+            | "truefrench"
+            | "vostfr"
+            | "vost"
+            | "vff"
+            | "vfq"
+            | "vfi"
             | "multi"
             | "dual"
             | "audio"

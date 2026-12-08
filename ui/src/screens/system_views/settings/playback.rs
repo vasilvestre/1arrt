@@ -136,6 +136,22 @@ pub fn languages(state: &State, kit: &Kit) -> El {
         .child(
             group(
                 kit,
+                "Library titles",
+                "Titles and overviews come from TMDB translations when the item has them.",
+            )
+            .child(chips(
+                kit,
+                "Show titles in",
+                choices(
+                    settings.metadata_language.as_str(),
+                    std::iter::once(("", "Original")).chain(names()),
+                    |s, v| s.player_settings.metadata_language = v.to_string(),
+                ),
+            )),
+        )
+        .child(
+            group(
+                kit,
                 "Subtitles",
                 "Turned on when the file or a downloaded subtitle has this language.",
             )
@@ -164,6 +180,7 @@ pub fn save(state: &mut State) {
         "auto_hide": settings.auto_hide,
         "audio_language": settings.audio_language,
         "subtitle_language": settings.subtitle_language,
+        "metadata_language": settings.metadata_language,
     })
     .to_string();
     crate::client::spawn_post_json("player-settings", body, |state, response| {

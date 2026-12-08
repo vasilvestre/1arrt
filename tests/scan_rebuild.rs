@@ -234,3 +234,51 @@ async fn watch_polling_triggers_scan() {
         .unwrap();
     assert_eq!(count, 1);
 }
+
+#[tokio::test]
+async fn a_second_file_in_a_movie_folder_becomes_a_copy_of_one_item() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("movies");
+    let folder = root.join("Foo (2020)");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("Foo (2020) [Bluray-1080p]-GROUP.mkv"),
+        b"english",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("Foo (2020) [Bluray-1080p]-GROUP 2.mkv"),
+        b"latino",
+    )
+    .unwrap();
+
+    let cfg = Config {
+        bind: "127.0.0.1:8096".into(),
+        roots: Roots {
+            movies: Some(root.clone()),
+            ..Default::default()
+        },
+        database: onerarrt::config::Database {
+            path: dir.path().join("t.db"),
+        },
+        downloads: Default::default(),
+        tmdb_api_key: None,
+        access: None,
+        url_base: String::new(),
+        completed_downloads: None,
+    };
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    media::scan::run(&pool, &cfg, false).await.unwrap();
+
+    let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_items")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(items, 1, "one movie folder is one library entry");
+    let copies: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_item_copies")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(copies, 1, "the second file is a copy of that entry");
+}

@@ -1,7 +1,7 @@
 //! TheTVDB v4 search provider.
 
 use crate::domain::Error;
-use crate::media::metadata::{ExternalIds, SearchCandidate};
+use crate::media::metadata::{ExternalIds, ImageRef, SearchCandidate};
 use std::sync::Mutex;
 
 pub struct TvdbProvider {
@@ -12,21 +12,33 @@ pub struct TvdbProvider {
 }
 
 impl TvdbProvider {
+    /// A client for the given key, against `ONERARRT_TVDB_BASE_URL` when set (a mirror or
+    /// a test double).
+    pub fn new(api_key: impl Into<String>) -> Self {
+        let base_url = std::env::var("ONERARRT_TVDB_BASE_URL")
+            .unwrap_or_else(|_| "https://api4.thetvdb.com".to_string())
+            .trim_end_matches('/')
+            .to_string();
+        Self {
+            base_url,
+            api_key: api_key.into(),
+            token: Mutex::new(None),
+            client: reqwest::Client::new(),
+        }
+    }
+
     pub fn from_env() -> Option<Self> {
         let api_key = std::env::var("ONERARRT_TVDB_API_KEY").ok()?;
         if api_key.trim().is_empty() {
             return None;
         }
-        let base_url = std::env::var("ONERARRT_TVDB_BASE_URL")
-            .unwrap_or_else(|_| "https://api4.thetvdb.com".to_string())
-            .trim_end_matches('/')
-            .to_string();
-        Some(Self {
-            base_url,
-            api_key,
-            token: Mutex::new(None),
-            client: reqwest::Client::new(),
-        })
+        Some(Self::new(api_key))
+    }
+
+    /// Check the key against TVDB's login endpoint, so a mistyped one is refused when
+    /// saved and not on every poster.
+    pub async fn validate(&self) -> Result<(), Error> {
+        self.token().await.map(|_| ())
     }
 
     async fn token(&self) -> Result<String, Error> {
@@ -89,7 +101,11 @@ impl TvdbProvider {
                 original_title: None,
                 year: item["year"].as_str().and_then(|y| y.parse().ok()),
                 overview: item["overview"].as_str().map(str::to_string),
-                poster: None,
+                poster: item["image_url"].as_str().map(|url| ImageRef {
+                    path: None,
+                    url: Some(url.to_string()),
+                    language: None,
+                }),
                 backdrop: None,
                 vote_average: None,
             });

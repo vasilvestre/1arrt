@@ -408,8 +408,9 @@ async fn tmdb_match(state: &AppState, id: &str) -> Result<serde_json::Value, Api
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| json!({}));
-    if meta.get("poster_url").is_none() {
-        let client = tmdb(state)?;
+    // Also re-matches once for metadata cached before display_title existed, so a
+    // provider's clean title is backfilled instead of staying the guessed one.
+    if meta.get("poster_url").is_none() || meta.get("title").is_none() {
         let kind: String = row.get("kind");
         let series = kind.eq_ignore_ascii_case("series") || kind.eq_ignore_ascii_case("anime");
         let name = if series {
@@ -419,25 +420,69 @@ async fn tmdb_match(state: &AppState, id: &str) -> Result<serde_json::Value, Api
         }
         .unwrap_or_else(|| row.get("title"));
         let query = MatchQuery::parse(&name);
-        let found = if series {
-            client.search_series(&query.title, query.year).await?
+
+        let use_tvdb =
+            kind.eq_ignore_ascii_case("anime") && anime_metadata_source(state).await == "tvdb";
+        let best = if use_tvdb {
+            tvdb(state)?
+                .search(&query.title)
+                .await
+                .map_err(|e| ApiError::from(Error::Other(e.to_string())))?
+                .into_iter()
+                .next()
         } else {
-            client.search_movie(&query.title, query.year).await?
+            let client = tmdb(state)?;
+            let found = if series {
+                client.search_series(&query.title, query.year).await?
+            } else {
+                client.search_movie(&query.title, query.year).await?
+            };
+            found.into_iter().next()
         };
-        let best = found.into_iter().next();
+
         meta["tmdb_id"] = json!(best.as_ref().and_then(|c| c.ids.tmdb));
+        meta["tvdb_id"] = json!(best.as_ref().and_then(|c| c.ids.tvdb));
         meta["poster_url"] = json!(
             best.as_ref()
                 .and_then(|c| c.poster.clone())
                 .and_then(|p| p.url)
         );
+        meta["overview"] = json!(best.as_ref().and_then(|c| c.overview.clone()));
+        let display_title = best.as_ref().map(|c| c.title.clone());
+        meta["title"] = json!(display_title);
         meta["backdrop_url"] = json!(best.and_then(|c| c.backdrop).and_then(|p| p.url));
-        sqlx::query("UPDATE media_items SET metadata_json = ? WHERE id = ?")
-            .bind(meta.to_string())
-            .bind(id)
-            .execute(pool)
-            .await
-            .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+
+        // Localized titles cost one extra detail call, cached by the provider,
+        // and only when the item is first displayed.
+        if !use_tvdb && let Some(tmdb_id) = meta["tmdb_id"].as_i64() {
+            let client = tmdb(state)?;
+            let translations = if series {
+                client
+                    .get_series(tmdb_id)
+                    .await
+                    .map(|meta| meta.translations)
+            } else {
+                client
+                    .get_movie(tmdb_id)
+                    .await
+                    .map(|meta| meta.translations)
+            };
+            if let Ok(translations) = translations
+                && !translations.is_empty()
+                && let Ok(value) = serde_json::to_value(&translations)
+            {
+                meta["translations"] = value;
+            }
+        }
+        sqlx::query(
+            "UPDATE media_items SET metadata_json = ?, display_title = COALESCE(?, display_title) WHERE id = ?",
+        )
+        .bind(meta.to_string())
+        .bind(&display_title)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
     }
     Ok(meta)
 }
@@ -466,6 +511,16 @@ pub(crate) async fn item_backdrop(
         Some(url) => fetch_image(url).await,
         None => Err(ApiError::not_found("no backdrop for this item")),
     }
+}
+
+/// `GET /api/v1/items/{id}/overview`: the item's TMDB synopsis, for the detail pages.
+#[cfg(feature = "media")]
+pub(crate) async fn item_overview(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let meta = tmdb_match(&state, &id).await?;
+    Ok(Json(json!({ "overview": meta["overview"].as_str() })))
 }
 
 /// `GET /api/v1/items/{id}/missing-episodes`: episodes TMDB lists for `id`'s series that
@@ -596,8 +651,8 @@ pub(crate) async fn tvdb_search(
     Ok(Json(results))
 }
 
-/// Settings > General > Metadata: whether TMDB is connected and where its key comes from.
-/// The key itself never leaves the server.
+/// Settings > General > Metadata: whether TMDB and TVDB are connected, where TMDB's key
+/// comes from, and which one matches anime. The keys themselves never leave the server.
 pub(crate) async fn get_metadata_settings(
     State(s): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -612,50 +667,125 @@ pub(crate) async fn get_metadata_settings(
         (false, true) => "config",
         (false, false) => "none",
     };
-    Ok(Json(
-        json!({ "tmdb_configured": s.tmdb_configured(), "source": source }),
-    ))
+    Ok(Json(json!({
+        "tmdb_configured": s.tmdb_configured(),
+        "source": source,
+        "tvdb_configured": s.tvdb_configured(),
+        "anime_metadata_source": anime_metadata_source(&s).await,
+    })))
 }
 
 #[derive(Deserialize)]
 pub(crate) struct MetadataSettingsReq {
+    /// Omitted leaves TMDB as it is; `""` disconnects it.
     #[serde(default)]
-    tmdb_api_key: String,
+    tmdb_api_key: Option<String>,
+    /// Omitted leaves TVDB as it is; `""` disconnects it.
+    #[serde(default)]
+    tvdb_api_key: Option<String>,
+    /// "tmdb" or "tvdb": which one matches anime. Omitted keeps the saved value.
+    #[serde(default)]
+    anime_metadata_source: Option<String>,
 }
 
-/// Connect TMDB with a key, checked with TMDB first, or forget the saved key (back to
-/// config.toml or the environment). Applies at once.
+/// The saved choice of provider for anime, "tmdb" by default.
+async fn anime_metadata_source(state: &AppState) -> String {
+    let Ok(pool) = db_pool(state) else {
+        return "tmdb".to_string();
+    };
+    sqlx::query_scalar::<_, String>(
+        "SELECT value FROM settings WHERE key = 'anime_metadata_source'",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| "tmdb".to_string())
+}
+
+/// Connect TMDB and/or TVDB with a key, each checked with its own provider first, or
+/// forget a saved key (back to config.toml or the environment). Applies at once.
 pub(crate) async fn save_metadata_settings(
     State(s): State<AppState>,
     Json(body): Json<MetadataSettingsReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?.clone();
-    let key = body.tmdb_api_key.trim();
-    if key.is_empty() {
-        sqlx::query("DELETE FROM settings WHERE key = 'tmdb_api_key'")
+
+    if let Some(key) = &body.tmdb_api_key {
+        let key = key.trim();
+        if key.is_empty() {
+            sqlx::query("DELETE FROM settings WHERE key = 'tmdb_api_key'")
+                .execute(&pool)
+                .await
+                .map_err(|error| ApiError::from(db_error(error)))?;
+            s.set_tmdb(
+                tmdb_from_key(pool.clone(), config_tmdb_key(s.config.as_ref()))
+                    .map_err(ApiError::from)?,
+            );
+        } else {
+            // Ask TMDB before saving, so a mistyped key is refused here and not on every poster.
+            TmdbProvider::new(key)
+                .map_err(|error| ApiError::bad_request(error.to_string()))?
+                .load_configuration()
+                .await
+                .map_err(|error| {
+                    ApiError::bad_request(format!("TMDB refused this key: {error}"))
+                })?;
+            sqlx::query(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('tmdb_api_key', ?, datetime('now'))
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            )
+            .bind(key)
             .execute(&pool)
             .await
             .map_err(|error| ApiError::from(db_error(error)))?;
-        s.set_tmdb(
-            tmdb_from_key(pool, config_tmdb_key(s.config.as_ref())).map_err(ApiError::from)?,
-        );
-    } else {
-        // Ask TMDB before saving, so a mistyped key is refused here and not on every poster.
-        TmdbProvider::new(key)
-            .map_err(|error| ApiError::bad_request(error.to_string()))?
-            .load_configuration()
+            s.set_tmdb(tmdb_from_key(pool.clone(), Some(key.to_string())).map_err(ApiError::from)?);
+            tracing::info!("TMDB key saved from settings");
+        }
+    }
+
+    if let Some(key) = &body.tvdb_api_key {
+        let key = key.trim();
+        if key.is_empty() {
+            sqlx::query("DELETE FROM settings WHERE key = 'tvdb_api_key'")
+                .execute(&pool)
+                .await
+                .map_err(|error| ApiError::from(db_error(error)))?;
+            s.set_tvdb(None);
+        } else {
+            let provider = crate::media::tvdb::TvdbProvider::new(key);
+            provider.validate().await.map_err(|error| {
+                ApiError::bad_request(format!("TVDB refused this key: {error}"))
+            })?;
+            sqlx::query(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('tvdb_api_key', ?, datetime('now'))
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            )
+            .bind(key)
+            .execute(&pool)
             .await
-            .map_err(|error| ApiError::bad_request(format!("TMDB refused this key: {error}")))?;
+            .map_err(|error| ApiError::from(db_error(error)))?;
+            s.set_tvdb(Some(std::sync::Arc::new(provider)));
+            tracing::info!("TVDB key saved from settings");
+        }
+    }
+
+    if let Some(source) = &body.anime_metadata_source {
+        let source = source.trim();
+        if !matches!(source, "tmdb" | "tvdb") {
+            return Err(ApiError::bad_request(
+                "anime_metadata_source must be \"tmdb\" or \"tvdb\"",
+            ));
+        }
         sqlx::query(
-            "INSERT INTO settings (key, value, updated_at) VALUES ('tmdb_api_key', ?, datetime('now'))
+            "INSERT INTO settings (key, value, updated_at) VALUES ('anime_metadata_source', ?, datetime('now'))
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
         )
-        .bind(key)
+        .bind(source)
         .execute(&pool)
         .await
         .map_err(|error| ApiError::from(db_error(error)))?;
-        s.set_tmdb(tmdb_from_key(pool, Some(key.to_string())).map_err(ApiError::from)?);
-        tracing::info!("TMDB key saved from settings");
     }
+
     get_metadata_settings(State(s)).await
 }

@@ -214,6 +214,10 @@ pub struct QualityProfile {
     pub languages: Vec<String>,
     /// When true, a release without a language tag is rejected.
     pub language_strict: bool,
+    /// Audio languages every release must carry, e.g. `["en", "es-419"]`.
+    /// A release name with no tag for one of them is rejected, and a real file
+    /// is probed after download, so a `MULTi` title that lies does not land.
+    pub required_audio: Vec<String>,
     pub custom_formats: Vec<CustomFormat>,
 }
 
@@ -341,6 +345,19 @@ impl QualityProfile {
             }
         }
 
+        let mut required_audio = Vec::new();
+        for raw in &def.required_audio {
+            let language = normalize_language(raw).ok_or_else(|| {
+                Error::Other(format!(
+                    "{}: unknown required audio language {raw}",
+                    def.name
+                ))
+            })?;
+            if !required_audio.iter().any(|item| item == language) {
+                required_audio.push(language.to_string());
+            }
+        }
+
         let mut custom_formats = Vec::with_capacity(def.custom_formats.len());
         for format in &def.custom_formats {
             custom_formats.push(CustomFormat {
@@ -359,6 +376,7 @@ impl QualityProfile {
             sizes,
             languages,
             language_strict: def.language_strict,
+            required_audio,
             custom_formats,
         })
     }
@@ -394,6 +412,13 @@ impl QualityProfile {
             if self.language_strict && features.languages.is_empty() {
                 return Some("no language tag".to_string());
             }
+        }
+        if let Some(missing) = self
+            .required_audio
+            .iter()
+            .find(|want| !language_satisfies(want, &features.languages))
+        {
+            return Some(format!("missing required audio: {missing}"));
         }
         None
     }
@@ -457,6 +482,10 @@ pub fn rank(profile: &QualityProfile, releases: &[Release]) -> Vec<(Release, Sco
 /// Built-in profiles shipped inside the binary.
 pub const BUILTIN_PROFILES: &[(&str, &str)] = &[
     ("hd-1080p", include_str!("profiles/hd-1080p.toml")),
+    (
+        "bilingual-1080p",
+        include_str!("profiles/bilingual-1080p.toml"),
+    ),
     ("uhd-2160p", include_str!("profiles/uhd-2160p.toml")),
     ("anime", include_str!("profiles/anime.toml")),
 ];
@@ -575,6 +604,8 @@ struct ProfileDef {
     languages: Vec<String>,
     #[serde(default)]
     language_strict: bool,
+    #[serde(default)]
+    required_audio: Vec<String>,
     #[serde(default)]
     custom_formats: Vec<CustomFormatDef>,
 }
@@ -818,7 +849,7 @@ impl Matcher {
             return false;
         }
         if let Some(want) = self.language
-            && !features.languages.contains(&want)
+            && !language_satisfies(want, &features.languages)
         {
             return false;
         }
@@ -1047,6 +1078,18 @@ fn detect_release_group(title: &str) -> Option<String> {
 
 fn detect_languages(lower: &str) -> Vec<&'static str> {
     let mut languages = Vec::new();
+    // The tokenizer splits `es-419` into `es` and `419`, so region tags need a
+    // substring check. A bare `spa`/`spanish` tag cannot tell Latin America
+    // from Spain, so it keeps the generic `es` code.
+    for (tag, code) in [
+        ("es-419", "es-419"),
+        ("es-005", "es-419"),
+        ("es-es", "es-ES"),
+    ] {
+        if lower.contains(tag) && !languages.contains(&code) {
+            languages.push(code);
+        }
+    }
     for token in tokens(lower) {
         let language = match token {
             "multi" | "dual" => "multi",
@@ -1056,6 +1099,8 @@ fn detect_languages(lower: &str) -> Vec<&'static str> {
             "fre" | "fra" | "french" => "fr",
             "ger" | "deu" | "german" => "de",
             "spa" | "spanish" => "es",
+            "lat" | "latino" | "latam" => "es-419",
+            "cast" | "castellano" => "es-ES",
             "rus" | "russian" => "ru",
             "kor" | "korean" => "ko",
             "chi" | "zho" | "chinese" => "zh",
@@ -1147,19 +1192,5 @@ fn normalize_edition(value: &str) -> Option<&'static str> {
     }
 }
 
-fn normalize_language(value: &str) -> Option<&'static str> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "multi" | "multiple" => Some("multi"),
-        "en" | "eng" | "english" => Some("en"),
-        "it" | "ita" | "italian" => Some("it"),
-        "ja" | "jpn" | "japanese" | "jap" => Some("ja"),
-        "fr" | "fre" | "fra" | "french" => Some("fr"),
-        "de" | "ger" | "deu" | "german" => Some("de"),
-        "es" | "spa" | "spanish" => Some("es"),
-        "ru" | "rus" | "russian" => Some("ru"),
-        "ko" | "kor" | "korean" => Some("ko"),
-        "zh" | "chi" | "zho" | "chinese" => Some("zh"),
-        "pt" | "por" | "portuguese" => Some("pt"),
-        _ => None,
-    }
-}
+use crate::domain::languages::normalize as normalize_language;
+pub use crate::domain::languages::{canonical_language, language_satisfies, missing_languages};

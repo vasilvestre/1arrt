@@ -75,12 +75,14 @@ pub struct Library {
 }
 
 /// Send a release to the client and start tracking it. Returns the grab id and
-/// the info hash when one is known.
+/// the info hash when one is known. `required_audio` is remembered on the grab
+/// so the import can check the downloaded file's real tracks.
 pub async fn grab(
     pool: &SqlitePool,
     events: &Events,
     client: &dyn DownloadClient,
     release: Release<'_>,
+    required_audio: &[String],
     now: DateTime<Utc>,
 ) -> Result<(i64, Option<String>), Error> {
     let returned = client.add(release.url).await?;
@@ -95,8 +97,8 @@ pub async fn grab(
     };
     let now = now.to_rfc3339();
     let id = sqlx::query(
-        "INSERT INTO grabs (title, hash, state, progress_at, request_id, item_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO grabs (title, hash, state, progress_at, request_id, item_id, required_audio, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(release.title)
     .bind(&hash)
@@ -104,6 +106,7 @@ pub async fn grab(
     .bind(&now)
     .bind(release.request_id)
     .bind(release.item_id)
+    .bind(required_audio.join(","))
     .bind(&now)
     .bind(&now)
     .execute(pool)
@@ -132,18 +135,25 @@ pub async fn tick(
         .map(|t| (t.hash.to_ascii_lowercase(), t))
         .collect();
     let rows = sqlx::query(
-        "SELECT id, title, hash, progress, progress_at, created_at, request_id
+        "SELECT id, title, hash, progress, progress_at, created_at, request_id, required_audio
          FROM grabs WHERE state IN ('grabbed', 'downloading')",
     )
     .fetch_all(pool)
     .await
     .map_err(|e| Error::Db(e.to_string()))?;
     for row in rows {
+        let required_audio: Vec<String> = row
+            .get::<String, _>("required_audio")
+            .split(',')
+            .filter(|code| !code.is_empty())
+            .map(str::to_string)
+            .collect();
         let grab = Grab {
             id: row.get("id"),
             title: row.get("title"),
             hash: row.get("hash"),
             request_id: row.get("request_id"),
+            required_audio,
         };
         let since = |column: &str| {
             DateTime::parse_from_rfc3339(&row.get::<String, _>(column))
@@ -159,7 +169,9 @@ pub async fn tick(
                 Some(Err(("the download client reports an error", true)))
             }
             Some(t) if t.progress >= 1.0 => match library {
-                Some(library) => Some(Ok(import(pool, library, &t.name).await)),
+                Some(library) => Some(Ok(
+                    import(pool, library, &t.name, &grab.required_audio).await
+                )),
                 None => None, // nowhere to import yet: try again next tick
             },
             Some(t) if t.progress > row.get::<f64, _>("progress") => {
@@ -196,6 +208,7 @@ struct Grab {
     title: String,
     hash: String,
     request_id: Option<i64>,
+    required_audio: Vec<String>,
 }
 
 async fn set(
@@ -256,8 +269,13 @@ async fn fail(
 }
 
 /// Import one finished download (a file or a folder) into the library.
-async fn import(pool: &SqlitePool, library: &Library, name: &str) -> Result<Vec<PathBuf>, String> {
-    let reports = import_completed(pool, library, Some(name)).await;
+async fn import(
+    pool: &SqlitePool,
+    library: &Library,
+    name: &str,
+    required_audio: &[String],
+) -> Result<Vec<PathBuf>, String> {
+    let reports = import_completed(pool, library, Some(name), required_audio).await;
     if reports.is_empty() {
         return Err(format!("no video file in the download '{name}'"));
     }
@@ -277,10 +295,13 @@ async fn import(pool: &SqlitePool, library: &Library, name: &str) -> Result<Vec<
 
 /// Import the video files under the completed-downloads folder, or only those of
 /// the top-level entry `only`, and index each imported file in the library.
+/// `required_audio` is checked against each file's real tracks: a file missing
+/// one of them is refused, so the grab fails and a re-search runs.
 pub async fn import_completed(
     pool: &SqlitePool,
     library: &Library,
     only: Option<&str>,
+    required_audio: &[String],
 ) -> Vec<ImportReport> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&library.completed)
@@ -304,13 +325,22 @@ pub async fn import_completed(
             MediaKind::Series => &library.tv,
             _ => &library.movies,
         };
+        let mode = crate::import::Mode::HardlinkPreferred;
+        if let Some(reason) = missing_audio(&path, required_audio) {
+            let report = ImportReport::refused(&path, mode, reason);
+            if let Err(error) = report.record(pool).await {
+                tracing::warn!(source = %report.source.display(), %error, "failed to record import history");
+            }
+            reports.push(report);
+            continue;
+        }
         let _ = std::fs::create_dir_all(root);
         let request = crate::importer::ImportRequest {
             source: &path,
             root,
             kind,
             metadata: &meta,
-            mode: crate::import::Mode::HardlinkPreferred,
+            mode,
             trash_root: None,
             trash_on_failure: false,
             dry_run: false,
@@ -324,7 +354,9 @@ pub async fn import_completed(
                 .modified()
                 .map(DateTime::<Utc>::from)
                 .unwrap_or_else(|_| Utc::now());
-            if let Err(e) = crate::media::scan::index_file(pool, dest, file.len(), mtime).await {
+            if let Err(e) =
+                crate::media::scan::index_file(pool, dest, file.len(), mtime, kind).await
+            {
                 tracing::warn!(path = %dest.display(), error = %e, "imported file not indexed");
             }
             tracing::info!(source = %path.display(), destination = %dest.display(), "imported");
@@ -332,6 +364,28 @@ pub async fn import_completed(
         reports.push(report);
     }
     reports
+}
+
+/// Why a file cannot enter the library for `required_audio`, when ffprobe can
+/// tell. `None` when the file is fine or ffprobe is unavailable: the check is
+/// best effort, and the release name already went through the profile.
+fn missing_audio(path: &Path, required: &[String]) -> Option<String> {
+    if required.is_empty() {
+        return None;
+    }
+    let have = crate::media::ffprobe::audio_languages(path)?;
+    let missing = crate::domain::quality::missing_languages(required, &have);
+    if missing.is_empty() {
+        return None;
+    }
+    let have = match have.is_empty() {
+        true => "none tagged".to_string(),
+        false => have.join(", "),
+    };
+    Some(format!(
+        "missing required audio: {} (file has: {have})",
+        missing.join(", ")
+    ))
 }
 
 /// Video files at `path`, or anywhere under it when it is a folder (season packs).
@@ -357,7 +411,7 @@ fn collect_videos(path: &Path, out: &mut Vec<PathBuf>) {
 /// The most recent grabs, newest first, for the API and debugging.
 pub async fn recent(pool: &SqlitePool, limit: i64) -> Result<Vec<serde_json::Value>, Error> {
     let rows = sqlx::query(
-        "SELECT id, title, hash, state, progress, error, request_id, created_at, updated_at
+        "SELECT id, title, hash, state, progress, error, request_id, required_audio, created_at, updated_at
          FROM grabs ORDER BY id DESC LIMIT ?",
     )
     .bind(limit)
@@ -375,6 +429,7 @@ pub async fn recent(pool: &SqlitePool, limit: i64) -> Result<Vec<serde_json::Val
                 "progress": r.get::<f64, _>("progress"),
                 "error": r.get::<Option<String>, _>("error"),
                 "request_id": r.get::<Option<i64>, _>("request_id"),
+                "required_audio": r.get::<String, _>("required_audio"),
                 "created_at": r.get::<String, _>("created_at"),
                 "updated_at": r.get::<String, _>("updated_at"),
             })

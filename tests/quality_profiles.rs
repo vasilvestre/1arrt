@@ -58,7 +58,7 @@ fn loads_profiles_from_directory() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/domain/quality/profiles");
     let profiles = QualityProfile::load_dir(dir).unwrap();
     let names: Vec<_> = profiles.iter().map(|item| item.name.as_str()).collect();
-    assert_eq!(names, ["Anime", "HD 1080p", "UHD 2160p"]);
+    assert_eq!(names, ["Anime", "Bilingual 1080p", "HD 1080p", "UHD 2160p"]);
 
     let hd = profiles
         .iter()
@@ -91,8 +91,12 @@ fn loads_profiles_from_directory() {
 #[test]
 fn loads_builtin_profiles() {
     let profiles = builtin_profiles().unwrap();
-    assert_eq!(profiles.len(), 3);
+    assert_eq!(profiles.len(), 4);
     assert_eq!(builtin_profile("anime").unwrap().name, "Anime");
+    assert_eq!(
+        builtin_profile("bilingual-1080p").unwrap().name,
+        "Bilingual 1080p"
+    );
     assert!(builtin_profile("missing").is_err());
 }
 
@@ -219,7 +223,8 @@ fn scores_hd_profile_table() {
             title: "Movie.2020.1080p.BluRay.x264.MULTI",
             size: 8 * GB,
             accepted: true,
-            total: 17,
+            // MULTi counts as English for the `english` custom format (+3).
+            total: 20,
             reason: "",
         },
         Case {
@@ -591,10 +596,10 @@ async fn stores_and_seeds_profiles() {
     assert_eq!(stored_profile_body(&pool, "missing").await.unwrap(), None);
 
     let written = seed_builtin_profiles(&pool).await.unwrap();
-    assert_eq!(written, 3);
+    assert_eq!(written, 4);
     let rows = stored_profiles(&pool).await.unwrap();
     let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
-    assert_eq!(names, ["anime", "hd-1080p", "uhd-2160p"]);
+    assert_eq!(names, ["anime", "bilingual-1080p", "hd-1080p", "uhd-2160p"]);
     assert!(rows.iter().all(|row| row.updated_at.is_some()));
 }
 
@@ -625,4 +630,56 @@ mod basic_ranking {
         assert!(ranked[0].1.rejected.is_none());
         assert_eq!(ranked[0].1.total, 25);
     }
+}
+
+#[test]
+fn bilingual_profile_requires_english_and_latino_audio() {
+    let profile = builtin_profile("bilingual-1080p").expect("bilingual builtin");
+    assert_eq!(profile.required_audio, ["en", "es-419"]);
+
+    for title in [
+        "Movie.2024.1080p.WEB-DL.DDP5.1.H.264-ENG-LATINO",
+        "Movie.2024.MULTi.1080p.WEB-DL.DDP5.1.H.264-GRP",
+        "Movie.2024.1080p.WEB-DL.Latino.ENG-GRP",
+    ] {
+        let value = score(&profile, &release(title, 5 * GB));
+        assert!(value.rejected.is_none(), "{title} -> {value:?}");
+    }
+
+    for (title, reason) in [
+        (
+            "Movie.2024.1080p.WEB-DL.DDP5.1.H.264-GRP",
+            "missing required audio",
+        ),
+        (
+            "Movie.2024.1080p.WEB-DL.Latino-GRP",
+            "missing required audio",
+        ),
+        ("Movie.2024.1080p.WEB-DL.Castellano.ENG-GRP", "not allowed"),
+    ] {
+        let value = score(&profile, &release(title, 5 * GB));
+        assert!(
+            value
+                .rejected
+                .as_deref()
+                .is_some_and(|rejected| rejected.contains(reason)),
+            "{title} -> {value:?}"
+        );
+    }
+}
+
+#[test]
+fn spanish_variants_and_multi_satisfy_languages() {
+    use onerarrt::quality::{canonical_language, language_satisfies, missing_languages};
+
+    assert_eq!(canonical_language("spa"), Some("es"));
+    assert_eq!(canonical_language("es-MX"), Some("es-419"));
+    assert_eq!(canonical_language("es-ES"), Some("es-ES"));
+    assert!(language_satisfies("en", &["multi"]));
+    assert!(language_satisfies("es-419", &["es"]));
+    assert!(!language_satisfies("es-419", &["es-ES"]));
+    assert_eq!(
+        missing_languages(&["en".to_string(), "es-419".to_string()], &["en", "es-ES"]),
+        vec!["es-419".to_string()]
+    );
 }

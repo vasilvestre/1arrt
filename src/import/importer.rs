@@ -138,6 +138,12 @@ impl ImportReport {
         self
     }
 
+    /// A file refused before any move, e.g. a download whose real audio tracks
+    /// do not match the profile.
+    pub fn refused(source: &Path, mode: Mode, reason: impl Into<String>) -> Self {
+        Self::new(source, mode, ImportStatus::Failed).with_reason(reason)
+    }
+
     /// Append this report to the `imports` history table.
     pub async fn record(&self, pool: &sqlx::SqlitePool) -> Result<i64, Error> {
         crate::import::record_import(

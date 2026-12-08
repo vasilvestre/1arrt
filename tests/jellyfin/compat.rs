@@ -1497,3 +1497,232 @@ async fn dlna_browse_uses_item_container_profile() {
     assert!(xml.contains("AVC_MP4_HD"), "{xml}");
     assert!(xml.contains("/api/v1/items/d2/stream"), "{xml}");
 }
+
+#[tokio::test]
+async fn playback_info_reports_real_audio_tracks_and_preferred_default() {
+    let ok = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    if !ok {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let video = dir.path().join("dual.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=1",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-metadata:s:a:0",
+            "language=eng",
+            "-metadata:s:a:1",
+            "language=spa",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+        ])
+        .arg(&video)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    let path = video.to_string_lossy().to_string();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('dual','Movie','Dual',2024,?,10,'2026-01-01T00:00:00Z')",
+    )
+    .bind(&path)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO user_player_settings (user_id, audio_language) VALUES ('default', 'es-419')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let app = jellyfin::router_with_pool(pool.clone());
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/Items/dual/PlaybackInfo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    let streams = v["MediaSources"][0]["MediaStreams"].as_array().unwrap();
+    assert_eq!(streams.len(), 3, "{v}");
+    assert_eq!(streams[1]["Language"], "eng");
+    assert_eq!(streams[2]["Language"], "spa");
+    assert_eq!(v["MediaSources"][0]["DefaultAudioStreamIndex"], 2, "{v}");
+    assert_eq!(streams[2]["IsDefault"], true);
+
+    sqlx::query("DELETE FROM user_player_settings")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = jellyfin::router_with_pool(pool.clone());
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/Items/dual/PlaybackInfo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let v = body_json(res).await;
+    assert_eq!(v["MediaSources"][0]["DefaultAudioStreamIndex"], 1, "{v}");
+}
+
+#[tokio::test]
+async fn media_sources_list_every_copy_with_the_preferred_one_first() {
+    let ok = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    if !ok {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let make = |name: &str, language: &str| {
+        let path = dir.path().join(name);
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x240:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-metadata:s:a:0",
+                &format!("language={language}"),
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        path.to_string_lossy().to_string()
+    };
+    let english = make("english.mp4", "eng");
+    let latino = make("latino.mp4", "spa");
+
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('two','Movie','Two',2024,?,10,'2026-01-01T00:00:00Z')",
+    )
+    .bind(&english)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO media_item_copies (path, item_id, size, mtime) VALUES (?, 'two', 10, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&latino)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO user_player_settings (user_id, audio_language) VALUES ('default', 'es-419')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let app = jellyfin::router_with_pool(pool.clone());
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/Items/two/MediaSources")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    let sources = v.as_array().unwrap();
+    assert_eq!(sources.len(), 2, "{v}");
+    assert_eq!(
+        sources[0]["Path"], latino,
+        "the preferred language comes first"
+    );
+    assert_eq!(sources[0]["MediaStreams"][1]["Language"], "spa");
+    assert_eq!(sources[1]["Path"], english);
+}
+
+#[tokio::test]
+async fn item_names_follow_the_users_metadata_language() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime, metadata_json)
+         VALUES ('loc1','Movie','The Thing',1982,'/tmp/loc1.mp4',10,'2026-01-01T00:00:00Z',
+                 '{\"translations\":{\"es-419\":{\"title\":\"La cosa\"}}}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO user_player_settings (user_id, metadata_language) VALUES ('default','es-419')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = jellyfin::router_with_pool(pool);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/Items?IncludeItemTypes=Movie")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = body_json(res).await;
+    assert_eq!(body["Items"][0]["Name"], "La cosa");
+}

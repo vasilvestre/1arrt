@@ -23,6 +23,7 @@ Goal: one Rust process replaces Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Overse
 - RSS sync every N minutes.
 - Quality profiles: allowed qualities, upgrade until, cutoff.
 - Custom formats with scores, regex, source, resolution, codec, HDR, language, release group, edition.
+- Required audio per profile: reject a release whose name lacks it, then check the file's real audio tracks at import (for example English plus Latin American Spanish).
 - Release profiles and preferred words.
 - Delay profiles (wait before grabbing).
 - Restrictions: required/ignored terms, size bounds, indexer flags.
@@ -96,7 +97,9 @@ Goal: one Rust process replaces Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Overse
 - Hardware transcode: VAAPI, QSV, NVENC/NVDEC, VideoToolbox, AMF.
 - Remote GPU dispatch (optional, `rrffmpeg` feature): build with `--features rrffmpeg` and set `ONERARRT_FFMPEG=rrffmpeg`. Every transcode and encoder probe then goes through [rrffmpeg](https://github.com/vasilvestre/rrffmpeg), which runs the job on a worker over SSH. rrffmpeg's own config holds the worker list, capabilities and path maps.
 - Software fallback, tone mapping, subtitle burn-in.
-- Track selection: audio, subtitle, quality, bitrate.
+- Track selection: audio, subtitle, quality, bitrate. Each real audio track is reported as a Jellyfin stream, and the user's preferred language picks the default one.
+- Library titles in each user's language: TMDB translations are stored with each match, and list and detail views show the title in the viewer's metadata language, falling back to the original title.
+- Multi-version movies: a second file in the same movie folder (another language, another cut) is another copy of the same entry, not a second movie. Playback and Jellyfin sources pick the copy matching the preferred language.
 - Resume, watched state, favorites, playlists.
 - Sessions and remote control.
 - Sync/download for offline.

@@ -264,6 +264,10 @@ pub(crate) async fn capabilities(State(s): State<AppState>) -> Json<serde_json::
     let tmdb_configured = s.tmdb_configured();
     #[cfg(not(feature = "media"))]
     let tmdb_configured = false;
+    #[cfg(feature = "media")]
+    let tvdb_configured = s.tvdb_configured();
+    #[cfg(not(feature = "media"))]
+    let tvdb_configured = false;
     // The UI reads `capabilities` to hide screens the build does not serve.
     // Keep it in step with the routes registered in `api::router_with_state`.
     Json(serde_json::json!({
@@ -277,6 +281,7 @@ pub(crate) async fn capabilities(State(s): State<AppState>) -> Json<serde_json::
             "webhooks_in": crate::features::enabled(crate::features::WEBHOOKS_IN),
         },
         "tmdb_configured": tmdb_configured,
+        "tvdb_configured": tvdb_configured,
         "download_client_configured": download_client_configured,
         "completed_downloads": s.completed_downloads.lock().unwrap().clone(),
         "url_base": s.url(""),
@@ -605,13 +610,18 @@ pub(crate) async fn events(
         .keep_alive(axum::response::sse::KeepAlive::default())
 }
 
-pub(crate) fn items_json(rows: &[sqlx::sqlite::SqliteRow]) -> serde_json::Value {
+pub(crate) fn items_json(rows: &[sqlx::sqlite::SqliteRow], language: &str) -> serde_json::Value {
     json!(
         rows.iter()
             .map(|r| json!({
                 "id": r.get::<String, _>("id"),
                 "kind": r.get::<String, _>("kind"),
-                "title": r.get::<String, _>("title"),
+                "title": r
+                    .try_get::<Option<String>, _>("metadata_json")
+                    .ok()
+                    .flatten()
+                    .and_then(|meta| crate::domain::languages::localized_title(&meta, language))
+                    .unwrap_or_else(|| r.get("title")),
                 "year": r.try_get::<i64, _>("year").ok(),
                 "path": r.get::<String, _>("path"),
                 "size": r.get::<i64, _>("size"),
