@@ -81,6 +81,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check
+      - name: Install ffmpeg
+        # Media tests build fixtures with ffmpeg and skip when it is missing.
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: ./check.sh
 
   web:
@@ -304,6 +307,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-${{ matrix.abi }}
+      - uses: actions/setup-java@v4
+        with:
+          # kotlinc 2.1.0 cannot parse the Java 25 that the runner ships by default.
+          distribution: temurin
+          java-version: "21"
       - name: Install kotlinc
         env:
           KOTLIN_VERSION: "2.1.0"

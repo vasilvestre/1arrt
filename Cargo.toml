@@ -10,7 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 # server deps pinned here for reuse
 axum = { version = "0.8", features = ["macros"] }
-tokio = { version = "1", features = ["full", "taskdump"] }
+tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros", "migrate", "chrono", "uuid"] }
