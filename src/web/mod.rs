@@ -24,6 +24,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
 
 #[derive(RustEmbed)]
 #[folder = "assets/"]
@@ -389,6 +391,20 @@ pub fn router_with_access(
             proxy_auth,
         ))
         .layer(middleware::from_fn_with_state(access, access::middleware))
+        .layer(compression())
+}
+
+/// Compress text the browser has to download, never media. A 13 MB wasm bundle is
+/// about 4 MB gzipped; a video segment is already compressed.
+fn compression() -> CompressionLayer<impl Predicate> {
+    CompressionLayer::new().compress_when(
+        SizeAbove::new(1024)
+            .and(NotForContentType::GRPC)
+            .and(NotForContentType::IMAGES)
+            .and(NotForContentType::SSE)
+            .and(NotForContentType::new("video/"))
+            .and(NotForContentType::new("audio/")),
+    )
 }
 
 pub async fn serve(cfg: Config) -> anyhow::Result<()> {
@@ -768,25 +784,47 @@ async fn request_id(request: Request, next: Next) -> Response {
     response
 }
 
-async fn static_handler(uri: axum::http::Uri) -> Response {
+async fn static_handler(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-    match Assets::get(path) {
-        Some(content) => {
-            let mime = mime_guess(path);
-            (
-                [
-                    (header::CONTENT_TYPE, mime),
-                    // The UI is rebuilt with the server binary. Revalidate so a reload picks
-                    // up a fresh wasm instead of the browser's cached copy.
-                    (header::CACHE_CONTROL, "no-cache"),
-                ],
-                content.data.to_vec(),
-            )
-                .into_response()
-        }
-        None => StatusCode::NOT_FOUND.into_response(),
+    let Some(content) = Assets::get(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let etag = format!("\"{}\"", hex(&content.metadata.sha256_hash()));
+    let fresh = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| etag_matches(value, &etag));
+    // The UI is rebuilt with the server binary. `no-cache` makes the browser ask on
+    // every load, and the ETag turns that ask into a 304 instead of a 13 MB download.
+    let mut response = if fresh {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        (
+            [(header::CONTENT_TYPE, mime_guess(path))],
+            content.data.to_vec(),
+        )
+            .into_response()
+    };
+    let out = response.headers_mut();
+    if let Ok(value) = header::HeaderValue::from_str(&etag) {
+        out.insert(header::ETAG, value);
     }
+    out.insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+    response
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// An `If-None-Match` value matches when one of its entries equals the ETag, or is `*`.
+fn etag_matches(header: &str, etag: &str) -> bool {
+    header.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        let candidate = candidate.strip_prefix("W/").unwrap_or(candidate);
+        candidate == "*" || candidate == etag
+    })
 }
 
 fn mime_guess(path: &str) -> &'static str {
@@ -838,6 +876,94 @@ mod tests {
         );
         assert_eq!(status("/healthz").await.0, 404);
         assert_eq!(status("/onerarrtx/healthz").await.0, 404);
+    }
+
+    #[tokio::test]
+    async fn static_assets_revalidate_with_an_etag() {
+        use tower::ServiceExt;
+        let app = Router::new().fallback(get(static_handler));
+        let get = |path: &'static str, etag: Option<String>| {
+            let app = app.clone();
+            async move {
+                let mut request = Request::get(path);
+                if let Some(etag) = etag {
+                    request = request.header(header::IF_NONE_MATCH, etag);
+                }
+                app.oneshot(request.body(axum::body::Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let response = get("/app.js", None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .expect("static asset carries an etag")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+
+        let cached = get("/app.js", Some(etag)).await;
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+
+        let stale = get("/app.js", Some("\"nope\"".to_string())).await;
+        assert_eq!(stale.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn an_etag_header_matches_weak_and_listed_values() {
+        assert!(etag_matches("\"abc\"", "\"abc\""));
+        assert!(etag_matches("W/\"abc\"", "\"abc\""));
+        assert!(etag_matches("\"zzz\", \"abc\"", "\"abc\""));
+        assert!(etag_matches("*", "\"abc\""));
+        assert!(!etag_matches("\"abd\"", "\"abc\""));
+    }
+
+    #[tokio::test]
+    async fn text_assets_are_compressed_and_media_is_not() {
+        use tower::ServiceExt;
+        let app = Router::new()
+            .fallback(get(static_handler))
+            .layer(compression());
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/app.js")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let encoding = response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        assert_eq!(encoding.as_deref(), Some("gzip"));
+
+        let plain = app
+            .oneshot(
+                Request::get("/app.js")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            plain.headers().get(header::CONTENT_ENCODING).is_none(),
+            "no accept-encoding means no compression"
+        );
     }
 
     #[test]

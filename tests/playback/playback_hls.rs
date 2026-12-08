@@ -649,3 +649,21 @@ async fn hls_playlist_returns_the_session_for_its_quality() {
     service.session_stop(&low);
     service.session_stop(&high);
 }
+
+#[test]
+fn cleanup_keeps_the_subtitle_cache_and_drops_work_dirs() {
+    let base = tempfile::TempDir::new().unwrap();
+    let work = base.path().join("session-1");
+    let subtitles = base.path().join("subtitles");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&subtitles).unwrap();
+    std::fs::write(subtitles.join("keep.vtt"), "WEBVTT").unwrap();
+
+    streaming::cleanup_stale_dirs(base.path().to_path_buf());
+
+    assert!(!work.exists(), "a stale transcode dir is removed");
+    assert!(
+        subtitles.join("keep.vtt").exists(),
+        "converted subtitles survive a restart"
+    );
+}

@@ -925,14 +925,17 @@ pub fn transcode_base() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(DEFAULT_TRANSCODE_BASE))
 }
 
-/// Remove every leftover work dir under `base`, leaving the base itself.
+/// Remove every leftover work dir under `base`, leaving the base itself and the
+/// `subtitles` dir. Converted WebVTT files survive a restart; they re-check the
+/// source mtime when read.
 pub fn cleanup_stale_dirs(base: PathBuf) {
     let Ok(entries) = std::fs::read_dir(&base) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let keep = path.file_name().is_some_and(|name| name == "subtitles");
+        if path.is_dir() && !keep {
             let _ = std::fs::remove_dir_all(&path);
         }
     }

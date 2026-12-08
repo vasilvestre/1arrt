@@ -337,11 +337,25 @@ pub(crate) async fn image_proxy(
     fetch_image(url).await
 }
 
+/// One client for every proxied image, so connections are reused and a slow TMDB
+/// edge cannot pin a handler forever.
+fn image_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// Fetch an image and serve it with a long cache lifetime: TMDB image URLs never change.
 async fn fetch_image(url: &str) -> Result<Response, ApiError> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|e| ApiError::bad_request(format!("invalid image url: {e}")))?;
-    let resp = reqwest::get(parsed)
+    let resp = image_client()
+        .get(parsed)
+        .send()
         .await
         .map_err(|e| ApiError::from(Error::Other(format!("image fetch failed: {e}"))))?;
     if !resp.status().is_success() {
