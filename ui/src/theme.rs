@@ -44,9 +44,8 @@ pub mod tokens {
 }
 
 /// Known color schemes a user can pick in Settings > General: name, background,
-/// foreground and accent as hex. `Default` keeps `rune-kit`'s own tuned neutral dark
-/// kit instead of deriving one from three colors; the rest are well-known editor dark
-/// themes, built with [`Kit::from_palette_focus`].
+/// foreground and accent as hex. Every scheme derives its kit with
+/// [`Kit::from_palette_focus`], including `Default`, which is this app's own navy palette.
 const SCHEMES: [(&str, &str, &str, &str); 8] = [
     ("Default", "#0B0F1B", "#E6E8F5", "#7C5CFF"),
     ("Darcula", "#2B2B2B", "#A9B7C6", "#CC7832"),
@@ -92,10 +91,10 @@ pub const DEFAULT_MODE: &str = "full";
 /// Resolve the kit for `theme` (a name from [`THEMES`], falling back to
 /// [`DEFAULT_THEME`] when unknown) in `dark` or light appearance.
 ///
-/// `Default` is `rune-kit`'s own tuned neutral kit for either appearance. A named
-/// scheme is authored dark; its light counterpart keeps each color's hue but
-/// [`retone`]s it toward a light page, dark ink and a legible accent, rather than
-/// reusing the dark seed's colors as-is (see [`LIGHT_BG_L`] and friends).
+/// `Default` is this app's navy page with a violet accent. A named scheme is authored
+/// dark; its light counterpart keeps each color's hue but [`retone`]s it toward a light
+/// page, dark ink and a legible accent, rather than reusing the dark seed's colors as-is
+/// (see [`LIGHT_BG_L`] and friends).
 pub fn kit(theme: &str, dark: bool) -> Kit {
     let (_name, bg, fg, accent) = SCHEMES
         .iter()
@@ -115,26 +114,31 @@ pub fn kit(theme: &str, dark: bool) -> Kit {
         }
     };
     let mut kit = Kit::from_palette_focus(seed, PaletteFocus::Accent);
-    // Selected sidebar rows and pressed controls paint `c.pressed`; tint it with the accent
-    // so "selected" reads as the app's colour instead of one more gray.
-    kit.c.pressed = rune_kit::over(with_alpha(kit.c.bg_accent, 0.22), kit.c.layer_01);
     // Primary buttons, selected filter chips and the selected tab paint `bg_contrast` and
     // `bg_icon_button_contrast`, which the palette sets to the ink colour. On a dark page that
-    // makes them the brightest pixels on the screen; paint them with the accent instead.
-    let solid = solid_accent(kit.c.bg_accent);
+    // makes them the brightest pixels on the screen, so they take a darkened accent instead.
+    // `bg_accent` itself is also a fill (accent badges, switch and radio tracks) and is paired
+    // with `text_contrast`, so it moves to the same darkened accent and keeps white ink legible.
+    let vivid = kit.c.bg_accent;
+    let solid = solid_accent(vivid);
+    kit.c.bg_accent = solid;
     kit.c.bg_contrast = solid;
     kit.c.bg_icon_button_contrast = solid;
     kit.c.text_contrast = Color::WHITE;
     kit.c.icon_contrast = Color::WHITE;
     kit.c.submit_fg = Color::WHITE;
+    kit.c.submit_icon = Color::WHITE;
+    // Selected sidebar rows and pressed controls paint `c.pressed`; tint it with the bright
+    // accent so "selected" stays vivid against the darkened fills.
+    kit.c.pressed = rune_kit::over(with_alpha(vivid, 0.22), kit.c.layer_01);
     kit
 }
 
-/// `accent` darkened until white ink on it clears 4.5:1, so accent-filled buttons stay legible
-/// whatever hue a scheme picks.
+/// `accent` darkened until white ink on it clears 4.5:1 with room for the 20 % sheen the kit
+/// paints on top of filled buttons, whatever hue a scheme picks.
 fn solid_accent(accent: Color) -> Color {
     let [mut l, a, b, alpha] = accent.to_oklab();
-    while l > 0.0 && Color::from_oklab([l, a, b, alpha]).luminance() > 0.18 {
+    while l > 0.0 && Color::from_oklab([l, a, b, alpha]).luminance() > 0.12 {
         l -= 0.02;
     }
     Color::from_oklab([l, a, b, alpha])
@@ -169,7 +173,10 @@ mod tests {
     #[test]
     fn named_schemes_pick_up_their_accent() {
         let kit = kit("Dracula", true);
-        assert_eq!(kit.c.bg_accent, hex("#BD93F9").unwrap());
+        // The accent text and icons keep the scheme's own hue; accent *fills* are darkened
+        // so white ink stays readable on them.
+        assert_eq!(kit.c.text_accent, hex("#BD93F9").unwrap());
+        assert!(kit.c.bg_accent.luminance() < kit.c.text_accent.luminance());
     }
 
     #[test]
@@ -198,7 +205,11 @@ mod tests {
         // A navy page, not the neutral shortcut's flat gray.
         assert!(dark.c.bg_base.luminance() < 0.10);
         assert!(dark.c.bg_base.b > dark.c.bg_base.r, "page leans blue");
-        assert_eq!(dark.c.bg_accent, hex("#7C5CFF").unwrap());
+        assert_eq!(dark.c.text_accent, hex("#7C5CFF").unwrap());
+        assert!(
+            dark.c.bg_accent.luminance() < dark.c.text_accent.luminance(),
+            "accent fills are darkened for white ink"
+        );
         // Derived elevation: the layers must step away from the page.
         assert_ne!(dark.c.layer_01, dark.c.bg_base);
         let light = kit(DEFAULT_THEME, false);
@@ -211,19 +222,29 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// Accent-filled actions carry white ink, so every scheme must stay readable on them in
-    /// both modes. This is the guardrail for recolouring `bg_contrast` away from the ink.
+    /// Accent-filled controls carry white ink, and `bg_accent` is a fill too (accent badges,
+    /// switch and radio tracks), so every scheme must keep white readable on both in both
+    /// modes, and the fill must stay visible against its own page.
     #[test]
-    fn accent_filled_actions_keep_white_ink_legible() {
+    fn accent_filled_controls_keep_white_ink_legible() {
         for (name, ..) in SCHEMES {
             for dark in [true, false] {
                 let k = kit(name, dark);
-                for (fill, ink) in [
-                    (k.c.bg_contrast, k.c.text_contrast),
-                    (k.c.bg_icon_button_contrast, k.c.submit_fg),
+                for (what, fill) in [
+                    ("bg_contrast", k.c.bg_contrast),
+                    ("bg_icon_button_contrast", k.c.bg_icon_button_contrast),
+                    ("bg_accent", k.c.bg_accent),
                 ] {
-                    let ratio = contrast(fill, ink);
-                    assert!(ratio >= 4.5, "{name} dark={dark}: {ratio:.2}:1");
+                    let on_white = contrast(fill, Color::WHITE);
+                    assert!(
+                        on_white >= 4.5,
+                        "{name} dark={dark} {what}: {on_white:.2}:1"
+                    );
+                    let lum = fill.luminance();
+                    assert!(
+                        lum <= 0.13,
+                        "{name} dark={dark} {what}: luminance {lum:.3} is too light for white ink"
+                    );
                 }
             }
         }

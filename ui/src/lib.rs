@@ -1242,10 +1242,11 @@ fn watch_toolbar(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
         catalog::KINDS
             .iter()
             .position(|kind| *kind == state.library_filter)
-            .map_or(0, |index| index + 1)
+            .map_or(1, |index| index + 1)
     };
     let kinds = SegmentedControl::new(&labels, Some(selected))
         .fit()
+        .label("Watch sections")
         .on_pick(|s: &mut State, index, _| {
             if index == 0 {
                 s.screen = Screen::Home;
@@ -1267,7 +1268,7 @@ fn watch_toolbar(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
             .on_press(|s: &mut State| s.screen = Screen::Discover)
             .build(kit),
     );
-    bar_with_edge(kit, bar.build(kit))
+    bar_with_edge(kit, bar.build(kit).label("Watch toolbar"))
 }
 
 /// A toolbar band sitting on the page rather than in it: one elevation step up, closed by a
@@ -1298,7 +1299,10 @@ fn account_menu(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
         menu = menu.item(
             MenuItem::new(name)
                 .checked(state.ui_layout == name)
-                .on_select(move |s: &mut State| s.ui_layout = name.to_string()),
+                .on_select(move |s: &mut State| {
+                    s.ui_layout = name.to_string();
+                    s.profile_open = false;
+                }),
         );
     }
     menu = menu.separator().group_label("Appearance");
@@ -1306,14 +1310,20 @@ fn account_menu(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
         menu = menu.item(
             MenuItem::new(label)
                 .checked(state.ui_dark == dark)
-                .on_select(move |s: &mut State| s.ui_dark = dark),
+                .on_select(move |s: &mut State| {
+                    s.ui_dark = dark;
+                    s.profile_open = false;
+                }),
         );
     }
     menu.separator()
         .item(
             MenuItem::new("Settings")
                 .icon(&icons::SLIDERS)
-                .on_select(|s: &mut State| s.screen = Screen::Settings),
+                .on_select(|s: &mut State| {
+                    s.screen = Screen::Settings;
+                    s.profile_open = false;
+                }),
         )
         .build(kit, layer)
 }
@@ -1335,7 +1345,7 @@ fn manage_toolbar(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
         .center(search)
         .trailing(account_menu(kit, state, layer))
         .build(kit);
-    bar_with_edge(kit, bar)
+    bar_with_edge(kit, bar.label("Manage toolbar"))
 }
 
 /// The admin sidebar: rune-kit's own furniture, so groups, icons, the active row and
@@ -1386,7 +1396,7 @@ fn sidebar_brand(kit: &Kit) -> El {
         .w_full()
         .items_center()
         .gap(8.0)
-        .child(icon(&icons::PLAY, 16.0).color(kit.c.bg_accent))
+        .child(icon(&icons::PLAY, 16.0).color(kit.c.text_accent))
         .child(
             text("onerarrt".to_string())
                 .font(kit.ty.body_medium)
@@ -1425,7 +1435,7 @@ fn nav_icon(screen: Screen) -> &'static rune::Icon {
 }
 
 /// Nav groups for the Manage sidebar. Watch has no sidebar of its own: see
-/// [`watch_navbar`].
+/// [`watch_toolbar`].
 fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 3] {
     [
         (

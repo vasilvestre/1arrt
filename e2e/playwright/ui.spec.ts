@@ -1,9 +1,9 @@
 import { expect, test } from "./fixtures.ts";
-import { base, boot, changed, clickNav, deepLink, items, MAIN, NAV, POSTER, type Screen, settle, shot, stable } from "./lib.ts";
+import { base, boot, changed, clickNav, deepLink, items, MAIN, NAV, POSTER, type Screen, settle, shot, stable, WATCH_KEYS as WATCH_KEYS_FOR_TEST } from "./lib.ts";
 
 const away = (page: import("@playwright/test").Page) => page.mouse.move(900, 700); // park the pointer: no hover paint
 
-const SCREENS = Object.keys(NAV).filter((s) => s !== "Login") as Screen[];
+const SCREENS = [...Object.keys(NAV), ...Object.keys(WATCH_KEYS_FOR_TEST)].filter((s) => s !== "Login") as Screen[];
 
 test("boots clean and fetches what the shell needs", async ({ page }) => {
   const seen: string[] = [];
