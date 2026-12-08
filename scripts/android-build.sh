@@ -97,7 +97,7 @@ SO_PATH="$ROOT/target/$TARGET/$PROFILE/lib${LIB_STEM}.so"
 
 OUT="$ROOT/target/android/$PKG/$ABI"
 rm -rf "$OUT"
-mkdir -p "$OUT/apk/lib/$ABI"
+mkdir -p "$OUT/apk/lib/$ABI" "$OUT/dex"
 
 echo "Compiling Kotlin host (dev.rune)..."
 kotlinc -cp "$ANDROID_JAR" -jvm-target 11 -d "$OUT/classes.jar" "$KOTLIN_SRC"/*.kt

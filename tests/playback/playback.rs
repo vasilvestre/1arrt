@@ -914,6 +914,10 @@ mod playback_api {
 
     #[tokio::test]
     async fn player_settings_are_per_user() {
+        if !ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
         let (app, _id, _dir) = setup().await;
         let get = |app: axum::Router, user: &'static str| async move {
             let response = app
