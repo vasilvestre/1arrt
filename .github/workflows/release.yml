@@ -380,14 +380,29 @@ jobs:
         run: |
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
+      - name: Check main has not moved
+        # A tag can only be created at a branch tip, so publishing a build whose
+        # commit has left main fails with a 403. The run for the newer tip publishes.
+        id: head
+        if: needs.prepare.outputs.tag == 'dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          built=${{ needs.prepare.outputs.sha }}
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$head" != "$built" ]]; then
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+            echo "main moved to $head, build is $built: the newer run publishes"
+          fi
       - name: Replace previous dev release
         # The dev tag is rolling: move it to this commit instead of leaving
         # it stuck on whichever push to main last built it.
-        if: needs.prepare.outputs.tag == 'dev'
+        if: needs.prepare.outputs.tag == 'dev' && steps.head.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release delete dev --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
       - uses: softprops/action-gh-release@v2
+        if: steps.head.outputs.stale != 'true'
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ needs.prepare.outputs.sha }}
