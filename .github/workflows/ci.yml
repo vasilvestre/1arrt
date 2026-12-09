@@ -34,6 +34,8 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
       - name: Install forge
         # check.sh runs forge instead of cargo. Pin the version so a new release
         # does not change what CI compiles with.
@@ -60,6 +62,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: web
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
       - name: Read wasm-bindgen version
         id: wasm-bindgen
         run: |
