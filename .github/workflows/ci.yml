@@ -50,7 +50,7 @@ jobs:
           echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
       - name: Restore forge store
         id: forge-store
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.forge/store
           key: forge-store-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
@@ -63,7 +63,7 @@ jobs:
         # Same rule as the rust cache: branches restore, main and tags save. Skip the save
         # when the restore was an exact hit, because a duplicate key fails the step.
         if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && steps.forge-store.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.forge/store
           key: ${{ steps.forge-store.outputs.cache-primary-key }}
