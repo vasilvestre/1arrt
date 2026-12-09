@@ -80,9 +80,9 @@ jobs:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
         with:
-          # Shares one entry with CI, which saves on main. A tag build is the only run
-          # that can refresh it from this workflow.
-          key: check
+          # Same entry as CI's check job, which saves it on main. A tag build is the only
+          # run that can refresh it from this workflow.
+          shared-key: ubuntu-latest
           save-if: ${{ startsWith(github.ref, 'refs/tags/') }}
       - name: Install forge
         # check.sh runs forge instead of cargo. Pin the version so a new release
@@ -127,8 +127,8 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          key: web
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+          shared-key: ubuntu-latest
+          save-if: "false"
       - name: Read wasm-bindgen version
         id: wasm-bindgen
         run: |
@@ -215,8 +215,9 @@ jobs:
           tool: cross
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target.target }}-${{ matrix.variant.label }}
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+          # One entry per runner OS. The `full` variant saves it, `media` restores.
+          shared-key: ${{ matrix.target.os }}
+          save-if: ${{ matrix.variant.label == 'full' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
       - uses: actions/download-artifact@v8
         with:
           name: web-assets
@@ -283,8 +284,9 @@ jobs:
           targets: ${{ matrix.target.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: client-${{ matrix.target.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+          # The server build of the same OS owns this entry.
+          shared-key: ${{ matrix.target.os }}
+          save-if: "false"
       - name: Build
         shell: bash
         env:
@@ -333,8 +335,8 @@ jobs:
           targets: aarch64-linux-android,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
-          key: android-${{ matrix.abi }}
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+          shared-key: ubuntu-latest
+          save-if: "false"
       - uses: actions/setup-java@v4
         with:
           # kotlinc 2.1.0 cannot parse the Java 25 that the runner ships by default.

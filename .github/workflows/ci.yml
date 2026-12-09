@@ -35,9 +35,10 @@ jobs:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
         with:
-          # Same key as the release workflow: both run check.sh on the same sources, so
-          # one entry serves both instead of two 1.6 GB copies.
-          key: check
+          # Every job on ubuntu-latest shares one entry, keyed by the rust environment.
+          # This job is its only writer: an actions/cache entry is immutable, so the
+          # first saver freezes it and the others only restore.
+          shared-key: ubuntu-latest
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install forge
         # check.sh runs forge instead of cargo. Pin the version so a new release
@@ -79,8 +80,8 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          key: web
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+          shared-key: ubuntu-latest
+          save-if: "false"
       - name: Read wasm-bindgen version
         id: wasm-bindgen
         run: |
