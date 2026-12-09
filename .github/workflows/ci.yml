@@ -35,7 +35,10 @@ jobs:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+          # Same key as the release workflow: both run check.sh on the same sources, so
+          # one entry serves both instead of two 1.6 GB copies.
+          key: check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install forge
         # check.sh runs forge instead of cargo. Pin the version so a new release
         # does not change what CI compiles with.

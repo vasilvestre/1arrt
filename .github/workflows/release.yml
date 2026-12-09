@@ -80,8 +80,10 @@ jobs:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
         with:
+          # Shares one entry with CI, which saves on main. A tag build is the only run
+          # that can refresh it from this workflow.
           key: check
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+          save-if: ${{ startsWith(github.ref, 'refs/tags/') }}
       - name: Install forge
         # check.sh runs forge instead of cargo. Pin the version so a new release
         # does not change what CI compiles with.
