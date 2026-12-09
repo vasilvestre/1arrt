@@ -10,8 +10,9 @@ cargo build --release
 ```
 
 `./check.sh` keeps its artifacts in `target/hot` (or `$CARGO_TARGET_DIR`), so it does not invalidate the
-normal `target/debug` build. It uses `cargo-nextest` when installed and falls
-back to `cargo test`.
+normal `target/debug` build. It runs [forge](https://github.com/0xtlt/forge) in place of `cargo`
+and uses `cargo-nextest` when installed, falling back to `cargo test`. Without `forge` on `PATH`,
+run the same commands with `cargo` by hand.
 
 ## Releases
 

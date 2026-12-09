@@ -81,6 +81,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check
+      - name: Install forge
+        # check.sh runs forge instead of cargo. Pin the version so a new release
+        # does not change what CI compiles with.
+        env:
+          FORGE_VERSION: v0.1.10
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh
+          echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
       - name: Install ffmpeg
         # Media tests build fixtures with ffmpeg and skip when it is missing.
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
