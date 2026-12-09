@@ -3,30 +3,30 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # Keep check artifacts in their own cache. The main target/ stays warm for
-# `cargo run` and release builds, and repeated checks reuse target/hot. The
+# `forge run` and release builds, and repeated checks reuse target/hot. The
 # first run after this change is a full rebuild.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/hot}"
 
-cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
+forge fmt --check
+forge clippy --all-targets --all-features -- -D warnings
 # Optional modules must stay buildable on their own (see AGENTS.md).
-cargo clippy --all-targets --no-default-features -- -D warnings
-cargo clippy --all-targets --no-default-features --features media -- -D warnings
+forge clippy --all-targets --no-default-features -- -D warnings
+forge clippy --all-targets --no-default-features --features media -- -D warnings
 
 # nextest runs each test in its own process, which catches leaked state and
-# gives one line per test. It does not run doctests, so those stay on cargo
-# test. Fall back to cargo test when nextest is not installed.
-if cargo nextest --version >/dev/null 2>&1; then
-    echo "tests: cargo nextest (target: $CARGO_TARGET_DIR)"
+# gives one line per test. It does not run doctests, so those stay on forge
+# test. Fall back to forge test when nextest is not installed.
+if forge nextest --version >/dev/null 2>&1; then
+    echo "tests: forge nextest (target: $CARGO_TARGET_DIR)"
     # Transcode tests share a fixed ffmpeg work directory, so run serially.
-    cargo nextest run --test-threads=1
-    cargo test --doc
+    forge nextest run --test-threads=1
+    forge test --doc
 else
-    echo "tests: cargo test (install cargo-nextest for faster runs)"
-    cargo test
+    echo "tests: forge test (install cargo-nextest for faster runs)"
+    forge test
 fi
 
-cargo build
+forge build
 
 # The trimmed builds are release gates: `media` is the product that ships
 # without the *arr pipeline, so it must compile. Each config keeps its own
@@ -35,7 +35,7 @@ for feat in "" "media" "media,platform"; do
     name="${feat:-none}"
     echo "check: --no-default-features --features '$feat'"
     CARGO_TARGET_DIR="target/features/${name/,/+}" \
-        cargo check --quiet --no-default-features --features "$feat"
+        forge check --quiet --no-default-features --features "$feat"
 done
 # rune pin check: every rune git dependency uses the same rev
 revs=$(grep -o 'anomalyco/rune", rev = "[0-9a-f]*"' Cargo.toml | sort -u | wc -l)
