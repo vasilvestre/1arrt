@@ -1,0 +1,16 @@
+# Keep the build context to what `cargo build --release` and scripts/web-build.sh read.
+# `.claude` holds agent worktrees, `target` holds build output: both are tens of gigabytes
+# and make `docker build` copy the whole checkout on every layer.
+.git
+.claude
+.tower
+target
+dist
+e2e
+vendor
+
+# Local state and secrets.
+*.db
+*.db-shm
+*.db-wal
+config.toml
