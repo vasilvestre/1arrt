@@ -213,30 +213,67 @@ fn save_branding(state: &mut State) {
     );
 }
 
-/// Whether posters and title searches work, and the TMDB key that turns them on.
+/// Whether posters and title searches work, the keys that turn them on, and which
+/// provider (TMDB or TVDB) matches anime.
 pub fn metadata(state: &State, kit: &Kit) -> El {
-    if state.caps.tmdb {
+    let mut page = col().w_full().gap(16.0).child(provider_status(
+        kit,
+        "TMDB",
+        state.caps.tmdb,
+        &state.tmdb_key,
+        |s: &mut State| &mut s.tmdb_key,
+        "Without it there are no posters and no titles to request. Get a free API key \
+         at themoviedb.org/settings/api and paste it here.",
+        |s: &mut State, key: String| save_key(s, "tmdb_api_key", key),
+    ));
+    page = page.child(provider_status(
+        kit,
+        "TVDB",
+        state.caps.tvdb,
+        &state.tvdb_key,
+        |s: &mut State| &mut s.tvdb_key,
+        "Optional: a second provider, picked per kind below (anime, say) instead of TMDB. \
+         Get a free v4 API key at thetvdb.com/api-information.",
+        |s: &mut State, key: String| save_key(s, "tvdb_api_key", key),
+    ));
+    if state.caps.tmdb && state.caps.tvdb {
+        page = page.child(anime_source_picker(state, kit));
+    }
+    page
+}
+
+/// One provider's connected state, or a key field to connect it.
+#[allow(clippy::too_many_arguments)]
+fn provider_status(
+    kit: &Kit,
+    name: &'static str,
+    connected: bool,
+    key_field: &rune::TextEdit,
+    on_edit: fn(&mut State) -> &mut rune::TextEdit,
+    disconnected_hint: &str,
+    on_save: fn(&mut State, String),
+) -> El {
+    if connected {
         return col()
             .w_full()
             .gap(8.0)
             .child(
                 Callout::success()
-                    .title("TMDB is connected")
-                    .description("Posters, title matching and the Request search are on.")
+                    .title(format!("{name} is connected"))
                     .build(kit),
             )
             .child(
                 row().child(
                     Button::new("Remove saved key")
                         .variant(ButtonVariant::GhostMuted)
-                        .on_press(|s: &mut State| save_key(s, String::new()))
+                        .on_press(move |s: &mut State| on_save(s, String::new()))
                         .build(kit),
                 ),
             );
     }
-    let input = TextInput::new(&state.tmdb_key)
-        .on_edit(|s: &mut State| &mut s.tmdb_key)
-        .label("TMDB API key")
+    let input = TextInput::new(key_field)
+        .on_edit(on_edit)
+        .label(format!("{name} API key"))
         .placeholder("API key or read access token")
         .secure()
         .width(None)
@@ -246,24 +283,21 @@ pub fn metadata(state: &State, kit: &Kit) -> El {
         .gap(8.0)
         .child(
             Callout::warning()
-                .title("TMDB is not connected")
-                .description(
-                    "Without it there are no posters and no titles to request. Get a free API key \
-                     at themoviedb.org/settings/api and paste it here.",
-                )
+                .title(format!("{name} is not connected"))
+                .description(disconnected_hint)
                 .build(kit),
         )
-        .child(labelled(kit, "TMDB API key", input))
+        .child(labelled(kit, &format!("{name} API key"), input))
         .child(
             row().child(
                 Button::new("Connect")
                     .variant(ButtonVariant::Submit)
-                    .on_press(|s: &mut State| {
-                        let key = s.tmdb_key.text.trim().to_string();
+                    .on_press(move |s: &mut State| {
+                        let key = on_edit(s).text.trim().to_string();
                         if key.is_empty() {
-                            s.status = "Paste a TMDB API key first.".to_string();
+                            s.status = format!("Paste a {name} API key first.");
                         } else {
-                            save_key(s, key);
+                            on_save(s, key);
                         }
                     })
                     .build(kit),
@@ -271,23 +305,41 @@ pub fn metadata(state: &State, kit: &Kit) -> El {
         )
 }
 
-/// Send the key to the server, which checks it with TMDB before keeping it. An empty
-/// key removes the saved one and falls back to config.toml.
-fn save_key(state: &mut State, key: String) {
-    state.status = "Checking the key with TMDB...".to_string();
-    let body = serde_json::json!({ "tmdb_api_key": key }).to_string();
+/// Which connected provider matches anime: TMDB (the default) or TVDB.
+fn anime_source_picker(state: &State, kit: &Kit) -> El {
+    chips(
+        kit,
+        "Anime metadata",
+        [("TMDB", "tmdb"), ("TVDB", "tvdb")].map(|(label, source)| {
+            let action: ChipAction = Box::new(move |s: &mut State| {
+                s.anime_metadata_source = source.to_string();
+                let body = serde_json::json!({ "anime_metadata_source": source }).to_string();
+                crate::client::spawn_post_json("settings/metadata", body, |_, _| {});
+            });
+            (
+                label.to_string(),
+                state.anime_metadata_source == source,
+                action,
+            )
+        }),
+    )
+}
+
+/// Send one key to the server, which checks it with its provider before keeping it. An
+/// empty key removes the saved one (TMDB falls back to config.toml; TVDB simply turns off).
+fn save_key(state: &mut State, field: &'static str, key: String) {
+    state.status = "Checking the key...".to_string();
+    let body = serde_json::json!({ field: key }).to_string();
     crate::client::spawn_post_json(
         "settings/metadata",
         body,
         |s, resp| match serde_json::from_str::<serde_json::Value>(&resp) {
             Ok(v) if v.get("tmdb_configured").is_some() => {
                 s.caps.tmdb = v["tmdb_configured"].as_bool().unwrap_or(false);
+                s.caps.tvdb = v["tvdb_configured"].as_bool().unwrap_or(false);
                 s.tmdb_key = rune::TextEdit::new("");
-                s.status = if s.caps.tmdb {
-                    "TMDB is connected.".to_string()
-                } else {
-                    "Saved key removed.".to_string()
-                };
+                s.tvdb_key = rune::TextEdit::new("");
+                s.status = "Saved.".to_string();
             }
             Ok(v) => s.status = v["error"].as_str().unwrap_or(&resp).to_string(),
             Err(_) => s.status = resp,

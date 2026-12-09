@@ -73,7 +73,7 @@ use crate::download::DownloadClient;
 use crate::indexers::{self, Indexer, IndexerConfig, IndexerKind, LocalTestIndexer, Release};
 #[cfg(feature = "media")]
 use crate::media::matching::{
-    CONFIRMATION_THRESHOLD, Match, MatchClass, MatchQuery, best_match, score,
+    CONFIRMATION_THRESHOLD, Match, MatchClass, MatchQuery, best_match, evaluate, score,
 };
 #[cfg(feature = "media")]
 use crate::media::metadata::{

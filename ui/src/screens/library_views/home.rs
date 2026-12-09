@@ -189,11 +189,17 @@ pub fn open_item(state: &mut State, id: String) {
     }
     state.selected_item = Some(id.clone());
     state.missing_episodes.clear();
+    state.overview = None;
     state.screen = if episode {
         crate::Screen::Seasons
     } else {
         crate::Screen::ItemDetail
     };
+    if state.caps.tmdb {
+        crate::client::spawn_get(&format!("items/{id}/overview"), |s, body| {
+            crate::responses::apply_overview(s, &body);
+        });
+    }
     if episode && state.caps.tmdb {
         crate::client::spawn_get(&format!("items/{id}/missing-episodes"), |s, body| {
             crate::responses::apply_missing_episodes(s, &body);

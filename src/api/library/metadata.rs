@@ -391,6 +391,12 @@ async fn fetch_image(url: &str) -> Result<Response, ApiError> {
 /// `S01` or `Specials` folder. Same rule as the web UI's grouping.
 #[cfg(feature = "media")]
 fn series_folder(path: &str) -> Option<String> {
+    static SEASON_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    // Not anchored: a season folder's name often repeats the series title and
+    // release tags around the season marker (`Psycho-Pass Saison 1 Multi
+    // Bluray 1080p - Monkey D.Lulu`), not just `Saison 1` on its own.
+    let season_re =
+        SEASON_RE.get_or_init(|| regex::Regex::new(r"\b(season|saison)\s*\d+\b").unwrap());
     let mut folders = std::path::Path::new(path)
         .ancestors()
         .skip(1)
@@ -398,7 +404,7 @@ fn series_folder(path: &str) -> Option<String> {
         .map(|name| name.to_string_lossy().to_string());
     let parent = folders.next()?;
     let lower = parent.to_lowercase();
-    let season = lower.starts_with("season")
+    let season = season_re.is_match(&lower)
         || lower == "specials"
         || (lower.starts_with('s') && lower[1..].chars().all(|c| c.is_ascii_digit()));
     if season { folders.next() } else { Some(parent) }
@@ -422,9 +428,10 @@ async fn tmdb_match(state: &AppState, id: &str) -> Result<serde_json::Value, Api
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| json!({}));
-    // Also re-matches once for metadata cached before display_title existed, so a
-    // provider's clean title is backfilled instead of staying the guessed one.
-    if meta.get("poster_url").is_none() || meta.get("title").is_none() {
+    // `match_status` records the last attempt's outcome, so a failed or ambiguous
+    // match is not retried on every page view; also re-matches metadata cached
+    // before this column existed, so a provider's clean title gets backfilled.
+    if meta.get("match_status").is_none() {
         let kind: String = row.get("kind");
         let series = kind.eq_ignore_ascii_case("series") || kind.eq_ignore_ascii_case("anime");
         let name = if series {
@@ -437,68 +444,95 @@ async fn tmdb_match(state: &AppState, id: &str) -> Result<serde_json::Value, Api
 
         let use_tvdb =
             kind.eq_ignore_ascii_case("anime") && anime_metadata_source(state).await == "tvdb";
-        let best = if use_tvdb {
+        let candidates = if use_tvdb {
             tvdb(state)?
                 .search(&query.title)
                 .await
                 .map_err(|e| ApiError::from(Error::Other(e.to_string())))?
-                .into_iter()
-                .next()
         } else {
             let client = tmdb(state)?;
-            let found = if series {
+            if series {
                 client.search_series(&query.title, query.year).await?
             } else {
                 client.search_movie(&query.title, query.year).await?
-            };
-            found.into_iter().next()
+            }
         };
 
-        meta["tmdb_id"] = json!(best.as_ref().and_then(|c| c.ids.tmdb));
-        meta["tvdb_id"] = json!(best.as_ref().and_then(|c| c.ids.tvdb));
-        meta["poster_url"] = json!(
-            best.as_ref()
-                .and_then(|c| c.poster.clone())
-                .and_then(|p| p.url)
-        );
-        meta["overview"] = json!(best.as_ref().and_then(|c| c.overview.clone()));
-        let display_title = best.as_ref().map(|c| c.title.clone());
-        meta["title"] = json!(display_title);
-        meta["backdrop_url"] = json!(best.and_then(|c| c.backdrop).and_then(|p| p.url));
+        let outcome = evaluate(query, &candidates);
+        let mut display_title = None;
+        let match_status;
 
-        // Localized titles cost one extra detail call, cached by the provider,
-        // and only when the item is first displayed.
-        if !use_tvdb && let Some(tmdb_id) = meta["tmdb_id"].as_i64() {
-            let client = tmdb(state)?;
-            let translations = if series {
-                client
-                    .get_series(tmdb_id)
-                    .await
-                    .map(|meta| meta.translations)
-            } else {
-                client
-                    .get_movie(tmdb_id)
-                    .await
-                    .map(|meta| meta.translations)
-            };
-            if let Ok(translations) = translations
-                && !translations.is_empty()
-                && let Ok(value) = serde_json::to_value(&translations)
-            {
-                meta["translations"] = value;
+        if let Some(auto) = outcome.auto.into_iter().next() {
+            let best = auto.candidate;
+            meta["tmdb_id"] = json!(best.ids.tmdb);
+            meta["tvdb_id"] = json!(best.ids.tvdb);
+            meta["poster_url"] = json!(best.poster.clone().and_then(|p| p.url));
+            meta["overview"] = json!(best.overview.clone());
+            display_title = Some(best.title.clone());
+            meta["title"] = json!(display_title);
+            meta["backdrop_url"] = json!(best.backdrop.clone().and_then(|p| p.url));
+            match_status = "matched";
+
+            // Localized titles cost one extra detail call, cached by the provider,
+            // and only when the item is first displayed.
+            if !use_tvdb && let Some(tmdb_id) = meta["tmdb_id"].as_i64() {
+                let client = tmdb(state)?;
+                let translations = if series {
+                    client
+                        .get_series(tmdb_id)
+                        .await
+                        .map(|meta| meta.translations)
+                } else {
+                    client
+                        .get_movie(tmdb_id)
+                        .await
+                        .map(|meta| meta.translations)
+                };
+                if let Ok(translations) = translations
+                    && !translations.is_empty()
+                    && let Ok(value) = serde_json::to_value(&translations)
+                {
+                    meta["translations"] = value;
+                }
             }
+        } else if let Some(pending) = outcome.needs_confirmation.items.into_iter().next() {
+            match_status = "needs_confirmation";
+            let mut candidates = vec![match_candidate_json(&pending.best)];
+            candidates.extend(pending.alternatives.iter().map(match_candidate_json));
+            meta["match_candidates"] = json!(candidates);
+        } else {
+            match_status = "unmatched";
         }
+
+        meta["match_status"] = json!(match_status);
         sqlx::query(
-            "UPDATE media_items SET metadata_json = ?, display_title = COALESCE(?, display_title) WHERE id = ?",
+            "UPDATE media_items SET metadata_json = ?, display_title = COALESCE(?, display_title), match_status = ? WHERE id = ?",
         )
         .bind(meta.to_string())
         .bind(&display_title)
+        .bind(match_status)
         .bind(id)
         .execute(pool)
         .await
         .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
     }
     Ok(meta)
+}
+
+/// A candidate's essential fields, cheap to cache since the search call already
+/// fetched them: picking one later needs no extra provider request.
+fn match_candidate_json(m: &Match) -> serde_json::Value {
+    let c = &m.candidate;
+    json!({
+        "tmdb_id": c.ids.tmdb,
+        "tvdb_id": c.ids.tvdb,
+        "title": c.title,
+        "year": c.year,
+        "poster_url": c.poster.as_ref().and_then(|p| p.url.clone()),
+        "backdrop_url": c.backdrop.as_ref().and_then(|p| p.url.clone()),
+        "overview": c.overview,
+        "confidence": m.confidence,
+    })
 }
 
 /// `GET /api/v1/items/{id}/poster`: the item's TMDB poster.

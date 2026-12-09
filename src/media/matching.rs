@@ -120,8 +120,11 @@ pub fn classify(confidence: f32) -> MatchClass {
 /// Score one candidate against one query.
 ///
 /// An embedded id wins outright because the filename states the provider id.
-/// Otherwise the score is 0.8 times the normalized token overlap, plus 0.2 for
-/// an equal year, or minus 0.15 when both years are known and differ.
+/// Otherwise the score is 0.9 times the normalized token overlap, plus 0.1 for
+/// an equal year, or minus 0.15 when both years are known and differ. The base
+/// weight alone can reach the auto-match threshold: a series episode's query
+/// usually carries no year at all (it names the show, not a release date), and
+/// that must not by itself make an otherwise exact title match ambiguous.
 pub fn score(query: &MatchQuery, candidate: &SearchCandidate) -> f32 {
     if query.ids.tmdb.is_some() && query.ids.tmdb == candidate.ids.tmdb {
         return 1.0;
@@ -142,9 +145,9 @@ pub fn score(query: &MatchQuery, candidate: &SearchCandidate) -> f32 {
         return 0.0;
     }
 
-    let mut confidence = 0.8 * similarity;
+    let mut confidence = 0.9 * similarity;
     match (query.year, candidate.year) {
-        (Some(left), Some(right)) if left == right => confidence += 0.2,
+        (Some(left), Some(right)) if left == right => confidence += 0.1,
         (Some(_), Some(_)) => confidence -= 0.15,
         _ => {}
     }
@@ -227,15 +230,23 @@ pub fn guess_display_title(input: &str) -> String {
         .join(" ")
 }
 
-/// Lowercase the title and drop punctuation, the year, quality tokens and ids.
+/// Lowercase the title and drop everything from the first release-metadata
+/// token onward (year, season/episode marker, quality, codec, language...).
+///
+/// Release names put the real title first and metadata after it, but what
+/// comes after that boundary is an open-ended grab bag — a quoted episode
+/// title, an uploader credit, a release group — that no fixed token list can
+/// fully enumerate. So instead of only removing tokens it recognizes as
+/// noise and keeping everything else, this stops at the first one: there is
+/// nothing on the far side of a quality tag or a `SxxEyy` marker that is
+/// ever part of the title.
 pub fn normalize_title(input: &str) -> String {
     let source = title_source(input);
     let without_groups = strip_bracketed(source);
-    let without_group = strip_release_group(&without_groups);
 
     let mut tokens: Vec<String> = Vec::new();
     let mut skip_id_digits = false;
-    for raw in without_group.split(|character: char| !character.is_alphanumeric()) {
+    for raw in without_groups.split(|character: char| !character.is_alphanumeric()) {
         if raw.is_empty() {
             continue;
         }
@@ -257,12 +268,38 @@ pub fn normalize_title(input: &str) -> String {
             continue;
         }
         skip_id_digits = false;
-        if is_noise_token(&token) || is_year_token(&token) {
-            continue;
+        if is_boundary_token(&token) {
+            break;
         }
         tokens.push(token);
     }
     tokens.join(" ")
+}
+
+/// Marks where the title ends and release metadata begins.
+fn is_boundary_token(token: &str) -> bool {
+    is_noise_token(token)
+        || is_year_token(token)
+        || is_season_token(token)
+        || is_episode_tag_token(token)
+}
+
+/// A glued `SxxEyy` (or multi-episode `SxxEyyEzz`) marker, with no separator
+/// between the season and episode digits for [`is_season_token`] to catch.
+fn is_episode_tag_token(token: &str) -> bool {
+    let Some(rest) = token.strip_prefix('s') else {
+        return false;
+    };
+    let mut parts = rest.split('e');
+    let season = parts.next().unwrap_or_default();
+    if season.is_empty() || !season.chars().all(|character| character.is_ascii_digit()) {
+        return false;
+    }
+    let episodes: Vec<&str> = parts.collect();
+    !episodes.is_empty()
+        && episodes
+            .iter()
+            .all(|episode| !episode.is_empty() && episode.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Extract `tmdb`, `imdb` and `tvdb` ids from a filename.
@@ -335,31 +372,16 @@ fn strip_bracketed(input: &str) -> String {
     output
 }
 
-fn strip_release_group(input: &str) -> &str {
-    let Some(index) = input.rfind('-') else {
-        return input;
-    };
-    let group = &input[index + 1..];
-    if group.is_empty()
-        || group.len() > 16
-        || !group
+/// A bare season marker (`s01`, `s1`, `s23`): noise on its own, outside an
+/// `SxxEyy` pair already consumed elsewhere, usually left over from a season
+/// or release-group folder name like `From.S01.MULTi...-TFA`.
+fn is_season_token(token: &str) -> bool {
+    token.len() >= 2
+        && token.len() <= 3
+        && token.starts_with('s')
+        && token[1..]
             .chars()
-            .all(|character| character.is_ascii_alphanumeric())
-    {
-        return input;
-    }
-
-    let before = &input[..index];
-    let last = before
-        .split(|character: char| !character.is_alphanumeric())
-        .rfind(|token| !token.is_empty())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if is_noise_token(&last) || is_year_token(&last) {
-        before
-    } else {
-        input
-    }
+            .all(|character| character.is_ascii_digit())
 }
 
 fn extract_year(input: &str) -> Option<i32> {
@@ -477,16 +499,31 @@ fn is_noise_token(token: &str) -> bool {
             | "atmos"
             | "flac"
             | "mp3"
+            | "dd"
+            | "ddp"
+            | "dd2"
+            | "dd5"
+            | "dd6"
+            | "dd7"
+            | "ddp2"
+            | "ddp5"
+            | "ddp6"
+            | "ddp7"
+            | "hdma"
+            | "ma"
             | "proper"
             | "repack"
+            | "final"
             | "extended"
             | "uncut"
             | "unrated"
             | "remastered"
             | "imax"
+            | "uhd"
             | "hdr"
             | "hdr10"
             | "dv"
+            | "dovi"
             | "dolby"
             | "vision"
             | "subs"
@@ -498,6 +535,11 @@ fn is_noise_token(token: &str) -> bool {
             | "vff"
             | "vfq"
             | "vfi"
+            | "vf2"
+            | "hdlight"
+            | "4klight"
+            | "10bit"
+            | "8bit"
             | "multi"
             | "dual"
             | "audio"
@@ -510,7 +552,18 @@ fn is_noise_token(token: &str) -> bool {
             | "internal"
             | "limited"
             | "theatrical"
-    )
+            | "hd"
+            | "light"
+    ) || is_channel_count_token(token)
+}
+
+/// A bare speaker-channel count (`2ch`, `6ch`, `8ch`): a quality tag, not title text.
+fn is_channel_count_token(token: &str) -> bool {
+    token.len() >= 3
+        && token.ends_with("ch")
+        && token[..token.len() - 2]
+            .chars()
+            .all(|character| character.is_ascii_digit())
 }
 
 fn token_similarity(left: &str, right: &str) -> f32 {

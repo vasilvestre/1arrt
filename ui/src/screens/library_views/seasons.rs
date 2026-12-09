@@ -47,32 +47,34 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .build(kit),
     );
 
-    let header = col()
-        .grow(1.0)
-        .gap(20.0)
+    let mut header_col = col()
+        .gap(4.0)
         .child(
-            col()
-                .gap(4.0)
-                .child(
-                    text(series.name.clone())
-                        .font(TextStyle::new(28.0, 600.0).lh(36.0))
-                        .color(kit.c.text_base),
-                )
-                .child({
-                    let missing: usize = state
-                        .missing_episodes
-                        .iter()
-                        .map(|s| s.episodes.len())
-                        .sum();
-                    let summary = if missing > 0 {
-                        format!("{total} episodes · {done} watched · {missing} missing")
-                    } else {
-                        format!("{total} episodes · {done} watched")
-                    };
-                    text(summary).font(kit.ty.body).color(kit.c.text_muted)
-                }),
+            text(series.name.clone())
+                .font(TextStyle::new(28.0, 600.0).lh(36.0))
+                .color(kit.c.text_base),
         )
-        .child(actions);
+        .child({
+            let missing: usize = state
+                .missing_episodes
+                .iter()
+                .map(|s| s.episodes.len())
+                .sum();
+            let summary = if missing > 0 {
+                format!("{total} episodes · {done} watched · {missing} missing")
+            } else {
+                format!("{total} episodes · {done} watched")
+            };
+            text(summary).font(kit.ty.body).color(kit.c.text_muted)
+        });
+    if let Some(overview) = &state.overview {
+        header_col = header_col.child(
+            text(overview.clone())
+                .font(kit.ty.body)
+                .color(kit.c.text_muted),
+        );
+    }
+    let header = col().grow(1.0).gap(20.0).child(header_col).child(actions);
     let mut page = col()
         .w_full()
         .gap(24.0)

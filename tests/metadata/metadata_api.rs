@@ -395,9 +395,11 @@ async fn item_poster_is_looked_up_once_then_served_from_the_saved_match() {
         .expect(2)
         .mount(&server)
         .await;
+    // Year matches SEARCH_MOVIE_JSON's 1998 so this scores as a confident auto-match,
+    // not a needs-confirmation one (see `ambiguous_match_...` for that case).
     sqlx::query(
         "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
-         VALUES ('m1', 'Movie', 'The Matrix (1999)', NULL, '/movies/The Matrix (1999)/The Matrix (1999).mkv', 1, '2024-01-01')",
+         VALUES ('m1', 'Movie', 'The Matrix (1998)', NULL, '/movies/The Matrix (1998)/The Matrix (1998).mkv', 1, '2024-01-01')",
     )
     .execute(&pool)
     .await
@@ -447,7 +449,7 @@ async fn item_backdrop_shares_the_poster_endpoint_s_saved_match() {
         .await;
     sqlx::query(
         "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
-         VALUES ('m1', 'Movie', 'The Matrix (1999)', NULL, '/movies/The Matrix (1999)/The Matrix (1999).mkv', 1, '2024-01-01')",
+         VALUES ('m1', 'Movie', 'The Matrix (1998)', NULL, '/movies/The Matrix (1998)/The Matrix (1998).mkv', 1, '2024-01-01')",
     )
     .execute(&pool)
     .await
@@ -554,4 +556,93 @@ async fn missing_episodes_lists_what_tmdb_has_and_the_library_does_not() {
     assert_eq!(body["seasons"][0]["missing"].as_array().unwrap().len(), 1);
     assert_eq!(body["seasons"][0]["missing"][0]["episode_number"], 2);
     assert_eq!(body["seasons"][0]["missing"][0]["title"], "Second");
+}
+
+#[tokio::test]
+async fn ambiguous_match_waits_for_identify_then_serves_the_chosen_candidate() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    // The query's year (1999, from the filename) does not match the candidate's
+    // (1998), so the score lands in the confirmation band rather than auto-matching.
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(SEARCH_MOVIE_JSON, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/w342/poster.jpg"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("JPEG", "image/jpeg"))
+        .mount(&server)
+        .await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
+         VALUES ('m1', 'Movie', 'The Matrix (1999)', NULL, '/movies/The Matrix (1999)/The Matrix (1999).mkv', 1, '2024-01-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_image_base(server.uri());
+    state.set_tmdb(Some(Arc::new(provider)));
+    let app = router_with_state(state);
+
+    let poster = app
+        .clone()
+        .oneshot(get("/api/v1/items/m1/poster"))
+        .await
+        .unwrap();
+    assert_eq!(poster.status(), StatusCode::NOT_FOUND);
+
+    let saved: String = sqlx::query_scalar("SELECT metadata_json FROM media_items WHERE id = 'm1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["match_status"], "needs_confirmation");
+    let candidates = saved["match_candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["tmdb_id"], 603);
+
+    let listed = app
+        .clone()
+        .oneshot(get("/api/v1/items/needs-confirmation"))
+        .await
+        .unwrap();
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = body_json(listed).await;
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "m1");
+    assert_eq!(items[0]["candidates"][0]["tmdb_id"], 603);
+
+    let identified = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/api/v1/items/m1/identify",
+            serde_json::json!({ "tmdb_id": 603 }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(identified.status(), StatusCode::OK);
+
+    let poster = app
+        .clone()
+        .oneshot(get("/api/v1/items/m1/poster"))
+        .await
+        .unwrap();
+    assert_eq!(poster.status(), StatusCode::OK);
+    let bytes = to_bytes(poster.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&bytes[..], b"JPEG");
+
+    let still_listed = app
+        .oneshot(get("/api/v1/items/needs-confirmation"))
+        .await
+        .unwrap();
+    let still_listed = body_json(still_listed).await;
+    assert_eq!(still_listed["items"].as_array().unwrap().len(), 0);
 }

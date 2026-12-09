@@ -427,6 +427,93 @@ fn normalize_title_strips_quality_year_and_release_group() {
 }
 
 #[test]
+fn normalize_title_strips_channel_layout_before_release_group() {
+    assert_eq!(
+        normalize_title("Bugonia.2025.MULTi.VFF.1080p.BluRay.x265.TrueHD.7.1-NOTAG"),
+        "bugonia"
+    );
+}
+
+#[test]
+fn normalize_title_strips_release_group_with_an_internal_hyphen() {
+    assert_eq!(
+        normalize_title("The.Matrix.1999.1080p.BluRay.DTS.x264-D-Z0N3"),
+        "the matrix"
+    );
+}
+
+#[test]
+fn normalize_title_strips_release_group_after_an_underscore() {
+    assert_eq!(
+        normalize_title("Nobody.2021.MULTi.WEBrip.1080p.x264_JiHEFF"),
+        "nobody"
+    );
+    assert_eq!(
+        normalize_title("South.Park.S23.TRUEFRENCH.1080p.x265.HEVC-Len_T"),
+        "south park"
+    );
+}
+
+#[test]
+fn normalize_title_drops_a_bare_season_marker() {
+    assert_eq!(
+        normalize_title("From.S01.MULTi.VFF.1080p.WEB.EAC3.5.1.H264-TFA"),
+        "from"
+    );
+}
+
+#[test]
+fn normalize_title_recognizes_glued_dolby_digital_channel_tags() {
+    assert_eq!(
+        normalize_title("The.Rover.2014.1080p.BluRay.DD5.1.x264-SA89"),
+        "the rover"
+    );
+    assert_eq!(
+        normalize_title("Step.Up.Revolution.2012.1080p.MA.WEB-DL.DDP5.1.H264-FIEND"),
+        "step up revolution"
+    );
+    assert_eq!(
+        normalize_title("12.Hommes.En.Colere.1957.MULTi.VFF.1080p.WEB-DL.EAC3.2.0.x264-Darkjedi"),
+        "12 hommes en colere"
+    );
+}
+
+#[test]
+fn normalize_title_drops_bare_quality_and_channel_count_tags() {
+    assert_eq!(
+        normalize_title("Fantastic Mr. Fox (2009) MULTi VFF 1080p BluRay DTS-HD MA 5.1 x265-k7"),
+        "fantastic mr fox"
+    );
+    assert_eq!(
+        normalize_title("Ghostland.2018.MULTi.1080p.BluRay.Light.x264.AC3-ACOOL"),
+        "ghostland"
+    );
+    assert_eq!(
+        normalize_title(
+            "Beverly.Hills.Cop.Axel.F.2024.MULTI.VFI.1080p.10bit.WEBRip.6CH.x265.HEVC-SERQPH"
+        ),
+        "beverly hills cop axel f"
+    );
+}
+
+#[test]
+fn normalize_title_stops_at_the_first_metadata_token_and_drops_everything_after() {
+    // A quoted episode title and an uploader credit after `S01E01`: no fixed
+    // noise-token list enumerates these, so the title must stop at the
+    // episode marker instead of trying to filter what follows it.
+    assert_eq!(
+        normalize_title(
+            "Psycho-Pass S01E01 ''Facteur Criminel'' Multi 1080P Bluray - Monkey D.Lulu"
+        ),
+        "psycho pass"
+    );
+    assert_eq!(
+        normalize_title("From.S01E02.MULTi.VFF.1080p.WEB.EAC3.5.1.H264-TFA"),
+        "from"
+    );
+}
+
+#[test]
 fn parse_embedded_ids_reads_all_formats() {
     let ids = parse_embedded_ids("Movie.2020.{tmdb-123}.[imdb-tt456].{tvdb-789}.mkv");
     assert_eq!(ids.tmdb, Some(123));

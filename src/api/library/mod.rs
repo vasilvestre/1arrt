@@ -170,9 +170,15 @@ pub(crate) async fn set_monitor_mode(
 pub(crate) struct IdentifyReq {
     tmdb_id: Option<i64>,
     #[serde(default)]
+    tvdb_id: Option<i64>,
+    #[serde(default)]
     kind: Option<String>,
 }
 
+/// Picks a provider match by id, manually or to resolve an ambiguous one. When
+/// the id is one of a pending match's cached candidates (see `tmdb_match`),
+/// its already-fetched poster/overview/title are reused: no extra provider
+/// call. Otherwise it's a bare id override, as before.
 pub(crate) async fn identify_item(
     State(s): State<AppState>,
     Path(id): Path<String>,
@@ -181,19 +187,83 @@ pub(crate) async fn identify_item(
     let Some(db) = &s.db else {
         return Err(ApiError::not_found("no database"));
     };
-    let meta = serde_json::json!({"tmdb_id": req.tmdb_id, "kind": req.kind}).to_string();
-    let result = sqlx::query(
-        "UPDATE media_items SET metadata_json = ?, updated_at = datetime('now') WHERE id = ?",
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT metadata_json FROM media_items WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| ApiError::from(Error::Db(e.to_string())))?
+            .ok_or_else(|| ApiError::not_found(format!("item not found: {id}")))?;
+    let cached: serde_json::Value = existing
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_else(|| json!({}));
+    let picked = cached["match_candidates"].as_array().and_then(|list| {
+        list.iter()
+            .find(|c| {
+                (req.tmdb_id.is_some() && c["tmdb_id"] == json!(req.tmdb_id))
+                    || (req.tvdb_id.is_some() && c["tvdb_id"] == json!(req.tvdb_id))
+            })
+            .cloned()
+    });
+    let (mut meta, display_title) = match picked {
+        Some(candidate) => {
+            let title = candidate["title"].as_str().map(str::to_string);
+            (candidate, title)
+        }
+        None => (
+            json!({"tmdb_id": req.tmdb_id, "tvdb_id": req.tvdb_id, "kind": req.kind}),
+            None,
+        ),
+    };
+    meta["match_status"] = json!("matched");
+    let meta = meta.to_string();
+    sqlx::query(
+        "UPDATE media_items SET metadata_json = ?, display_title = COALESCE(?, display_title), \
+         match_status = 'matched', updated_at = datetime('now') WHERE id = ?",
     )
     .bind(&meta)
+    .bind(&display_title)
     .bind(&id)
     .execute(db)
     .await
     .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::not_found(format!("item not found: {id}")));
-    }
     Ok(Json(json!({"ok": true, "id": id, "tmdb_id": req.tmdb_id})))
+}
+
+/// `GET /api/v1/items/needs-confirmation`: items an ambiguous match left for a
+/// human, each with the candidates `identify_item` can pick from.
+pub(crate) async fn needs_confirmation(
+    State(s): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Some(db) = &s.db else {
+        return Err(ApiError::not_found("no database"));
+    };
+    let rows = sqlx::query(
+        "SELECT id, kind, COALESCE(display_title, title) AS title, metadata_json \
+         FROM media_items WHERE match_status = 'needs_confirmation' ORDER BY title",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|row| {
+            let candidates: serde_json::Value = row
+                .try_get::<String, _>("metadata_json")
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .map(|meta| meta["match_candidates"].clone())
+                .unwrap_or_else(|| json!([]));
+            json!({
+                "id": row.get::<String, _>("id"),
+                "kind": row.get::<String, _>("kind"),
+                "title": row.get::<String, _>("title"),
+                "candidates": candidates,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
 }
 
 #[derive(Deserialize)]
@@ -285,6 +355,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/v1/items/{id}/monitor", post(set_monitor_mode))
         .route("/api/v1/items/{id}/nfo", get(read_nfo).post(write_nfo))
         .route("/api/v1/items/{id}/identify", post(identify_item))
+        .route("/api/v1/items/needs-confirmation", get(needs_confirmation))
         .route("/api/v1/items/{id}/profile", post(set_item_profile))
         .route("/api/v1/items/{id}/path", post(set_item_path))
         .route("/api/v1/items/{id}/move", post(move_item))

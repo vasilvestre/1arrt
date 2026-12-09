@@ -100,7 +100,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         facts = facts.child(components::stat(kit, "Status", "Watched"));
     }
 
-    let info = col()
+    let mut info = col()
         .grow(1.0)
         .gap(20.0)
         .child(
@@ -108,7 +108,15 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .font(TextStyle::new(28.0, 600.0).lh(36.0))
                 .color(kit.c.text_base),
         )
-        .child(facts)
+        .child(facts);
+    if let Some(overview) = &state.overview {
+        info = info.child(
+            text(overview.clone())
+                .font(kit.ty.body)
+                .color(kit.c.text_muted),
+        );
+    }
+    info = info
         .child(play_buttons(kit, item).child(toggle_watched))
         .child(
             text(item.path.clone())

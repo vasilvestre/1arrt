@@ -365,15 +365,18 @@ impl TmdbProvider {
         })
     }
 
+    /// `year`, when given, only disambiguates the cache key: it is not sent
+    /// to TMDB as a filter. TMDB's `year` param matches the primary release
+    /// date exactly, which can exclude a real match over a re-release, a
+    /// regional date, or a parsed year that is off by one — `evaluate()`
+    /// already scores a year match/mismatch, so filtering here only risks
+    /// turning a correct match into zero results.
     pub async fn search_movie(
         &self,
         query: &str,
         year: Option<i32>,
     ) -> Result<Vec<SearchCandidate>, MetadataError> {
-        let mut params = search_params(query);
-        if let Some(year) = year {
-            params.push(("year", year.to_string()));
-        }
+        let params = search_params(query);
         let url = self.build_url("/search/movie", &params)?;
         let key = format!(
             "tmdb:search:movie:{}:{}",
@@ -389,15 +392,13 @@ impl TmdbProvider {
             .collect())
     }
 
+    /// See [`Self::search_movie`] on why `year` is not sent to TMDB as a filter.
     pub async fn search_series(
         &self,
         query: &str,
         year: Option<i32>,
     ) -> Result<Vec<SearchCandidate>, MetadataError> {
-        let mut params = search_params(query);
-        if let Some(year) = year {
-            params.push(("first_air_date_year", year.to_string()));
-        }
+        let params = search_params(query);
         let url = self.build_url("/search/tv", &params)?;
         let key = format!(
             "tmdb:search:tv:{}:{}",
