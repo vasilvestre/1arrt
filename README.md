@@ -50,8 +50,9 @@ Install `ffmpeg` on `PATH` before you run the binary.
 
 - Desktop: Linux (x86-64), macOS (Intel and Apple silicon), Windows (x86-64).
 - Android: `onerarrt-ui-<version>-<abi>.apk` for `arm64-v8a` and `x86_64`, debug-signed only
-  (sideload it; it is not a Play Store release). No TV build: Rune has no D-pad/remote
-  navigation yet, so the Android app is not usable with a remote control.
+  (sideload it; it is not a Play Store release). Rune maps D-pad and remote keys, but the UI
+  marks no control focusable yet, so the app is not usable with a remote control on Android TV
+  or Fire TV. The APK also has no Leanback launcher entry: start it over `adb`.
 - `SHA256SUMS` covers every archive and APK.
 
 ## Run

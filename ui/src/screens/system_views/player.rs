@@ -1023,7 +1023,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     } else {
         "Fullscreen"
     })
-    .on_press_tx(|_: &mut State, tx| tx.toggle_full_screen())
+    .on_press(|_: &mut State, tx: &mut rune::Tx| tx.toggle_full_screen())
     .build(kit);
     let pip = IconButton::new(&icons::PIP)
         .variant(IconButtonVariant::Ghost)

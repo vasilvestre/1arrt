@@ -45,7 +45,7 @@ SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 [ -n "$SDK" ] && [ -d "$SDK" ] || { echo "ANDROID_HOME (or ANDROID_SDK_ROOT) is not set" >&2; exit 1; }
 
 NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
-if [ -z "$NDK" ] && [ -d "$SDK/ndk" ]; then
+if { [ -z "$NDK" ] || [ ! -d "$NDK" ]; } && [ -d "$SDK/ndk" ]; then
   NDK="$(ls -1d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
 fi
 [ -n "$NDK" ] && [ -d "$NDK" ] || { echo "Android NDK not found (set ANDROID_NDK_LATEST_HOME or ANDROID_NDK_HOME)" >&2; exit 1; }
