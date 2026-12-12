@@ -29,6 +29,8 @@ fn torrent(
         completion_on,
         seeding_time,
         ratio,
+        dlspeed: 0,
+        seeds: 0,
     }
 }
 

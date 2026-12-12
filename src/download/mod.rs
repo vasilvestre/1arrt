@@ -186,6 +186,10 @@ pub struct Torrent {
     pub seeding_time: i64,
     /// Upload/download ratio, when the client reports one.
     pub ratio: f64,
+    /// Current download speed in bytes per second, 0 when the client reports none.
+    pub dlspeed: u64,
+    /// Seeds currently connected, 0 when the client reports none.
+    pub seeds: i64,
 }
 
 /// A configured instance's live reachability, as reported by its own
@@ -945,6 +949,28 @@ impl QBittorrentClient {
         Ok(())
     }
 
+    /// Resume a paused torrent by hash.
+    pub async fn resume(&self, hash: &str) -> Result<(), Error> {
+        let cookie = self.ensure_session().await?;
+        let resp = self
+            .client
+            .post(self.endpoint("api/v2/torrents/resume"))
+            .header(COOKIE, cookie.clone())
+            .form(&[("hashes", hash)])
+            .send()
+            .await
+            .map_err(|e| Error::Other(format!("qBittorrent resume request failed: {e}")))?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(self.unauthorized("resume", status));
+        }
+        if !status.is_success() {
+            return Err(Error::Other(format!("qBittorrent resume failed: {status}")));
+        }
+        Ok(())
+    }
+
     /// Add a tag to a torrent by hash, used by torrent-lifecycle rules.
     pub async fn add_tag(&self, hash: &str, tag: &str) -> Result<(), Error> {
         let cookie = self.ensure_session().await?;
@@ -1147,6 +1173,12 @@ impl DownloadClient for QBittorrentClient {
                 completion_on: torrent.completion_on,
                 seeding_time: torrent.seeding_time,
                 ratio: torrent.ratio,
+                dlspeed: torrent.dlspeed,
+                seeds: if torrent.num_complete > 0 {
+                    torrent.num_complete
+                } else {
+                    torrent.num_seeds
+                },
             })
             .collect())
     }
@@ -1218,6 +1250,11 @@ struct RawTorrent {
     dlspeed: u64,
     #[serde(default)]
     upspeed: u64,
+    #[serde(default)]
+    num_seeds: i64,
+    /// Seeds known in the swarm; the connected count is 0 on a finished torrent.
+    #[serde(default)]
+    num_complete: i64,
 }
 
 #[derive(Debug, Deserialize)]
