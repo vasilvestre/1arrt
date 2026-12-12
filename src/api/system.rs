@@ -24,6 +24,15 @@ pub(crate) async fn stats(State(s): State<AppState>) -> Json<serde_json::Value> 
         out[key] = json!(n);
     }
     out["total"] = json!(total);
+    // Health: how stale the newest scan is. julianday does the arithmetic so no
+    // timestamp format has to be assumed; a missing or unreadable value is null.
+    let days: Option<f64> =
+        sqlx::query_scalar("SELECT julianday('now') - julianday(MAX(started_at)) FROM scan_runs")
+            .fetch_one(db)
+            .await
+            .ok()
+            .flatten();
+    out["days_since_scan"] = json!(days.map(|d| d.max(0.0) as i64));
     Json(out)
 }
 
