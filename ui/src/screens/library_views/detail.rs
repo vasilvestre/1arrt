@@ -1,4 +1,4 @@
-use crate::{LibraryItem, State, components, format_time};
+use crate::{Credit, LibraryItem, State, components, format_time, i18n};
 use rune::{Cx, El, SurfaceFit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
@@ -30,22 +30,26 @@ pub fn back_button(state: &State, kit: &Kit) -> El {
 }
 
 /// Play, or resume and restart when the item was started.
-pub fn play_buttons(kit: &Kit, item: &LibraryItem) -> El {
+pub fn play_buttons(state: &State, kit: &Kit, item: &LibraryItem) -> El {
     let id = item.id.clone();
+    let lang = state.lang;
     let mut buttons = row().gap(8.0);
     if item.in_progress() {
         buttons = buttons
             .child(
-                Button::new(format!("Resume at {}", format_time(item.resume_seconds)))
-                    .variant(ButtonVariant::Contrast)
-                    .on_press({
-                        let id = id.clone();
-                        move |s: &mut State| crate::screens::player::open(s, id.clone())
-                    })
-                    .build(kit),
+                Button::new(
+                    crate::i18n::t(lang, "Resume at {t}")
+                        .replace("{t}", &format_time(item.resume_seconds)),
+                )
+                .variant(ButtonVariant::Contrast)
+                .on_press({
+                    let id = id.clone();
+                    move |s: &mut State| crate::screens::player::open(s, id.clone())
+                })
+                .build(kit),
             )
             .child(
-                Button::new("Play from start")
+                Button::new(crate::i18n::t(lang, "Play from start"))
                     .variant(ButtonVariant::Outline)
                     .on_press(move |s: &mut State| {
                         crate::screens::player::open_from_start(s, id.clone())
@@ -54,7 +58,7 @@ pub fn play_buttons(kit: &Kit, item: &LibraryItem) -> El {
             );
     } else {
         buttons = buttons.child(
-            Button::new("Play")
+            Button::new(crate::i18n::t(lang, "Play"))
                 .variant(ButtonVariant::Contrast)
                 .on_press(move |s: &mut State| crate::screens::player::open(s, id.clone()))
                 .build(kit),
@@ -79,50 +83,141 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 "It may have been removed by the last scan.",
             ));
     };
+    let details = state.details.as_ref();
+    let lang = state.lang;
 
     let watched = item.watched;
     let ids = vec![item.id.clone()];
-    let toggle_watched = Button::new(if watched {
-        "Mark unwatched"
-    } else {
-        "Mark watched"
-    })
+    let toggle_watched = Button::new(crate::i18n::t(
+        lang,
+        if watched {
+            "Mark unwatched"
+        } else {
+            "Mark watched"
+        },
+    ))
     .variant(ButtonVariant::Ghost)
     .on_press(move |s: &mut State| mark_watched(s, &ids, !watched))
     .build(kit);
 
+    // The facts a viewer cares about first: when it is from, how long it runs,
+    // how it was received. Disk size comes last because it says little about the content.
     let mut facts = row().gap(32.0);
-    if item.year.is_some_and(|year| year > 0) {
-        facts = facts.child(components::stat(kit, "Year", item.year_label()));
+    if let Some(year) = item
+        .year
+        .filter(|year| *year > 0)
+        .map(|year| year.to_string())
+        .or_else(|| {
+            details
+                .and_then(|d| d.release_date.as_deref())
+                .filter(|date| date.len() >= 4)
+                .map(|date| date[0..4].to_string())
+        })
+    {
+        facts = facts.child(components::stat(kit, &i18n::t(lang, "Year"), year));
     }
-    facts = facts.child(components::stat(kit, "Size", item.size_label()));
+    if let Some(runtime) = details.and_then(|d| d.runtime_minutes) {
+        facts = facts.child(components::stat(
+            kit,
+            &i18n::t(lang, "Duration"),
+            runtime_label(runtime),
+        ));
+    }
+    if let Some(vote) = details
+        .and_then(|d| d.vote_average)
+        .filter(|vote| *vote > 0.0)
+    {
+        facts = facts.child(components::stat(
+            kit,
+            &i18n::t(lang, "Rating"),
+            format!("{vote:.1} / 10"),
+        ));
+    }
     if watched {
-        facts = facts.child(components::stat(kit, "Status", "Watched"));
+        facts = facts.child(components::stat(
+            kit,
+            &i18n::t(lang, "Status"),
+            i18n::t(lang, "Watched"),
+        ));
+    }
+    if let Some(added) = details.and_then(|d| d.added_at.as_deref()) {
+        facts = facts.child(components::stat(
+            kit,
+            &i18n::t(lang, "Added"),
+            crate::stamp_label(added),
+        ));
     }
 
-    let mut info = col()
-        .grow(1.0)
-        .gap(20.0)
-        .child(
-            text(item.title.clone())
-                .font(TextStyle::new(28.0, 600.0).lh(36.0))
-                .color(kit.c.text_base),
+    let mut info = col().grow(1.0).gap(20.0).child(
+        text(
+            details
+                .and_then(|d| d.title.clone())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| item.title.clone()),
         )
-        .child(facts);
-    if let Some(overview) = &state.overview {
+        .font(TextStyle::new(28.0, 600.0).lh(36.0))
+        .color(kit.c.text_base)
+        .wrap(),
+    );
+    if let Some(tagline) = details
+        .and_then(|d| d.tagline.as_deref())
+        .filter(|tagline| !tagline.is_empty())
+    {
         info = info.child(
-            text(overview.clone())
+            text(tagline.to_string())
                 .font(kit.ty.body)
-                .color(kit.c.text_muted),
+                .color(kit.c.text_faint)
+                .wrap(),
         );
     }
-    info = info
-        .child(play_buttons(kit, item).child(toggle_watched))
-        .child(
-            text(item.path.clone())
-                .font(kit.ty.small)
-                .color(kit.c.text_faint),
+    info = info.child(facts);
+
+    let mut labels: Vec<El> = details
+        .map(|d| {
+            d.genres
+                .iter()
+                .map(|genre| components::chip(kit, genre.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(status) = details
+        .and_then(|d| d.status.as_deref())
+        .filter(|status| !status.is_empty())
+    {
+        labels.push(components::chip(kit, i18n::t(lang, status)));
+    }
+    if let Some(quality) = details
+        .and_then(|d| d.quality_profile.as_deref())
+        .filter(|quality| !quality.is_empty())
+    {
+        labels.push(components::chip(
+            kit,
+            format!("{} · {quality}", i18n::t(lang, "Profile")),
+        ));
+    }
+    if details.and_then(|d| d.monitored) == Some(false) {
+        labels.push(components::chip(kit, i18n::t(lang, "Not monitored")));
+    }
+    if !labels.is_empty() {
+        info = info.child(row().flex_wrap().gap(8.0).children(labels));
+    }
+
+    // The synopsis is the slowest thing on the page: hold its place instead of shifting.
+    if details.is_none() && state.caps.tmdb {
+        info = info.child(components::skeleton_lines(kit, 3));
+    }
+    if let Some(overview) = details
+        .and_then(|d| d.overview.as_deref())
+        .filter(|overview| !overview.is_empty())
+    {
+        info = info.child(
+            text(overview.to_string())
+                .font(kit.ty.body)
+                .color(kit.c.text_muted)
+                .wrap(),
         );
+    }
+    info = info.child(play_buttons(state, kit, item).child(toggle_watched));
 
     let mut page = col()
         .w_full()
@@ -135,19 +230,56 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .child(poster(kit, &item.title, state.poster(item)))
                 .child(info),
         );
-    if state.caps.arr {
-        page = page.child(manage_section(kit, item));
+
+    if let Some(credits) = details.filter(|d| !d.cast.is_empty()) {
+        page = page.child(people_section(kit, &i18n::t(lang, "Cast"), &credits.cast));
     }
-    page
+    if let Some(credits) = details.filter(|d| !d.crew.is_empty()) {
+        page = page.child(people_section(kit, &i18n::t(lang, "Crew"), &credits.crew));
+    }
+    page = page.child(super::subtitle_panel::panel(state, kit, &item.id));
+    if state.caps.arr {
+        page = page.child(manage_section(kit, item, lang));
+    }
+    page.child(
+        text(item.path.clone())
+            .font(kit.ty.text_xsmall)
+            .color(kit.c.text_faint)
+            .truncate(),
+    )
+}
+
+/// "1 h 52 min" for 112, "52 min" below an hour.
+fn runtime_label(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, _) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+/// A titled row of people: photos for the cast, name and role for the crew.
+fn people_section(kit: &Kit, title: &str, credits: &[Credit]) -> El {
+    let people: Vec<El> = credits
+        .iter()
+        .map(|credit| {
+            components::person_card(kit, &credit.name, &credit.role, credit.photo_url.clone())
+        })
+        .collect();
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(components::section_title(kit, title))
+        .child(row().w_full().flex_wrap().gap(16.0).children(people))
 }
 
 /// Download settings for the item: which releases the pipeline keeps looking for.
-fn manage_section(kit: &Kit, item: &LibraryItem) -> El {
+fn manage_section(kit: &Kit, item: &LibraryItem, lang: i18n::Lang) -> El {
     let mut modes = row().gap(8.0);
     for mode in MODES {
         let id = item.id.clone();
         modes = modes.child(
-            Button::new(mode)
+            Button::new(crate::i18n::t(lang, mode_label(mode)))
                 .variant(if mode == item.monitor_mode {
                     ButtonVariant::Contrast
                 } else {
@@ -181,13 +313,30 @@ fn manage_section(kit: &Kit, item: &LibraryItem) -> El {
         .radius(kit.radius.lg)
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_muted)
-        .child(components::section_title(kit, "Manage"))
+        .child(components::section_title(
+            kit,
+            &crate::i18n::t(lang, "Manage"),
+        ))
         .child(
-            text("Monitor mode: which releases the download pipeline keeps looking for.")
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
+            text(crate::i18n::t(
+                lang,
+                "Monitor mode: which releases the download pipeline keeps looking for.",
+            ))
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
         )
         .child(modes)
+}
+
+/// The words a monitor mode reads as, so the value stays machine readable.
+fn mode_label(mode: &str) -> &'static str {
+    match mode {
+        "all" => "All releases",
+        "future" => "Future only",
+        "first" => "First only",
+        "latest" => "Latest only",
+        _ => "None",
+    }
 }
 
 /// A large poster, over the initial while it loads or when there is none.
@@ -213,5 +362,17 @@ pub fn poster(kit: &Kit, title: &str, url: Option<String>) -> El {
     match url {
         Some(url) => picture.web_image_fit(url, SurfaceFit::Fill),
         None => picture,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runtime_label;
+
+    #[test]
+    fn runtime_reads_as_hours_and_minutes() {
+        assert_eq!(runtime_label(52), "52 min");
+        assert_eq!(runtime_label(60), "1 h");
+        assert_eq!(runtime_label(112), "1 h 52 min");
     }
 }

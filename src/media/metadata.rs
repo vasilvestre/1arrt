@@ -22,6 +22,20 @@ pub const CONFIG_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
 const POSTER_SIZE: &str = "w342";
 const BACKDROP_SIZE: &str = "w780";
 const STILL_SIZE: &str = "w300";
+const PROFILE_SIZE: &str = "w185";
+
+/// How many cast members a detail page names.
+const CAST_LIMIT: usize = 12;
+
+/// The crew jobs a detail page names, in the order it shows them.
+const KEY_CREW_JOBS: [&str; 6] = [
+    "Creator",
+    "Director",
+    "Screenplay",
+    "Writer",
+    "Producer",
+    "Executive Producer",
+];
 
 /// External identifiers a provider may know about an item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +143,22 @@ pub struct SeasonMetadata {
     pub air_date: Option<String>,
     pub poster: Option<ImageRef>,
     pub episodes: Vec<EpisodeMetadata>,
+}
+
+/// One cast or crew member from TMDB credits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Credit {
+    pub name: String,
+    /// The character for a cast member, the job for a crew member.
+    pub role: Option<String>,
+    pub photo: Option<ImageRef>,
+}
+
+/// The cast and the key crew of a movie or a series.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Credits {
+    pub cast: Vec<Credit>,
+    pub crew: Vec<Credit>,
 }
 
 /// A candidate returned by a provider search.
@@ -247,6 +277,21 @@ fn is_fresh(fetched_at: &str, ttl_seconds: i64) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a crew job is one a detail page names.
+fn is_key_crew_job(job: &str) -> bool {
+    KEY_CREW_JOBS
+        .iter()
+        .any(|key| key.eq_ignore_ascii_case(job))
+}
+
+/// Where a crew job sorts; unknown jobs go last.
+fn crew_rank(job: &str) -> usize {
+    KEY_CREW_JOBS
+        .iter()
+        .position(|key| key.eq_ignore_ascii_case(job))
+        .unwrap_or(KEY_CREW_JOBS.len())
+}
+
 /// The async operations every metadata provider exposes.
 ///
 /// `MetadataProvider` in `crate::domain` only carries the provider name, so the
@@ -264,12 +309,21 @@ pub trait MetadataApi: Send + Sync {
         query: &str,
         year: Option<i32>,
     ) -> Result<Vec<SearchCandidate>, MetadataError>;
-    async fn get_movie(&self, id: i64) -> Result<MovieMetadata, MetadataError>;
-    async fn get_series(&self, id: i64) -> Result<SeriesMetadata, MetadataError>;
+    async fn get_movie(
+        &self,
+        id: i64,
+        language: Option<&str>,
+    ) -> Result<MovieMetadata, MetadataError>;
+    async fn get_series(
+        &self,
+        id: i64,
+        language: Option<&str>,
+    ) -> Result<SeriesMetadata, MetadataError>;
     async fn get_season(
         &self,
         series_id: i64,
         season_number: i32,
+        language: Option<&str>,
     ) -> Result<SeasonMetadata, MetadataError>;
 }
 
@@ -292,10 +346,15 @@ impl TmdbProvider {
     }
 
     /// A client for the TMDB API, or for `ONERARRT_TMDB_BASE_URL` when set (a mirror or a
-    /// test double).
+    /// test double). `ONERARRT_TMDB_IMAGE_BASE` moves the posters the same way, for a double
+    /// that serves its own images.
     pub fn new(api_key: impl Into<String>) -> Result<Self, MetadataError> {
         let base = std::env::var("ONERARRT_TMDB_BASE_URL").unwrap_or_else(|_| TMDB_BASE_URL.into());
-        Self::with_base_url(api_key, base)
+        let provider = Self::with_base_url(api_key, base)?;
+        if let Ok(images) = std::env::var("ONERARRT_TMDB_IMAGE_BASE") {
+            provider.set_image_base(images.trim_end_matches('/'));
+        }
+        Ok(provider)
     }
 
     pub fn with_base_url(
@@ -483,12 +542,18 @@ impl TmdbProvider {
         Ok(out)
     }
 
-    pub async fn get_movie(&self, id: i64) -> Result<MovieMetadata, MetadataError> {
-        let url = self.build_url(
-            &format!("/movie/{id}"),
-            &[("append_to_response", "translations".to_string())],
-        )?;
-        let key = format!("tmdb:movie:{id}");
+    pub async fn get_movie(
+        &self,
+        id: i64,
+        language: Option<&str>,
+    ) -> Result<MovieMetadata, MetadataError> {
+        let language = language.filter(|language| !language.trim().is_empty());
+        let mut params = vec![("append_to_response", "translations".to_string())];
+        if let Some(language) = language {
+            params.push(("language", language.to_string()));
+        }
+        let url = self.build_url(&format!("/movie/{id}"), &params)?;
+        let key = format!("tmdb:movie:{id}:{}", language.unwrap_or(""));
         let body = self.get_text_cached(&key, DETAIL_TTL_SECONDS, &url).await?;
         let detail: TmdbMovieDetail = decode(&url, &body)?;
 
@@ -525,12 +590,18 @@ impl TmdbProvider {
         })
     }
 
-    pub async fn get_series(&self, id: i64) -> Result<SeriesMetadata, MetadataError> {
-        let url = self.build_url(
-            &format!("/tv/{id}"),
-            &[("append_to_response", "translations".to_string())],
-        )?;
-        let key = format!("tmdb:tv:{id}");
+    pub async fn get_series(
+        &self,
+        id: i64,
+        language: Option<&str>,
+    ) -> Result<SeriesMetadata, MetadataError> {
+        let language = language.filter(|language| !language.trim().is_empty());
+        let mut params = vec![("append_to_response", "translations".to_string())];
+        if let Some(language) = language {
+            params.push(("language", language.to_string()));
+        }
+        let url = self.build_url(&format!("/tv/{id}"), &params)?;
+        let key = format!("tmdb:tv:{id}:{}", language.unwrap_or(""));
         let body = self.get_text_cached(&key, DETAIL_TTL_SECONDS, &url).await?;
         let detail: TmdbSeriesDetail = decode(&url, &body)?;
 
@@ -581,9 +652,18 @@ impl TmdbProvider {
         &self,
         series_id: i64,
         season_number: i32,
+        language: Option<&str>,
     ) -> Result<SeasonMetadata, MetadataError> {
-        let url = self.build_url(&format!("/tv/{series_id}/season/{season_number}"), &[])?;
-        let key = format!("tmdb:tv:{series_id}:season:{season_number}");
+        let language = language.filter(|language| !language.trim().is_empty());
+        let mut params = Vec::new();
+        if let Some(language) = language {
+            params.push(("language", language.to_string()));
+        }
+        let url = self.build_url(&format!("/tv/{series_id}/season/{season_number}"), &params)?;
+        let key = format!(
+            "tmdb:tv:{series_id}:season:{season_number}:{}",
+            language.unwrap_or("")
+        );
         let body = self.get_text_cached(&key, DETAIL_TTL_SECONDS, &url).await?;
         let detail: TmdbSeasonDetail = decode(&url, &body)?;
 
@@ -622,6 +702,83 @@ impl TmdbProvider {
                 })
                 .collect(),
         })
+    }
+
+    /// Cast and key crew from `/movie/{id}/credits` or `/tv/{id}/credits`.
+    pub async fn get_credits(&self, series: bool, id: i64) -> Result<Credits, MetadataError> {
+        let kind = if series { "tv" } else { "movie" };
+        self.credits_for(
+            &format!("/{kind}/{id}/credits"),
+            &format!("tmdb:credits:{kind}:{id}"),
+        )
+        .await
+    }
+
+    /// Guest cast and key crew of one episode, for the episode page.
+    pub async fn get_episode_credits(
+        &self,
+        series_id: i64,
+        season: i64,
+        episode: i64,
+    ) -> Result<Credits, MetadataError> {
+        self.credits_for(
+            &format!("/tv/{series_id}/season/{season}/episode/{episode}/credits"),
+            &format!("tmdb:credits:tv:{series_id}:{season}:{episode}"),
+        )
+        .await
+    }
+
+    async fn credits_for(&self, path: &str, key: &str) -> Result<Credits, MetadataError> {
+        let url = self.build_url(path, &[])?;
+        let body = self.get_text_cached(key, DETAIL_TTL_SECONDS, &url).await?;
+        let response: TmdbCredits = decode(&url, &body)?;
+
+        let mut cast: Vec<(Option<u32>, Credit)> = response
+            .cast
+            .into_iter()
+            .map(|member| {
+                (
+                    member.order,
+                    Credit {
+                        name: member.name,
+                        role: member.character.filter(|role| !role.is_empty()),
+                        photo: self.image_ref(member.profile_path, PROFILE_SIZE),
+                    },
+                )
+            })
+            .collect();
+        cast.sort_by_key(|(order, _)| order.unwrap_or(u32::MAX));
+        let cast = cast
+            .into_iter()
+            .take(CAST_LIMIT)
+            .map(|(_, credit)| credit)
+            .collect();
+
+        // A person can hold several jobs on the same title; name each one once.
+        let mut seen: Vec<String> = Vec::new();
+        let mut crew: Vec<Credit> = Vec::new();
+        for member in response.crew {
+            let Some(job) = member.job.clone() else {
+                continue;
+            };
+            if !is_key_crew_job(&job) || seen.contains(&member.name) {
+                continue;
+            }
+            seen.push(member.name.clone());
+            crew.push(Credit {
+                name: member.name,
+                role: Some(job),
+                photo: self.image_ref(member.profile_path, PROFILE_SIZE),
+            });
+        }
+        crew.sort_by_key(|credit| {
+            credit
+                .role
+                .as_deref()
+                .map_or(KEY_CREW_JOBS.len(), crew_rank)
+        });
+
+        Ok(Credits { cast, crew })
     }
 
     fn movie_candidate(&self, result: TmdbMovieResult) -> SearchCandidate {
@@ -772,20 +929,29 @@ impl MetadataApi for TmdbProvider {
         TmdbProvider::search_series(self, query, year).await
     }
 
-    async fn get_movie(&self, id: i64) -> Result<MovieMetadata, MetadataError> {
-        TmdbProvider::get_movie(self, id).await
+    async fn get_movie(
+        &self,
+        id: i64,
+        language: Option<&str>,
+    ) -> Result<MovieMetadata, MetadataError> {
+        TmdbProvider::get_movie(self, id, language).await
     }
 
-    async fn get_series(&self, id: i64) -> Result<SeriesMetadata, MetadataError> {
-        TmdbProvider::get_series(self, id).await
+    async fn get_series(
+        &self,
+        id: i64,
+        language: Option<&str>,
+    ) -> Result<SeriesMetadata, MetadataError> {
+        TmdbProvider::get_series(self, id, language).await
     }
 
     async fn get_season(
         &self,
         series_id: i64,
         season_number: i32,
+        language: Option<&str>,
     ) -> Result<SeasonMetadata, MetadataError> {
-        TmdbProvider::get_season(self, series_id, season_number).await
+        TmdbProvider::get_season(self, series_id, season_number, language).await
     }
 }
 
@@ -1106,6 +1272,36 @@ struct TmdbEpisode {
     vote_average: Option<f32>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct TmdbCredits {
+    #[serde(default)]
+    cast: Vec<TmdbCastMember>,
+    #[serde(default)]
+    crew: Vec<TmdbCrewMember>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbCastMember {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    character: Option<String>,
+    #[serde(default)]
+    order: Option<u32>,
+    #[serde(default)]
+    profile_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbCrewMember {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    job: Option<String>,
+    #[serde(default)]
+    profile_path: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct TmdbGenre {
     #[serde(default)]
@@ -1118,4 +1314,43 @@ struct TmdbExternalIds {
     imdb_id: Option<String>,
     #[serde(default)]
     tvdb_id: Option<i64>,
+}
+
+/// The series folder of an episode file: its parent, or the one above a `Season 01`,
+/// `S01` or `Specials` folder. Same rule as the web UI's grouping.
+pub fn series_folder(path: &str) -> Option<String> {
+    static SEASON_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    // Not anchored: a season folder's name often repeats the series title and
+    // release tags around the season marker (`Psycho-Pass Saison 1 Multi
+    // Bluray 1080p - Monkey D.Lulu`), not just `Saison 1` on its own.
+    let season_re =
+        SEASON_RE.get_or_init(|| regex::Regex::new(r"\b(season|saison)\s*\d+\b").unwrap());
+    let mut folders = std::path::Path::new(path)
+        .ancestors()
+        .skip(1)
+        .filter_map(|dir| dir.file_name())
+        .map(|name| name.to_string_lossy().to_string());
+    let parent = folders.next()?;
+    let lower = parent.to_lowercase();
+    let season = season_re.is_match(&lower)
+        || lower == "specials"
+        || (lower.starts_with('s') && lower[1..].chars().all(|c| c.is_ascii_digit()));
+    if season { folders.next() } else { Some(parent) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{crew_rank, is_key_crew_job};
+    #[test]
+    fn key_crew_jobs_match_any_case() {
+        assert!(is_key_crew_job("Director"));
+        assert!(is_key_crew_job("director"));
+        assert!(!is_key_crew_job("Best Boy"));
+    }
+
+    #[test]
+    fn a_director_ranks_before_a_producer() {
+        assert!(crew_rank("Director") < crew_rank("Producer"));
+        assert!(crew_rank("Producer") < crew_rank("Something Else"));
+    }
 }

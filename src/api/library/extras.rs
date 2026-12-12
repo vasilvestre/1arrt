@@ -470,7 +470,7 @@ pub(crate) async fn list_scheduled_tasks(
     State(s): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
-    let rows = sqlx::query("SELECT id, name, kind, interval_seconds, enabled, last_run, created_at FROM scheduled_tasks ORDER BY id")
+    let rows = sqlx::query("SELECT id, name, kind, interval_seconds, enabled, last_run, created_at, datetime(COALESCE(last_run, created_at), '+' || interval_seconds || ' seconds') AS next_run FROM scheduled_tasks ORDER BY id")
         .fetch_all(pool)
         .await
         .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
@@ -484,6 +484,7 @@ pub(crate) async fn list_scheduled_tasks(
                 "interval_seconds": r.get::<i64,_>("interval_seconds"),
                 "enabled": r.get::<i64,_>("enabled") != 0,
                 "last_run": r.try_get::<String,_>("last_run").ok(),
+                "next_run": r.try_get::<String,_>("next_run").ok(),
                 "created_at": r.get::<String,_>("created_at"),
             })
         })
@@ -1377,7 +1378,7 @@ pub(crate) async fn search_all(
     let like = format!("%{query}%");
     let pool = db_pool(&s)?;
     let items = sqlx::query(
-        "SELECT id, kind, title, year, path FROM media_items WHERE title LIKE ? ORDER BY title COLLATE NOCASE LIMIT ?",
+        "SELECT id, kind, COALESCE(NULLIF(display_title, ''), title) AS title, year, path FROM media_items WHERE COALESCE(NULLIF(display_title, ''), title) LIKE ? ORDER BY title COLLATE NOCASE LIMIT ?",
     )
     .bind(&like)
     .bind(limit)

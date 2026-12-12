@@ -32,6 +32,10 @@ pub struct Branding {
     /// Jellyfin client instead. Empty or unset falls back to `"full"`.
     #[serde(default)]
     pub ui_mode: Option<String>,
+    /// UI language code (`en`, `fr`, `es`, `de`). Titles, synopses and episode
+    /// descriptions follow it when a viewer has no personal metadata language.
+    #[serde(default)]
+    pub ui_language: Option<String>,
 }
 
 async fn get(pool: &SqlitePool, key: &str) -> Option<String> {
@@ -82,6 +86,7 @@ pub async fn load(pool: Option<&SqlitePool>) -> Branding {
         ui_appearance: get(pool, "ui_appearance").await,
         ui_layout: get(pool, "ui_layout").await,
         ui_mode: get(pool, "ui_mode").await,
+        ui_language: get(pool, "ui_language").await,
     }
 }
 
@@ -128,6 +133,12 @@ pub async fn save(pool: &SqlitePool, branding: &Branding) -> Result<(), sqlx::Er
         pool,
         "ui_mode",
         branding.ui_mode.as_deref().unwrap_or("").trim(),
+    )
+    .await?;
+    set(
+        pool,
+        "ui_language",
+        branding.ui_language.as_deref().unwrap_or("").trim(),
     )
     .await?;
     Ok(())

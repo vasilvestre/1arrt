@@ -88,14 +88,17 @@ impl TvdbProvider {
             .map_err(|e| Error::Other(format!("tvdb search JSON: {e}")))?;
         let mut out = Vec::new();
         for item in value["data"].as_array().into_iter().flatten() {
-            let Some(title) = item["name"].as_str() else {
+            let Some(name) = item["name"].as_str() else {
                 continue;
             };
+            // TVDB names a Japanese series in Japanese; releases use the English
+            // title, so match on that when TVDB has one.
+            let title = item["translations"]["eng"].as_str().unwrap_or(name);
             out.push(SearchCandidate {
                 ids: ExternalIds {
                     tmdb: None,
                     imdb: None,
-                    tvdb: item["tvdb_id"].as_i64(),
+                    tvdb: tvdb_id(item),
                 },
                 title: title.to_string(),
                 original_title: None,
@@ -112,4 +115,12 @@ impl TvdbProvider {
         }
         Ok(out)
     }
+}
+
+/// TVDB answers `tvdb_id` as a string in v4 search results, and as a number in
+/// some cached fixtures. Read both.
+fn tvdb_id(item: &serde_json::Value) -> Option<i64> {
+    item["tvdb_id"]
+        .as_i64()
+        .or_else(|| item["tvdb_id"].as_str().and_then(|raw| raw.parse().ok()))
 }

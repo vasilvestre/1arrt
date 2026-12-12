@@ -10,7 +10,7 @@ use onerarrt::db::{self, SqlitePool};
 use onerarrt::media::metadata::{MetadataCache, TmdbProvider};
 use tempfile::TempDir;
 use tower::ServiceExt;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SEARCH_MOVIE_JSON: &str = r#"{
@@ -352,27 +352,30 @@ async fn tvdb_search_provider() {
         .and(path("/v4/search"))
         .and(wiremock::matchers::header("authorization", "Bearer tok"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(
-            r#"{"data":[{"tvdb_id":121361,"name":"Game of Thrones","year":"2011"}]}"#,
+            r#"{"data":[{"tvdb_id":"121361","name":"\u30b2\u30fc\u30e0\u30fb\u30aa\u30d6\u30fb\u30b9\u30ed\u30fc\u30f3\u30ba","translations":{"eng":"Game of Thrones"},"year":"2011"}]}"#,
             "application/json",
         ))
         .mount(&server)
         .await;
     unsafe {
-        std::env::set_var("ONERARRT_TVDB_API_KEY", "test-key");
         std::env::set_var("ONERARRT_TVDB_BASE_URL", server.uri());
     }
     let (_dir, pool) = test_pool().await;
-    let app = app_with(&pool, None).await;
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    state.set_tvdb(Some(Arc::new(onerarrt::media::tvdb::TvdbProvider::new(
+        "test-key",
+    ))));
+    let app = router_with_state(state);
     let res = app
         .oneshot(get("/api/v1/metadata/tvdb/search?q=thrones"))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let body = body_json(res).await;
+    // TVDB names the series in Japanese; matching needs the English title.
     assert_eq!(body[0]["title"], "Game of Thrones");
     assert_eq!(body[0]["ids"]["tvdb"], 121361);
     unsafe {
-        std::env::remove_var("ONERARRT_TVDB_API_KEY");
         std::env::remove_var("ONERARRT_TVDB_BASE_URL");
     }
 }
@@ -491,7 +494,7 @@ async fn item_backdrop_shares_the_poster_endpoint_s_saved_match() {
 }
 
 #[tokio::test]
-async fn missing_episodes_lists_what_tmdb_has_and_the_library_does_not() {
+async fn episodes_lists_what_tmdb_has_with_the_on_disk_flag() {
     let (_directory, pool) = test_pool().await;
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -545,17 +548,191 @@ async fn missing_episodes_lists_what_tmdb_has_and_the_library_does_not() {
     *state.tmdb.write().unwrap() = Some(Arc::new(provider));
     let app = router_with_state(state);
 
+    let response = app.oneshot(get("/api/v1/items/e1/episodes")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["tmdb_id"], 100);
+    assert_eq!(body["seasons"][0]["season_number"], 1);
+    let episodes = body["seasons"][0]["episodes"].as_array().unwrap();
+    assert_eq!(episodes.len(), 2);
+    assert_eq!(episodes[0]["episode_number"], 1);
+    assert_eq!(episodes[0]["name"], "Pilot");
+    assert_eq!(episodes[0]["on_disk"], true);
+    assert_eq!(episodes[0]["size"], 1);
+    assert_eq!(episodes[1]["episode_number"], 2);
+    assert_eq!(episodes[1]["name"], "Second");
+    assert_eq!(episodes[1]["on_disk"], false);
+    assert!(episodes[1]["size"].is_null());
+    // The on-disk file also gets a readable tile title instead of the release name.
+    let title: Option<String> =
+        sqlx::query_scalar("SELECT display_title FROM media_items WHERE id = 'e1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(title.as_deref(), Some("My Show · S01E01 · Pilot"));
+}
+
+#[tokio::test]
+async fn a_private_language_does_not_freeze_the_shared_tile_titles() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/tv"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"results":[{"id":100,"name":"My Show","first_air_date":"2020-01-01"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/100"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":100,"name":"My Show","seasons":[{"season_number":1,"episode_count":1}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/100/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"season_number":1,"episodes":[{"id":1,"episode_number":1,"name":"Pilot"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
+         VALUES ('e1', 'series', 'My Show - S01E01 - Pilot', NULL,
+                 '/tv/My Show/Season 01/My Show - S01E01 - Pilot.mkv', 1, '2024-01-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO episodes (id, series_id, season, episode, title, path)
+         VALUES ('ep1', 'series1', 1, 1, 'My Show - S01E01 - Pilot',
+                 '/tv/My Show/Season 01/My Show - S01E01 - Pilot.mkv')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The interface is French, but this viewer reads metadata in English.
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('ui_language', 'fr')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO user_player_settings (user_id, metadata_language) VALUES ('default', 'en')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_cache(MetadataCache::new(pool.clone()));
+    *state.tmdb.write().unwrap() = Some(Arc::new(provider));
+    let app = router_with_state(state);
+
+    let response = app.oneshot(get("/api/v1/items/e1/episodes")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["seasons"][0]["episodes"][0]["name"], "Pilot");
+    // Keeping the release name beats showing one viewer's language to all the others.
+    let title: Option<String> =
+        sqlx::query_scalar("SELECT display_title FROM media_items WHERE id = 'e1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(title, None);
+}
+
+#[tokio::test]
+async fn episode_details_carry_the_tmdb_review_and_the_guest_cast() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/tv"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"results":[{"id":100,"name":"My Show","first_air_date":"2020-01-01"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/100"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":100,"name":"My Show","seasons":[{"season_number":1,"episode_count":2}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/100/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"season_number":1,"name":"Season One","episodes":[
+                {"id":1,"episode_number":1,"name":"Pilot","overview":"It begins.",
+                 "air_date":"2020-01-01","runtime":52,"still_path":"/still.jpg",
+                 "vote_average":8.1}
+            ]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/100/season/1/episode/1/credits"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"cast":[{"name":"Jane Doe","character":"Captain","order":0}],
+                "crew":[{"name":"Sam Writer","job":"Writer"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
+         VALUES ('ep1', 'series', 'My Show - S01E01 - Pilot', NULL,
+                 '/tv/My Show/Season 01/My Show - S01E01 - Pilot.mkv', 1024, '2024-01-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO episodes (id, series_id, season, episode, title, path)
+         VALUES ('ep1', 'series1', 1, 1, 'My Show - S01E01 - Pilot',
+                 '/tv/My Show/Season 01/My Show - S01E01 - Pilot.mkv')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_image_base(server.uri())
+        .with_cache(MetadataCache::new(pool.clone()));
+    *state.tmdb.write().unwrap() = Some(Arc::new(provider));
+    let app = router_with_state(state);
+
     let response = app
-        .oneshot(get("/api/v1/items/e1/missing-episodes"))
+        .oneshot(get("/api/v1/items/ep1/episode-details"))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
     assert_eq!(body["tmdb_id"], 100);
-    assert_eq!(body["seasons"][0]["season_number"], 1);
-    assert_eq!(body["seasons"][0]["missing"].as_array().unwrap().len(), 1);
-    assert_eq!(body["seasons"][0]["missing"][0]["episode_number"], 2);
-    assert_eq!(body["seasons"][0]["missing"][0]["title"], "Second");
+    assert_eq!(body["series_title"], "My Show");
+    assert_eq!(body["season"], 1);
+    assert_eq!(body["episode"], 1);
+    assert_eq!(body["name"], "Pilot");
+    assert_eq!(body["overview"], "It begins.");
+    assert_eq!(body["runtime_minutes"], 52);
+    assert_eq!(body["vote_average"].as_f64().unwrap().round(), 8.0);
+    assert_eq!(body["size"], 1024);
+    assert!(body["still_url"].as_str().unwrap().ends_with("/still.jpg"));
+    assert_eq!(body["cast"][0]["name"], "Jane Doe");
+    assert_eq!(body["cast"][0]["role"], "Captain");
+    assert_eq!(body["crew"][0]["name"], "Sam Writer");
 }
 
 #[tokio::test]
@@ -645,4 +822,213 @@ async fn ambiguous_match_waits_for_identify_then_serves_the_chosen_candidate() {
         .unwrap();
     let still_listed = body_json(still_listed).await;
     assert_eq!(still_listed["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn details_carry_the_library_facts_next_to_the_tmdb_review() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"results":[{"id":42,"title":"My Movie","release_date":"2022-05-01"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/42"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":42,"title":"My Movie","overview":"A review.",
+                "runtime":101,"vote_average":7.5,"genres":[{"name":"Drama"}],
+                "status":"Released","tagline":"A tagline","release_date":"2022-05-01"}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/42/credits"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"cast":[{"name":"An Actor","character":"Lead","order":0}],
+                "crew":[{"name":"A Director","job":"Director"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime, monitor_mode, quality_profile)
+         VALUES ('m1', 'movie', 'My Movie', 2022, '/movies/My Movie (2022)/My Movie.mkv',
+                 1, 1700000000, 'none', 'HD-1080p')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_cache(MetadataCache::new(pool.clone()));
+    *state.tmdb.write().unwrap() = Some(Arc::new(provider));
+    let app = router_with_state(state);
+
+    let response = app.oneshot(get("/api/v1/items/m1/details")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["tmdb_id"], 42);
+    assert_eq!(body["quality_profile"], "HD-1080p");
+    assert_eq!(body["monitored"], false);
+    assert_eq!(body["added_at"], "2023-11-14 22:13:20");
+    assert_eq!(body["runtime_minutes"], 101);
+    assert_eq!(body["cast"][0]["name"], "An Actor");
+    assert_eq!(body["crew"][0]["role"], "Director");
+}
+
+#[tokio::test]
+async fn details_and_episodes_follow_the_ui_language() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"results":[{"id":42,"title":"My Movie","release_date":"2022-05-01"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    // Only the French detail answers, so a request without `language=fr` fails.
+    Mock::given(method("GET"))
+        .and(path("/movie/42"))
+        .and(query_param("language", "fr"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":42,"title":"Mon Film","overview":"Une critique en francais.",
+                "tagline":"Une accroche","genres":[{"name":"Drame"}],"status":"Sorti",
+                "runtime":101,"vote_average":7.5,"release_date":"2022-05-01"}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/42/credits"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(r#"{"cast":[],"crew":[]}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
+         VALUES ('m1', 'movie', 'My Movie', 2022, '/movies/My Movie (2022)/My Movie.mkv',
+                 1, 1700000000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // What the Settings > General language chips store.
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('ui_language', 'fr')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_cache(MetadataCache::new(pool.clone()));
+    *state.tmdb.write().unwrap() = Some(Arc::new(provider));
+    let app = router_with_state(state);
+
+    let response = app.oneshot(get("/api/v1/items/m1/details")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["overview"], "Une critique en francais.");
+    assert_eq!(body["tagline"], "Une accroche");
+    assert_eq!(body["genres"][0], "Drame");
+}
+
+/// Anime can be matched on TVDB, which carries no synopsis, cast or translation
+/// in our storage. TMDB still supplies the text, so the page is not empty.
+#[tokio::test]
+async fn anime_matched_on_tvdb_still_gets_the_tmdb_review() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v4/login"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(r#"{"data":{"token":"tok"}}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v4/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"data":[{"tvdb_id":"121361","name":"My Anime","year":"2013"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search/tv"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"results":[{"id":777,"name":"My Anime","first_air_date":"2013-04-01"}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    // Only the French detail answers, so the language has to reach TMDB.
+    Mock::given(method("GET"))
+        .and(path("/tv/777"))
+        .and(query_param("language", "fr"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":777,"name":"Mon Anime","overview":"Un synopsis en francais.",
+                "first_air_date":"2013-04-01","genres":[{"name":"Animation"}],
+                "status":"Ended","number_of_seasons":1,"number_of_episodes":2}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/777/credits"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(r#"{"cast":[],"crew":[]}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
+         VALUES ('a1', 'anime', 'My Anime', 0, '/anime/My Anime/My Anime S01E01.mkv',
+                 1, 1700000000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('anime_metadata_source', 'tvdb')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('ui_language', 'fr')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    unsafe {
+        std::env::set_var("ONERARRT_TVDB_BASE_URL", server.uri());
+    }
+
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_cache(MetadataCache::new(pool.clone()));
+    *state.tmdb.write().unwrap() = Some(Arc::new(provider));
+    state.set_tvdb(Some(Arc::new(onerarrt::media::tvdb::TvdbProvider::new(
+        "test-key",
+    ))));
+    let app = router_with_state(state);
+
+    let response = app.oneshot(get("/api/v1/items/a1/details")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["tmdb_id"], 777);
+    assert_eq!(body["overview"], "Un synopsis en francais.");
+    assert_eq!(body["genres"][0], "Animation");
+    unsafe {
+        std::env::remove_var("ONERARRT_TVDB_BASE_URL");
+    }
 }

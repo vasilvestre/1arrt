@@ -258,7 +258,7 @@ async fn get_movie_maps_detail_and_images() {
         .unwrap()
         .with_cache(MetadataCache::new(pool));
 
-    let movie = provider.get_movie(603).await.unwrap();
+    let movie = provider.get_movie(603, None).await.unwrap();
 
     assert_eq!(movie.title, "The Matrix");
     assert_eq!(movie.ids.tmdb, Some(603));
@@ -302,14 +302,14 @@ async fn get_series_and_season_map_details() {
         .unwrap()
         .with_cache(MetadataCache::new(pool));
 
-    let series = provider.get_series(1399).await.unwrap();
+    let series = provider.get_series(1399, None).await.unwrap();
     assert_eq!(series.name, "Game of Thrones");
     assert_eq!(series.ids.tvdb, Some(121361));
     assert_eq!(series.year, Some(2011));
     assert_eq!(series.seasons.len(), 1);
     assert_eq!(series.seasons[0].episode_count, Some(10));
 
-    let season = provider.get_season(1399, 1).await.unwrap();
+    let season = provider.get_season(1399, 1, None).await.unwrap();
     assert_eq!(season.season_number, 1);
     assert_eq!(season.episodes.len(), 1);
     assert_eq!(season.episodes[0].episode_number, 1);
@@ -329,7 +329,7 @@ async fn tmdb_server_error_is_typed() {
         .await;
 
     let provider = TmdbProvider::with_base_url("eyJtest-key", server.uri()).unwrap();
-    let error = provider.get_movie(999).await.unwrap_err();
+    let error = provider.get_movie(999, None).await.unwrap_err();
 
     match error {
         MetadataError::Status { status, .. } => assert_eq!(status, 500),
