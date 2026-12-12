@@ -8,7 +8,7 @@ Legend:
 - **Missing**: not implemented.
 - **Blocked**: needs a real device, client, credential, or product decision that this environment cannot supply.
 
-Last updated: 2026-12-08 (multi-version files; per-user library display language from TMDB translations).
+Last updated: 2026-12-09 (SyncPlay protocol parity: group wait, latency compensation, per-session routing, session-end presence).
 
 ## Summary
 
@@ -20,20 +20,20 @@ Last updated: 2026-12-08 (multi-version files; per-user library display language
 - Subtitles: Done.
 - UI: Done for the listed screens. Playwright smoke tests exist as a script outside `check.sh`.
 - Operations (tasks, health, backup, notifications, audit): Done.
-- Interoperability: Done for migration importers and the core Jellyfin adapter. Optional Jellyfin endpoints are tracked by the blocked client matrix. DLNA direct play is done; transcoding is blocked on a real DLNA client. SyncPlay is partial (see gap 10).
+- Interoperability: Done for migration importers and the core Jellyfin adapter. Optional Jellyfin endpoints are tracked by the blocked client matrix. DLNA direct play is done; transcoding is blocked on a real DLNA client. SyncPlay covers the full Jellyfin protocol surface, group wait and per-session routing included (see gap 10).
 
 ## Remaining gaps
 
 1. Legacy import reads JSON or SQLite for Sonarr/Radarr series and movies, Prowlarr indexers, quality profiles, custom formats, Jellyfin users and watched state. Episodes and Emby databases are not imported.
 2. The Jellyfin adapter implements the core endpoints clients need. Optional endpoints (Live TV, plugins, full transcode profiles) stay open and are tracked with the blocked client matrix.
 3. DLNA advertises each item's real container (MP4, Matroska, WebM or MPEG-TS) and serves it from `/api/v1/items/{id}/stream`. Transcoding to a client profile needs a real DLNA device to validate, and none is on this host.
-4. Hardware transcode was validated on an NVIDIA RTX 2060 with `h264_nvenc` (real HLS encode). VAAPI and QSV paths are probed but were not validated on this host. Run the ignored test with `cargo test --test playback_hls hardware_encoder_writes_playlist_when_available -- --ignored`.
-5. The Playwright end-to-end tests need Node, Chrome and ffmpeg. They start their own server. `./check.sh` does not run them.
+4. Hardware transcode was validated on an NVIDIA RTX 2060 with `h264_nvenc` (real HLS encode). VAAPI and QSV paths are probed but were not validated on this host. Run `cargo test --test playback detects_an_h264_encoder` to see whether this host exposes an encoder.
+5. The Playwright end-to-end tests need Node, Chrome and ffmpeg. They start their own server, which `scripts/playwright-smoke.sh` builds with `--features syncplay`. `./check.sh` does not run them. Verified on 2026-12-09: `syncplay.spec.ts` 8/8 and `api.spec.ts` 12/12 pass; the canvas specs (`ui`, `player`, `settings`, `banner`) fail at coordinate clicks on this host, which needs a look.
 6. TVDB search needs an API key. IMDb has identifier lookup only.
 7. Trickplay images are generated on demand, not pre-generated for a whole library.
 8. The filesystem watcher polls every tenth second with a configurable interval, so new files appear after a delay.
 9. The Jellyfin client matrix needs real clients (Jellyfin Web, Findroid, Infuse, Emby mobile). This host has none.
-10. SyncPlay covers group create/join/leave and play/pause/seek fan-out, behind the `syncplay` feature flag. Shared playlist/queue management, buffering negotiation and ping-based latency compensation are not implemented, and there is no session-expiry/presence mechanism, so a member that disconnects without calling `Leave` stays in the group until someone else's `Leave` empties it.
+10. SyncPlay implements Jellyfin's protocol surface (group create/join/leave/list/get, the shared play queue, pause/unpause/seek/stop, repeat and shuffle, and the `SyncPlayGroupUpdate`/`SyncPlayCommand` messages clients listen for), behind the `syncplay` feature flag. Group wait works as in Jellyfin: a buffering member holds the group in the `Waiting` state for up to 30 seconds or until every member reports `Ready`, `SetIgnoreWait` keeps a member out of the wait, and the held `Unpause` is released at the end. `Ping` latency moves `SyncPlayCommand.When` ahead of `EmittedAt`. Messages are routed per session through `/socket?api_key=<token>`. Membership ends on socket close, token revoke, `/Sessions/Logout`, or 15 minutes of silence. Queued items must exist in the library; there is no per-user folder policy, so `LibraryAccessDenied` only covers unknown items.
 11. Runtime plugins cover notification formatters only: a WASM module loaded from `ONERARRT_PLUGINS_DIR` (default `plugins/`) formats a webhook body, assigned per target through `GET/POST /api/v1/plugins` or Settings > Notifications. Metadata-provider and subtitle-provider plugins are not implemented. See `docs/interop.md` §4.4, behind the `plugins` feature flag.
 
 ## 1. Library management
@@ -52,6 +52,7 @@ Last updated: 2026-12-08 (multi-version files; per-user library display language
 | Hardware transcoding choice (UI) | Done | `GET/POST /settings/transcode` saved in `settings`, wins over `ONERARRT_ENCODER` / `ONERARRT_VAAPI_DEVICE` + test + e2e |
 | Preferred audio / subtitle language | Done | Picked when a video's tracks arrive (text subtitles first, one restart at most) + unit test |
 | Required audio per quality profile | Done | `required_audio` rejects a release whose name lacks a required language (`missing required audio: <code>`); Latin American Spanish `es-419` and Castilian `es-ES` stay distinct; builtin `bilingual-1080p` needs English and `es-419`; a grab stores the requirement and the import checks the file's real audio tracks with ffprobe, refusing the import (blocklist + re-search) when one is missing + tests |
+| Language tiers per quality profile | Done | `[[language_tiers]]` sets the order: audio tags first, subtitle tags as the fallback; the first tier a release satisfies adds its score and names the reason, and a release matching no tier is rejected; `VOSTFR` and `SUBFRENCH` count as subtitles, never as French audio; builtin `fr-1080p` asks for French audio then French subtitles, so a season with no dub still lands; the import audio check follows the matched tier; `GET /profiles` returns the tiers and the request form picks a profile + tests |
 | Path per item | Done | `target_path` column + endpoint + test |
 | Quality profile per item | Done | column + endpoint + test |
 | Monitor mode (all/future/first/latest/none) | Done | backend + UI selector + tests |
@@ -64,9 +65,14 @@ Last updated: 2026-12-08 (multi-version files; per-user library display language
 | Collections (Radarr) | Done | table + API + screen + Jellyfin BoxSets + tests |
 | Studios/networks | Done | table + API + screen + test |
 | Calendar | Done | `/api/v1/calendar` + Calendar screen + test |
-| History | Done | imports table + `/api/v1/history` + History screen |
+| History | Done | imports table + `/api/v1/history` + History screen; each row shows a readable date and a success/danger badge |
 | Wanted/missing | Done | `/api/v1/wanted` + Wanted screen + test |
-| Season view: downloaded vs. missing episodes | Done | `/api/v1/items/{id}/missing-episodes` matches the series on TMDB and diffs its seasons against the `episodes` table; Seasons screen renders missing rows with a per-episode and per-season Request button + test |
+| Season view: downloaded vs. missing episodes | Done | `/api/v1/items/{id}/episodes` matches the series on TMDB and serves every episode with its name, synopsis, air date, runtime, rating, still and an `on_disk` flag computed from the `episodes` table; the Seasons screen plays a file, requests what is missing per episode and per season + test |
+| Item page: cast, crew, genres, runtime | Done | `/api/v1/items/{id}/details` returns the TMDB overview, tagline, genres, rating, runtime, status and credits (12 cast with photos, key crew), plus the library facts `added_at` (file mtime), `quality_profile` and `monitored`. The detail page shows them as chips, fact stats, person cards, a per-minute readable duration, an added date and a row of crew. Items TMDB does not know still open with their library facts |
+| Content in the viewer's language | Done | The Settings language chips store `ui_language` with the branding, so the choice survives a reload. `display_language` falls back to it when no personal `metadata_language` is set, and the detail, season and episode endpoints pass it to TMDB, which returns the localized synopsis, tagline, genres, season name and episode names. Localized titles the provider sends are kept in `metadata_json`, so series tiles show the provider title of the show (`L'Attaque des Titans`, `Jujutsu Kaisen`) instead of the folder name; a boot task backfills those translations for items matched before they were stored, 500 per start, so the grid is localized without opening a tile. The UI labels, the Watch bar, the detail, season and episode pages and the TMDB production status all follow the same setting. A `?lang=` in the address still wins. Locale codes: TMDB takes `fr` or `fr-BE`; a region TMDB has no entry for falls back to the base language, and `fr-CA` really differs (`Danse Lascive`). `tmdb_language` lowercases the code, accepts two letters plus an optional two-letter region, maps the internal `es-419`/`es-005` to `es-MX`, and drops anything else so TMDB never answers in English by accident. TVDB is a matching source only, never a text source: its search answers `tvdb_id` as a string and names a Japanese series in Japanese, so `tvdb::search` reads both number and string and keeps the `translations.eng` title for scoring. An anime matched on TVDB still gets a TMDB id for the synopsis, cast and translations, so the anime pages stay in the viewer's language. Fetching is cached per language, not per user: `metadata_cache` keys carry the code (`tmdb:tv:1429:fr`), so two viewers of the same language share one entry and the server never calls TMDB twice for it. The stored `metadata_json` is language neutral (it keeps the whole translations map), and an episode tile title is only materialized when the viewer reads in the shared interface language, so a personal `metadata_language` cannot freeze the tiles of everyone else |
+| Subtitle search per file, scored and retimed | Done | The detail and episode pages carry a Subtitles panel. `GET /api/v1/items/{id}/subtitles/search?lang=` probes the file with ffprobe, searches every configured provider (Subdl when its key is set, OpenSubtitles when its key is set, Gestdown always, no key) and hands back srt, vtt and ass payloads, unpacking a zip archive when a provider answers with one. Keys are stored from Settings > General > Metadata > Subtitles and never leave the server; the panel shows which provider each hit came from. A WEB-DL file and a WEBRip subtitle count as the same source, and a provider's own language case (`FR`) is written lowercase so the sidecar joins the rest of the library and scores every hit against the release name (resolution, source, release group, edition, frame rate, downloads). Providers are a registry: `SubtitleProvider` has `name`, `search`, `download`, `providers()` lists OpenSubtitles (only when `ONERARRT_OPENSUBTITLES_API_KEY` is set) and Gestdown (`api.gestdown.info`, no key, series only, looks shows up by TMDB id then seasons/episodes, maps our two-letter codes to the Addic7ed names it expects, and compares a show name without its year because Gestdown writes `Attack on Titan (2013)`; an episode search sends the show folder name, since a release file name matches no show). A failing provider is skipped and logged, so one dead service never empties the panel. Each row also carries a chip naming the provider that offered it, and the download posts `{provider, id}` back. Each row shows the score, a chip per signal with ✓ or ✗, and the language, hearing-impaired and machine-translation flags. `POST /api/v1/items/{id}/subtitles/fetch` downloads the picked file, rescales every cue when the provider frame rate differs from the file, writes `{stem}.{lang}.{srt,vtt}` next to the media and records it in `subtitles`. Imports call the same path with `auto_fetch`, which only takes a hit scoring 60 or more, skips languages that already have a sidecar, and falls back to the interface language when the `subtitle_languages` setting is empty. Scoring and retiming live in `src/media/subtitle_match.rs` with unit tests; `tests/requests/api.rs` covers the endpoint end to end |
+| Episode page: synopsis, still, guest cast | Done | `/api/v1/items/{id}/episode-details` finds the series on TMDB, then serves the episode name, synopsis, air date, runtime, rating, still, file size and the per-episode credits (guest cast + key crew). Episode rows on the Seasons screen open it, so one episode reads like one film + test |
+| Library tiles: resolution and monitor state | Done | `caption()` reads the resolution out of the file name (`2160p` shows as `4K`) and appends `Not monitored` when `monitor_mode = none`; the Library toolbar shows the number of matching titles and its filters follow the UI language |
 | Cut-off unmet | Done | `/cutoff-unmet` + `/upgrade` + test |
 
 ## 2. Release pipeline
@@ -102,6 +108,13 @@ Last updated: 2026-12-08 (multi-version files; per-user library display language
 | Rename templates | Done | naming module + golden tests |
 | Subtitle sidecar handling | Done | scan detection + download/upgrade sidecars + tests |
 | Media info (ffprobe) | Done | `/media-info` + test |
+| Downloads screen: state counts, time left, speed and controls | Done | Active / Queued / Completed come from the client's `progress`, and a Down speed total from `dlspeed`. Each row shows size, state, `eta` as `12 min left`, the current speed, the connected seeds and the ratio, plus Pause/Resume and Remove buttons backed by `POST /api/v1/downloads/{hash}/pause|resume` and `DELETE /api/v1/downloads/{hash}`. Under the queue, `Recent grabs` lists what the pipeline took and where it stands (state, failure reason, progress), so a grab that never reached the library is visible + test |
+| Attention banner | Done | `components::attention_banner` shows a failure the user can act on, on every screen, with one button to the screen that fixes it: failed grabs open Downloads, a missing TMDB key opens Settings. It is not dismissible, so it stays until the cause is gone + gallery story |
+| Download client: live queue | Done | A qBittorrent client saved from Settings is used for the whole queue: `POST /api/v1/download-clients` stores it and swaps the live client without a restart, `GET /api/v1/download-clients/{name}/health` reports reachability, app and WebAPI versions plus up/down speed, and the Downloads screen lists the real torrents. The seed count is the swarm count (`num_complete`), not the connected seeds, so a finished torrent no longer reads `0 seeds` |
+| Global queue in the sidebar | Done | Under the title count, `activity_line` shows what the pipeline is doing right now (`2 downloads running · 1 waiting`) from the `downloads` list the app already loads, and hides itself when nothing runs. A request no longer disappears into silence |
+| Library health: stale scan | Done | `GET /api/v1/stats` reports `days_since_scan` from `scan_runs` with julianday arithmetic, so no timestamp format is assumed and a never-scanned library returns null. The attention banner says "No scan for 9 days" once a week passes, with a `Run a scan` button that posts `scan` + test |
+| Copy an error message | Done | Canvas text cannot be selected, so `status_banner` and `attention_banner` carry a `Copy` button beside `Dismiss` / the action. It writes the message to the clipboard with `navigator.clipboard.writeText` (`client::copy_text`, browser only, no-op natively), which is what a user needs to paste a failure into a report. The two button labels come from `i18n`, and the Discover screen no longer repeats the same message under the page + gallery story |
+| Loading placeholders | Done | `components::skeleton` and `components::skeleton_lines` draw muted blocks in the shape of the content while a request runs: the Library grid, the Home shelves, the detail synopsis, the episode synopsis and the season rows. The empty text only appears once the answer arrived (`state.library_loaded`), so a slow scan no longer looks like an empty library + gallery story |
 
 ## 4. Naming and files
 
@@ -139,7 +152,7 @@ Last updated: 2026-12-08 (multi-version files; per-user library display language
 | Continue watching / Next up / series pages | Done | `/api/v1/items` carries resume, watched, season and episode; Home shelves, series episode list, mark watched + tests |
 | Sessions/remote control | Done | list/detail + playing/progress/stop + ping/logout + admin revoke (`DELETE /Sessions/{id}`, `/api/v1/sessions/{id}`) with token invalidation + `ForceLogout` + test + Settings > Sessions UI |
 | Sync/offline | Done | manifest + download + Jellyfin Download + test |
-| SyncPlay (group watch) | Partial | New/Join/Leave + Pause/Unpause/Seek fan-out over the session broadcast bus; behind `syncplay` feature flag. No shared queue, buffering negotiation, or ping compensation; see gap 10 |
+| SyncPlay (group watch) | Done | Full Jellyfin route and message surface: groups, shared play queue, pause/unpause/seek/stop, repeat and shuffle, group wait, latency compensation, per-session routing, `SyncPlayGroupUpdate`/`SyncPlayCommand`; behind `syncplay` feature flag. No per-user library policy; see gap 10 |
 
 ## 7. Users and security
 
@@ -170,7 +183,7 @@ Last updated: 2026-12-08 (multi-version files; per-user library display language
 | Feature | Status | Notes |
 |---|---|---|
 | Request movie/series/season/episode | Done | season/episode fields + API + Seerr + test |
-| Approval workflow | Done | approve/decline + Seerr + tests |
+| Approval workflow | Done | approve/decline + Seerr + tests; the Requests screen shows who asked and when (`created_at`) |
 | Request from the library search | Done | Library search also asks TMDB once typing pauses; titles not on disk show their poster and a Request button (request + approve) + e2e |
 | Quotas | Done | table + API + enforcement + test |
 | Request quality/4K dimension | Done | `quality_profile_id` + `is_4k` columns + Seerr `qualityProfileId`/`is4k` + test |
@@ -230,7 +243,8 @@ Last updated: 2026-12-08 (multi-version files; per-user library display language
 
 | Feature | Status | Notes |
 |---|---|---|
-| Tasks (scan only) | Done | scheduled_tasks with scan/rss/backup kinds + UI + test + `docs/screenshots/tasks-kinds.png` |
+| Tasks (scan only) | Done | scheduled_tasks with scan/rss/backup kinds + UI + test + `docs/screenshots/tasks-kinds.png`. The table shows a readable start (`8 Dec 2026, 12:46`) and the run duration from `started_at`/`finished_at` |
+| Scheduled jobs | Done | The Tasks screen lists every scheduled job with its kind, its cadence in plain words (`Every day`), its last run and its next run (`next_run` computed by the server from `last_run`/`created_at` plus `interval_seconds`). Each row has a Delete button. The form picks the cadence from four buttons instead of asking for seconds |
 | Backup/restore | Done | CLI + tests |
 | Health checks | Done | `/api/v1/debug/health` + test |
 | Notifications | Done | table + CRUD + dispatch + Settings UI + test |
@@ -249,7 +263,7 @@ Last updated: 2026-12-08 (multi-version files; per-user library display language
 | Direct SQLite migration | Done | Sonarr/Radarr/Prowlarr/Jellyfin SQLite read-only import + tests |
 | Quality profile/custom format import | Done | numeric quality ids resolved, `allowed` respected, source-prefixed names, custom format names; tested against real Sonarr/Radarr DBs |
 | User and watched-state import | Done | Jellyfin users + path-matched resume/watched state + tests |
-| Playwright end-to-end tests | Done | `scripts/playwright-smoke.sh`; 45 tests (UI clicks, playback, transcode, settings, banner, API) against a self-started server; needs Node, Chrome, ffmpeg, so not in `check.sh` |
+| Playwright end-to-end tests | Done | `scripts/playwright-smoke.sh`; 54 tests (UI clicks, playback, transcode, settings, banner, API, SyncPlay protocol) against a self-started server; the script builds the binary with `--features syncplay`; needs Node, Chrome, ffmpeg, so not in `check.sh` |
 | Jellyfin client compatibility matrix | Blocked | protocol matrix in `docs/jellyfin-compat.md`; needs a real client, none on this host |
 
 Run the end-to-end tests (they start their own server):
@@ -262,9 +276,12 @@ Run the end-to-end tests (they start their own server):
 
 | Feature | Status | Notes |
 |---|---|---|
+| Status banner | Done | The shell shows `state.status` above the page, with a Dismiss button, so a failed scan or a refused save stays on screen instead of vanishing under the next message |
+| Home counters | Done | Home shows the library totals from `/api/v1/stats` (`412 titles`, `Movies · 50`, ...) and each shelf title carries its card count |
 | Multi-language UI | Done | EN/FR/ES/DE + selector + screenshot |
 | Subtitles | Done | embedded detection + sidecars + search/download/upgrade |
-| Search across media | Done | `/search/all` + test |
+| Search across media | Done | `/search/all` + test. The Search screen also draws the three groups it returns (`In your library`, `Asked for`, `Subtitles`) above the release table, and `?screen=Search&q=title` fills the box and runs both searches |
+| Indexer filter on release search | Done | The Search screen pills are buttons. Picking one keeps only that indexer's releases, `All indexers` shows every result, and the screen shows a `N releases` count |
 | Keyboard shortcuts/a11y | Done | chords + ARIA roles + screenshot |
 
 

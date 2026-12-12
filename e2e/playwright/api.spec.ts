@@ -92,10 +92,18 @@ test("transcoded HLS serves a media playlist and a real segment", async ({ reque
   const dir = `${base()}/api/v1/items/${movie.id}/`;
   const init = master.match(/URI="([^"]+)"/)![1];
   const seg = master.split("\n").find((l) => l.trim() && !l.startsWith("#"))!.trim();
+  // The encoder writes both files after the playlist exists, so the first fetch
+  // can land on an empty file. Fetch until the body is there.
   for (const name of [init, seg]) {
-    const r = await request.get(new URL(name, dir).toString(), { timeout: 60_000 });
-    expect(r.ok(), name).toBe(true);
-    expect((await r.body()).length, name).toBeGreaterThan(500);
+    await expect
+      .poll(
+        async () => {
+          const r = await request.get(new URL(name, dir).toString(), { timeout: 60_000 });
+          return r.ok() ? (await r.body()).length : 0;
+        },
+        { timeout: 60_000, intervals: [500, 1000] },
+      )
+      .toBeGreaterThan(500);
   }
 });
 

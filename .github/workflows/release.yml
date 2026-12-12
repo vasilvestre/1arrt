@@ -88,7 +88,7 @@ jobs:
         # check.sh runs forge instead of cargo. Pin the version so a new release
         # does not change what CI compiles with.
         env:
-          FORGE_VERSION: v0.1.10
+          FORGE_VERSION: v0.2.0
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh
           echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
