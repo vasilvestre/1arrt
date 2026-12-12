@@ -370,7 +370,11 @@ pub fn router_with_access(
                         "MessageType": "ScanProgress",
                         "Data": progress,
                     });
-                    let _ = forward.send(value);
+                    let event = crate::jellyfin::Event {
+                        target: None,
+                        value,
+                    };
+                    let _ = forward.send(event);
                 }
             });
         }
@@ -516,6 +520,14 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     }
     #[cfg(feature = "arr")]
     crate::api::downloads::grabs::spawn_pipeline(state.clone());
+    #[cfg(feature = "media")]
+    {
+        // Titles and years the scan matched before translations were stored.
+        let localized = state.clone();
+        tokio::spawn(async move {
+            crate::api::library::metadata::backfill_translations(&localized).await;
+        });
+    }
     #[cfg(feature = "arr")]
     {
         // Webhook notifications for the download pipeline.

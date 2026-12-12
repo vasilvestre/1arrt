@@ -68,6 +68,23 @@ async fn group_state(pool: &sqlx::SqlitePool, group_id: &str) -> Option<(i64, i6
     .unwrap()
 }
 
+/// Read the bus until the event of `message_type` arrives; state and group
+/// updates share the same broadcast channel as the commands.
+async fn recv_until(
+    rx: &mut tokio::sync::broadcast::Receiver<jellyfin::Event>,
+    message_type: &str,
+) -> Value {
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+            .await
+            .expect("event arrived")
+            .expect("bus alive");
+        if event.value["MessageType"] == message_type {
+            return event.value;
+        }
+    }
+}
+
 #[tokio::test]
 async fn create_join_and_leave_persist_membership() {
     let (_dir, pool) = test_pool().await;
@@ -84,7 +101,7 @@ async fn create_join_and_leave_persist_membership() {
             ))
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
     }
 
     let members: i64 =
@@ -105,7 +122,7 @@ async fn create_join_and_leave_persist_membership() {
         ))
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
 
     for session in ["sess-1", "sess-2", "sess-3", "sess-4"] {
         let res = app
@@ -135,6 +152,11 @@ async fn create_join_and_leave_persist_membership() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
+/// Drop everything already queued so the next assertion reads a fresh fan-out.
+fn drain(rx: &mut tokio::sync::broadcast::Receiver<jellyfin::Event>) {
+    while rx.try_recv().is_ok() {}
+}
+
 #[tokio::test]
 async fn pause_unpause_and_seek_persist_and_fan_out() {
     let (_dir, pool) = test_pool().await;
@@ -142,7 +164,7 @@ async fn pause_unpause_and_seek_persist_and_fan_out() {
     let app = jellyfin::router_with_pool_events(pool.clone(), tx);
 
     let group_id = create_group(&app, "sess-1").await;
-    let _ = rx.recv().await.unwrap(); // GroupJoined
+    let _ = recv_until(&mut rx, "SyncPlayGroupUpdate").await; // GroupJoined
 
     let res = app
         .clone()
@@ -152,8 +174,11 @@ async fn pause_unpause_and_seek_persist_and_fan_out() {
         ))
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let _ = rx.recv().await.unwrap(); // UserJoined
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let _ = recv_until(&mut rx, "SyncPlayGroupUpdate").await; // GroupJoined
+    let _ = recv_until(&mut rx, "SyncPlayGroupUpdate").await; // UserJoined
+
+    drain(&mut rx);
 
     let res = app
         .clone()
@@ -165,11 +190,12 @@ async fn pause_unpause_and_seek_persist_and_fan_out() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     assert_eq!(group_state(&pool, &group_id).await, Some((12345, 1)));
-    let event = rx.recv().await.unwrap();
-    assert_eq!(event["MessageType"], "SyncPlayCommand");
+    let event = recv_until(&mut rx, "SyncPlayCommand").await;
     assert_eq!(event["Data"]["Command"], "Pause");
     assert_eq!(event["Data"]["GroupId"], group_id);
     assert_eq!(event["Data"]["PositionTicks"], 12345);
+
+    drain(&mut rx);
 
     let res = app
         .clone()
@@ -181,7 +207,12 @@ async fn pause_unpause_and_seek_persist_and_fan_out() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     assert_eq!(group_state(&pool, &group_id).await, Some((12345, 0)));
-    assert_eq!(rx.recv().await.unwrap()["Data"]["Command"], "Unpause");
+    assert_eq!(
+        recv_until(&mut rx, "SyncPlayCommand").await["Data"]["Command"],
+        "Unpause"
+    );
+
+    drain(&mut rx);
 
     let res = app
         .clone()
@@ -193,7 +224,7 @@ async fn pause_unpause_and_seek_persist_and_fan_out() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     assert_eq!(group_state(&pool, &group_id).await, Some((99999, 0)));
-    let event = rx.recv().await.unwrap();
+    let event = recv_until(&mut rx, "SyncPlayCommand").await;
     assert_eq!(event["Data"]["Command"], "Seek");
     assert_eq!(event["Data"]["PositionTicks"], 99999);
 }

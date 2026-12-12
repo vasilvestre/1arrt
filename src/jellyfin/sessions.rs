@@ -138,10 +138,18 @@ pub(super) async fn session_revoke(
     {
         tokens.remove(token);
     }
-    s.publish(json!({
-        "MessageType": "ForceLogout",
-        "Data": { "SessionId": id },
-    }));
+    #[cfg(feature = "syncplay")]
+    if let Some(token) = &session.token {
+        super::syncplay::drop_session(&s, token).await;
+    }
+    let target = session.token.as_deref();
+    s.publish_to(
+        target,
+        json!({
+            "MessageType": "ForceLogout",
+            "Data": { "SessionId": id },
+        }),
+    );
     StatusCode::NO_CONTENT.into_response()
 }
 
