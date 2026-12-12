@@ -1,0 +1,47 @@
+name = "French 1080p"
+cutoff = "1080p"
+upgrade_allowed = true
+allowed = ["1080p"]
+
+# French audio first. When a season has no French dub, French subtitles over
+# the original audio are the fallback, so the season is still grabbed instead
+# of staying empty. `multi` counts as French audio, the way the *arrs read a
+# MULTi release.
+#
+# `required_audio` is left empty on purpose: it would reject the subtitle
+# fallback at import time. Set it to ["fr"] on a profile that must have French
+# audio and nothing else.
+[[language_tiers]]
+name = "French audio"
+score = 30
+audio = ["fr"]
+
+[[language_tiers]]
+name = "French subtitles, original audio"
+score = 10
+subs = ["fr"]
+
+[sizes.1080p]
+min = "300MB"
+max = "15GB"
+
+[[custom_formats]]
+name = "x265"
+score = 5
+video_codec = "x265"
+
+[[custom_formats]]
+name = "bluray"
+score = 10
+source = "bluray"
+
+[[custom_formats]]
+name = "web-dl"
+score = 5
+source = "web-dl"
+
+[[custom_formats]]
+name = "cam"
+score = 0
+forbidden = true
+source = "cam"

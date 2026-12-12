@@ -1,6 +1,6 @@
-use crate::{RequestRow, State};
+use crate::{RequestRow, State, profile_plan};
 use rune::{Color, Cx, El, TextStyle, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Divider, Kit, SegmentedControl, TextInput};
+use rune_kit::{Button, ButtonVariant, Divider, Field, Kit, SegmentedControl, TextInput};
 
 fn pill(kit: &Kit, label: &str, fill: Color, ink: Color) -> El {
     row()
@@ -44,7 +44,26 @@ fn request_row(kit: &Kit, item: &RequestRow) -> El {
         .year
         .map(|year| year.to_string())
         .unwrap_or_else(|| "No year".to_string());
-    let meta = format!("{} - {}", year, kind_label(&item.kind));
+    let meta = match item
+        .quality_profile_id
+        .as_deref()
+        .filter(|profile| !profile.is_empty())
+    {
+        Some(profile) => format!("{year} - {} · {profile}", kind_label(&item.kind)),
+        None => format!("{year} - {}", kind_label(&item.kind)),
+    };
+    let asked = {
+        let who = match item.requested_by.as_str() {
+            "" | "anonymous" | "seerr" => String::new(),
+            user => user.to_string(),
+        };
+        match (who.is_empty(), item.created_at.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => format!("Asked by {who}"),
+            (true, false) => format!("Asked {}", crate::stamp_label(&item.created_at)),
+            (false, false) => format!("Asked by {who} · {}", crate::stamp_label(&item.created_at)),
+        }
+    };
 
     let approve = Button::new("Approve")
         .variant(ButtonVariant::Submit)
@@ -98,7 +117,8 @@ fn request_row(kit: &Kit, item: &RequestRow) -> El {
                         .color(kit.c.text_base)
                         .truncate(),
                 )
-                .child(text(meta).font(kit.ty.small).color(kit.c.text_muted)),
+                .child(text(meta).font(kit.ty.small).color(kit.c.text_muted))
+                .child(text(asked).font(kit.ty.text_xsmall).color(kit.c.text_faint)),
         )
         .child(status_badge(kit, &item.status))
         .child(approve)
@@ -136,20 +156,27 @@ fn response_error(body: &str) -> String {
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
 
-    let title_field = TextInput::new(&state.request_title)
-        .on_edit(|s: &mut State| &mut s.request_title)
+    let title_field = Field::new()
         .label("Title")
-        .placeholder("Movie or series title")
-        .width(None)
-        .on_edit(|s: &mut State| &mut s.request_title)
+        .control(
+            TextInput::new(&state.request_title)
+                .placeholder("Movie or series title")
+                .width(None)
+                .on_edit(|s: &mut State| &mut s.request_title)
+                .build(kit),
+        )
         .build(kit);
-    let year_field = TextInput::new(&state.request_year)
-        .on_edit(|s: &mut State| &mut s.request_year)
+    let year_field = Field::new()
         .label("Year")
-        .placeholder("2026")
-        .width(Some(120.0))
-        .on_edit(|s: &mut State| &mut s.request_year)
-        .build(kit);
+        .control(
+            TextInput::new(&state.request_year)
+                .placeholder("2026")
+                .width(None)
+                .on_edit(|s: &mut State| &mut s.request_year)
+                .build(kit),
+        )
+        .build(kit)
+        .w(120.0);
 
     let selected = if state.request_kind == "series" { 1 } else { 0 };
     let kind = SegmentedControl::new(&["Movie", "Series"], Some(selected))
@@ -163,6 +190,51 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             };
         })
         .build(kit);
+
+    // Quality profile picker: the label is the profile name, the line under it
+    // says what the profile does in plain words, including the language
+    // fallback. Empty means the server default.
+    let lang = state.lang;
+    let chosen = state
+        .profiles
+        .iter()
+        .position(|profile| profile.id == state.request_profile)
+        .or_else(|| {
+            state
+                .profiles
+                .iter()
+                .position(|profile| profile.id == "hd-1080p")
+        });
+    let mut profile_block = col().w_full().gap(6.0);
+    if let Some(chosen) = chosen {
+        let labels: Vec<&str> = state
+            .profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        profile_block = profile_block.child(
+            Field::new()
+                .label(crate::i18n::t(lang, "Quality profile"))
+                .control(
+                    SegmentedControl::new(&labels, Some(chosen))
+                        .on_pick(|s: &mut State, index: usize, _: &mut Tx| {
+                            if let Some(profile) = s.profiles.get(index) {
+                                s.request_profile = profile.id.clone();
+                            }
+                        })
+                        .build(kit),
+                )
+                .build(kit),
+        );
+        if let Some(profile) = state.profiles.get(chosen) {
+            profile_block = profile_block.child(
+                text(profile_plan(lang, profile))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .wrap(),
+            );
+        }
+    }
 
     let submit = Button::new("Submit request")
         .variant(ButtonVariant::Submit)
@@ -188,6 +260,11 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 "title": title,
                 "year": year,
                 "kind": s.request_kind,
+                "quality_profile_id": if s.request_profile.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::Value::String(s.request_profile.clone())
+                },
             })
             .to_string();
             s.status = "submitting request...".to_string();
@@ -242,6 +319,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         )
         .child(title_field)
         .child(row().gap(16.0).items_end().child(year_field).child(kind))
+        .child(profile_block)
         .child(footer);
 
     let mut list = col()

@@ -10,6 +10,7 @@ pub mod libraries;
 mod logs;
 mod notifications;
 pub mod playback;
+mod profiles;
 mod request_rules;
 mod sessions;
 pub mod setup;
@@ -37,13 +38,14 @@ pub enum Section {
     Operations,
     Users,
     RequestRules,
+    Profiles,
     Torrents,
     Automation,
     Sessions,
 }
 
 /// Every area in list order: URL name, title and what it covers.
-const SECTIONS: [(Section, &str, &str, &str); 15] = [
+const SECTIONS: [(Section, &str, &str, &str); 16] = [
     (
         Section::General,
         "general",
@@ -117,6 +119,12 @@ const SECTIONS: [(Section, &str, &str, &str); 15] = [
         "Whether requested titles are approved automatically or wait for an admin.",
     ),
     (
+        Section::Profiles,
+        "quality-profiles",
+        "Quality profiles",
+        "Resolution and language rules a grab must pass.",
+    ),
+    (
         Section::Torrents,
         "torrents",
         "Torrents",
@@ -170,6 +178,7 @@ impl Section {
             Section::Transcoding => caps.media,
             Section::Downloads | Section::Indexers => caps.arr,
             Section::RequestRules | Section::Torrents | Section::Automation => caps.arr,
+            Section::Profiles => caps.arr,
             Section::Sessions => caps.platform,
             _ => true,
         }
@@ -185,6 +194,7 @@ pub fn open(state: &mut State, section: Section) {
         Section::Operations => logs::load(&state.logs_level),
         Section::Users => users::load(state),
         Section::RequestRules => request_rules::load(state),
+        Section::Profiles => profiles::load(state),
         Section::Torrents => downloads::torrents::load(state),
         Section::Automation => downloads::automation::load(state),
         Section::Sessions => sessions::load(state),
@@ -247,6 +257,7 @@ pub fn body(state: &State, kit: &Kit, section: Section) -> El {
         Section::Operations => logs::view(state, kit),
         Section::Users => users::view(state, kit),
         Section::RequestRules => request_rules::view(state, kit),
+        Section::Profiles => profiles::view(state, kit),
         Section::Torrents => downloads::torrents::view(state, kit),
         Section::Automation => downloads::automation::view(state, kit),
         Section::Sessions => sessions::view(state, kit),

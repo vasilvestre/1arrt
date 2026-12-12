@@ -737,6 +737,103 @@ async fn subtitle_upgrade_redownloads_existing_language() {
 }
 
 #[tokio::test]
+async fn subtitle_search_scores_the_release_and_the_fetch_writes_a_sidecar() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/subtitles"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"data":[
+                {"attributes":{"language":"fr","release":"Show.S01E01.2160p.BluRay.OTHER","download_count":2,"fps":25,"files":[{"file_id":1}]}},
+                {"attributes":{"language":"fr","release":"Show.S01E01.1080p.WEB-DL.AMB3R","download_count":4200,"fps":23.976,"files":[{"file_id":7}]}}
+            ]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let link = format!("{}/file.srt", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/api/v1/download"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(r#"{{"link":"{link}"}}"#)))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/file.srt"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("1\n00:00:10,000 --> 00:00:12,000\nBonjour\n\n"),
+        )
+        .mount(&server)
+        .await;
+
+    unsafe {
+        std::env::set_var("ONERARRT_OPENSUBTITLES_API_KEY", "test-key");
+        std::env::set_var("ONERARRT_OPENSUBTITLES_BASE_URL", server.uri());
+    }
+
+    let (dir, pool, app) = app().await;
+    let media = dir.path().join("Show.S01E01.1080p.WEB-DL.AMB3R.mkv");
+    tokio::fs::write(&media, b"x").await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime) VALUES ('sr1','Series','Show',2024,?,1,'2026-01-01T00:00:00Z')",
+    )
+    .bind(media.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(get("/api/v1/items/sr1/subtitles/search?lang=fr"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let hits = body["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["id"], "7", "the matching release comes first");
+    assert_eq!(hits[0]["provider"], "opensubtitles");
+    assert_eq!(hits[0]["match"]["resolution"], true);
+    assert_eq!(hits[0]["match"]["source"], true);
+    assert_eq!(hits[0]["match"]["group"], true);
+    assert!(hits[0]["score"].as_u64().unwrap() > hits[1]["score"].as_u64().unwrap());
+
+    let fetch = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/items/sr1/subtitles/fetch")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"provider":"opensubtitles","id":"7","language":"fr","fps":23.976}"#,
+        ))
+        .unwrap();
+    let res = app.oneshot(fetch).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body["ok"], true);
+    let written = body["path"].as_str().unwrap().to_string();
+    assert!(
+        written.ends_with("Show.S01E01.1080p.WEB-DL.AMB3R.fr.srt"),
+        "{written}"
+    );
+    let content = tokio::fs::read_to_string(&written).await.unwrap();
+    assert!(content.contains("Bonjour"));
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM subtitles WHERE path = ? AND language = 'fr'")
+            .bind(&written)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 1);
+
+    unsafe {
+        std::env::remove_var("ONERARRT_OPENSUBTITLES_API_KEY");
+        std::env::remove_var("ONERARRT_OPENSUBTITLES_BASE_URL");
+    }
+}
+
+#[tokio::test]
 async fn multiple_download_clients_registry() {
     let (_dir, _pool, app) = app().await;
     for name in ["alpha", "beta"] {
@@ -1771,4 +1868,119 @@ async fn orphan_scan_finds_unindexed_files() {
 
     let res = app.oneshot(get("/api/v1/orphans")).await.unwrap();
     assert_eq!(body_json(res).await["count"], 0);
+}
+
+#[tokio::test]
+async fn profiles_expose_their_language_fallback() {
+    let (_directory, _pool, app) = app().await;
+
+    let response = app.clone().oneshot(get("/api/v1/profiles")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let french = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|profile| profile["id"] == "fr-1080p")
+        .expect("French profile listed");
+    assert_eq!(french["name"], "French 1080p");
+    assert_eq!(french["qualities"][0], "1080p");
+    // French audio first, French subtitles as the fallback.
+    assert_eq!(french["language_tiers"][0]["audio"][0], "fr");
+    assert_eq!(french["language_tiers"][1]["subs"][0], "fr");
+
+    // A request stores the profile id, not its display name.
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/api/v1/requests",
+            serde_json::json!({
+                "title": "Attack on Titan",
+                "year": 2013,
+                "kind": "series",
+                "quality_profile_id": "fr-1080p",
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let rows = list(&app).await;
+    assert_eq!(rows[0]["quality_profile_id"], "fr-1080p");
+}
+
+#[tokio::test]
+async fn saves_and_deletes_a_custom_profile() {
+    let (_directory, _pool, app) = app().await;
+
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/api/v1/profiles",
+            serde_json::json!({
+                "name": "My 720p",
+                "cutoff": "720p",
+                "allowed": ["720p"],
+                "required_audio": ["fr"],
+                "language_tiers": [
+                    { "name": "VF", "score": 20, "audio": ["fr"], "subs": [] },
+                ],
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved = body_json(response).await;
+    assert_eq!(saved["id"], "my-720p");
+    assert_eq!(saved["builtin"], false);
+    assert_eq!(saved["required_audio"][0], "fr");
+    assert_eq!(saved["language_tiers"][0]["score"], 20);
+
+    let body = body_json(app.clone().oneshot(get("/api/v1/profiles")).await.unwrap()).await;
+    assert!(
+        body.as_array()
+            .unwrap()
+            .iter()
+            .any(|profile| profile["id"] == "my-720p" && profile["builtin"] == false)
+    );
+
+    // A built-in id cannot be overwritten or deleted.
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/api/v1/profiles",
+            serde_json::json!({ "name": "HD 1080p", "allowed": ["1080p"] }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let builtin = Request::builder()
+        .method(Method::DELETE)
+        .uri("/api/v1/profiles/hd-1080p")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(builtin).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let delete = Request::builder()
+        .method(Method::DELETE)
+        .uri("/api/v1/profiles/my-720p")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(delete).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let body = body_json(app.clone().oneshot(get("/api/v1/profiles")).await.unwrap()).await;
+    assert!(
+        !body
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|profile| profile["id"] == "my-720p")
+    );
 }

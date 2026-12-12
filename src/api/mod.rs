@@ -44,7 +44,8 @@ use crate::auth::CurrentUser;
 use crate::domain::Error;
 
 /// Language the library lists titles in for this viewer: their own setting,
-/// else the shared `default` setting, else empty (keep the stored title).
+/// else the shared `default` setting, else the UI language the server was last
+/// set to, else empty (keep the stored title).
 pub(crate) async fn display_language(pool: &SqlitePool, current: Option<&CurrentUser>) -> String {
     let user = current
         .and_then(|current| current.id.clone())
@@ -63,9 +64,22 @@ pub(crate) async fn display_language(pool: &SqlitePool, current: Option<&Current
     };
     let language = lookup(user.clone()).await;
     if language.is_empty() && user != "default" {
-        return lookup("default".to_string()).await;
+        let shared = lookup("default".to_string()).await;
+        if !shared.is_empty() {
+            return shared;
+        }
+    } else if !language.is_empty() {
+        return language;
     }
-    language
+    // Nobody picked a metadata language, so follow the language the interface
+    // itself is shown in. Without this, translations stay unused on a server
+    // where only the UI language was ever set.
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'ui_language'")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 #[cfg(feature = "arr")]
 use crate::download::DownloadClient;
@@ -603,8 +617,12 @@ pub fn router_with_state(state: AppState) -> Router {
                 .route("/api/v1/indexers/{id}", delete(delete_indexer))
                 .route("/api/v1/indexers/test", post(test_indexer))
                 .route("/api/v1/search", get(search))
-                .route("/api/v1/profiles", get(list_profiles))
+                .route("/api/v1/profiles", get(list_profiles).post(save_profile))
+                .route("/api/v1/profiles/{id}", delete(delete_profile))
                 .route("/api/v1/downloads", get(list_downloads).post(add_download))
+                .route("/api/v1/downloads/{hash}/pause", post(pause_download))
+                .route("/api/v1/downloads/{hash}/resume", post(resume_download))
+                .route("/api/v1/downloads/{hash}", delete(delete_download))
                 .route(
                     "/api/v1/settings/completed-downloads",
                     post(set_completed_downloads),
@@ -724,20 +742,178 @@ async fn test_indexer(
 }
 
 #[cfg(feature = "arr")]
-async fn list_profiles() -> Json<serde_json::Value> {
-    let profiles = crate::quality::builtin_profiles().unwrap_or_default();
-    let list: Vec<serde_json::Value> = profiles
-        .iter()
-        .map(|p| {
-            json!({
-                "name": p.name,
-                "cutoff": p.cutoff.map(|q| q.to_string()),
-                "qualities": p.allowed.iter().map(|q| q.to_string()).collect::<Vec<_>>(),
-                "custom_formats": p.custom_formats.iter().map(|f| json!({"name": f.name, "score": f.score})).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
+async fn list_profiles(State(s): State<AppState>) -> Json<serde_json::Value> {
+    let mut list = Vec::new();
+    for (id, _) in crate::quality::BUILTIN_PROFILES {
+        if let Ok(profile) = crate::quality::builtin_profile(id) {
+            list.push(profile_json(id, &profile));
+        }
+    }
+    if let Some(pool) = &s.db
+        && let Ok(rows) = crate::quality::stored_profiles(pool).await
+    {
+        for row in rows {
+            // A stored row with a built-in key is an edited copy of that
+            // profile, already listed above.
+            if crate::quality::BUILTIN_PROFILES
+                .iter()
+                .any(|(id, _)| *id == row.name)
+            {
+                continue;
+            }
+            if let Ok(profile) = crate::quality::QualityProfile::from_toml_str(&row.body) {
+                list.push(profile_json(&row.name, &profile));
+            }
+        }
+    }
     Json(json!(list))
+}
+
+/// One profile as the request picker reads it. `id` is what a request stores,
+/// `name` is what a person reads, and the language tiers say in order which
+/// releases the profile accepts.
+#[cfg(feature = "arr")]
+fn profile_json(id: &str, profile: &crate::quality::QualityProfile) -> serde_json::Value {
+    json!({
+        "id": id,
+        "name": profile.name,
+        "builtin": crate::quality::builtin_profile(id).is_ok(),
+        "cutoff": profile.cutoff.map(|q| q.to_string()),
+        "qualities": profile.allowed.iter().map(|q| q.to_string()).collect::<Vec<_>>(),
+        "languages": profile.languages,
+        "required_audio": profile.required_audio,
+        "language_tiers": profile.language_tiers.iter().map(|tier| json!({
+            "name": tier.name,
+            "score": tier.score,
+            "audio": tier.audio,
+            "subs": tier.subs,
+        })).collect::<Vec<_>>(),
+        "custom_formats": profile.custom_formats.iter().map(|f| json!({"name": f.name, "score": f.score})).collect::<Vec<_>>(),
+    })
+}
+
+/// `skip_serializing_if` predicate for the slice fields of [`ProfileToml`].
+#[cfg(feature = "arr")]
+fn slice_is_empty<T>(slice: &&[T]) -> bool {
+    slice.is_empty()
+}
+
+/// The fields the settings form edits, rendered to TOML on save. A profile
+/// made here cannot carry size ranges or custom formats, which stay a
+/// hand-written TOML feature.
+#[cfg(feature = "arr")]
+#[derive(serde::Serialize)]
+struct ProfileToml<'a> {
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cutoff: Option<&'a str>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    allowed: &'a [String],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    required_audio: &'a [String],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    language_tiers: &'a [crate::quality::LanguageTier],
+}
+
+#[cfg(feature = "arr")]
+#[derive(serde::Deserialize)]
+struct ProfileReq {
+    #[serde(default)]
+    id: String,
+    name: String,
+    #[serde(default)]
+    cutoff: Option<String>,
+    #[serde(default)]
+    allowed: Vec<String>,
+    #[serde(default)]
+    required_audio: Vec<String>,
+    #[serde(default)]
+    language_tiers: Vec<crate::quality::LanguageTier>,
+}
+
+/// A stable id from a profile name: `Anime FR` becomes `anime-fr`.
+#[cfg(feature = "arr")]
+fn profile_id(name: &str) -> String {
+    let mut id = String::new();
+    for c in name.trim().to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            id.push(c);
+        } else if !id.ends_with('-') && !id.is_empty() {
+            id.push('-');
+        }
+    }
+    id.trim_end_matches('-').to_string()
+}
+
+/// `POST /api/v1/profiles`: create or replace a custom profile. Admin only.
+#[cfg(feature = "arr")]
+async fn save_profile(
+    State(s): State<AppState>,
+    user: Option<axum::Extension<crate::auth::CurrentUser>>,
+    Json(req): Json<ProfileReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(user.as_ref().map(|axum::Extension(u)| u))?;
+    let pool = db_pool(&s)?;
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("profile name is empty"));
+    }
+    let id = profile_id(if req.id.trim().is_empty() {
+        name
+    } else {
+        req.id.trim()
+    });
+    if id.is_empty() {
+        return Err(ApiError::bad_request(
+            "profile name has no letters or digits to build an id from",
+        ));
+    }
+    if crate::quality::builtin_profile(&id).is_ok() {
+        return Err(ApiError::bad_request(format!(
+            "{id} is a built-in profile; pick another name"
+        )));
+    }
+    let cutoff = req
+        .cutoff
+        .as_deref()
+        .map(str::trim)
+        .filter(|cutoff| !cutoff.is_empty());
+    let doc = ProfileToml {
+        name,
+        cutoff,
+        allowed: &req.allowed,
+        required_audio: &req.required_audio,
+        language_tiers: &req.language_tiers,
+    };
+    let body = toml::to_string_pretty(&doc)
+        .map_err(|e| ApiError::bad_request(format!("profile toml: {e}")))?;
+    let profile = crate::quality::QualityProfile::from_toml_str(&body)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    crate::quality::save_profile(pool, &id, &body)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(profile_json(&id, &profile)))
+}
+
+/// `DELETE /api/v1/profiles/{id}`: remove a custom profile. Admin only, and
+/// built-in profiles stay put.
+#[cfg(feature = "arr")]
+async fn delete_profile(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    user: Option<axum::Extension<crate::auth::CurrentUser>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(user.as_ref().map(|axum::Extension(u)| u))?;
+    if crate::quality::builtin_profile(&id).is_ok() {
+        return Err(ApiError::bad_request(format!(
+            "{id} is a built-in profile and cannot be deleted"
+        )));
+    }
+    let pool = db_pool(&s)?;
+    crate::quality::delete_profile(pool, &id)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(json!({ "deleted": id })))
 }
 
 #[cfg(feature = "arr")]
@@ -1028,6 +1204,8 @@ pub(crate) struct RequestRow {
     requested_by: String,
     created_at: String,
     updated_at: String,
+    /// The quality profile the request asked for, when it named one.
+    quality_profile_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1044,6 +1222,8 @@ pub(crate) struct RequestReq {
     season: Option<i64>,
     #[serde(default)]
     episode: Option<i64>,
+    #[serde(default, alias = "qualityProfileId")]
+    quality_profile_id: Option<String>,
 }
 
 impl RequestReq {
@@ -1063,6 +1243,10 @@ impl RequestReq {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "anonymous".to_string());
+        let quality_profile_id = self
+            .quality_profile_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         Ok(NewRequest {
             title,
             year: self.year,
@@ -1070,6 +1254,7 @@ impl RequestReq {
             season: self.season,
             episode: self.episode,
             requested_by,
+            quality_profile_id,
         })
     }
 }
@@ -1081,6 +1266,7 @@ pub(crate) struct NewRequest {
     season: Option<i64>,
     episode: Option<i64>,
     requested_by: String,
+    quality_profile_id: Option<String>,
 }
 
 #[cfg(feature = "media")]
@@ -1341,6 +1527,10 @@ async fn list_downloads(State(s): State<AppState>) -> Json<serde_json::Value> {
                     "eta": t.eta,
                     "size": t.size,
                     "hash": t.hash,
+                    "ratio": t.ratio,
+                    "dlspeed": t.dlspeed,
+                    "seeds": t.seeds,
+                    "added_on": t.added_on,
                 })
             })
             .collect();
@@ -1348,6 +1538,49 @@ async fn list_downloads(State(s): State<AppState>) -> Json<serde_json::Value> {
     }
     let v = s.downloads.lock().unwrap().clone();
     Json(json!(v))
+}
+
+/// The configured download client, or `503` when none is set up.
+#[cfg(feature = "arr")]
+fn download_client(s: &AppState) -> Result<Arc<crate::download::QBittorrentClient>, ApiError> {
+    s.download_client.lock().unwrap().clone().ok_or_else(|| {
+        ApiError::service_unavailable("No download client is connected; add one in Settings")
+    })
+}
+
+#[cfg(feature = "arr")]
+async fn pause_download(
+    State(s): State<AppState>,
+    Path(hash): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let client = download_client(&s)?;
+    client.pause(&hash).await.map_err(ApiError::from)?;
+    Ok(Json(json!({"status": "paused"})))
+}
+
+#[cfg(feature = "arr")]
+async fn resume_download(
+    State(s): State<AppState>,
+    Path(hash): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let client = download_client(&s)?;
+    client.resume(&hash).await.map_err(ApiError::from)?;
+    Ok(Json(json!({"status": "resumed"})))
+}
+
+/// `DELETE /api/v1/downloads/{hash}?files=true` also removes the downloaded files.
+#[cfg(feature = "arr")]
+async fn delete_download(
+    State(s): State<AppState>,
+    Path(hash): Path<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let files = params
+        .get("files")
+        .is_some_and(|value| value == "true" || value == "1");
+    let client = download_client(&s)?;
+    client.remove(&hash, files).await.map_err(ApiError::from)?;
+    Ok(Json(json!({"status": "removed", "files": files})))
 }
 
 #[cfg(feature = "arr")]

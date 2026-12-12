@@ -58,7 +58,16 @@ fn loads_profiles_from_directory() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/domain/quality/profiles");
     let profiles = QualityProfile::load_dir(dir).unwrap();
     let names: Vec<_> = profiles.iter().map(|item| item.name.as_str()).collect();
-    assert_eq!(names, ["Anime", "Bilingual 1080p", "HD 1080p", "UHD 2160p"]);
+    assert_eq!(
+        names,
+        [
+            "Anime",
+            "Bilingual 1080p",
+            "French 1080p",
+            "HD 1080p",
+            "UHD 2160p"
+        ]
+    );
 
     let hd = profiles
         .iter()
@@ -91,12 +100,13 @@ fn loads_profiles_from_directory() {
 #[test]
 fn loads_builtin_profiles() {
     let profiles = builtin_profiles().unwrap();
-    assert_eq!(profiles.len(), 4);
+    assert_eq!(profiles.len(), 5);
     assert_eq!(builtin_profile("anime").unwrap().name, "Anime");
     assert_eq!(
         builtin_profile("bilingual-1080p").unwrap().name,
         "Bilingual 1080p"
     );
+    assert_eq!(builtin_profile("fr-1080p").unwrap().name, "French 1080p");
     assert!(builtin_profile("missing").is_err());
 }
 
@@ -429,6 +439,89 @@ fn scores_anime_profile_table() {
 }
 
 #[test]
+fn french_profile_prefers_the_dub_and_falls_back_to_subtitles() {
+    let profile = builtin_profile("fr-1080p").unwrap();
+    let cases = [
+        // French dub: first tier.
+        Case {
+            title: "Show.S01E01.1080p.WEB-DL.TRUEFRENCH.x264-GROUP",
+            size: 2 * GB,
+            accepted: true,
+            total: 35,
+            reason: "",
+        },
+        // Dual audio counts as French audio, so a French + original release
+        // lands on the first tier too.
+        Case {
+            title: "Attack.On.Titan.S04E29.1080p.CR.WEB-DL.DUAL.DDP2.0.H.264-Dooky",
+            size: 3 * GB,
+            accepted: true,
+            total: 35,
+            reason: "",
+        },
+        // No French dub for that season: French subtitles over the original
+        // audio are the fallback instead of an empty season.
+        Case {
+            title: "Attack.On.Titan.S04E29.1080p.WEB-DL.VOSTFR.x264-GROUP",
+            size: 3 * GB,
+            accepted: true,
+            total: 15,
+            reason: "",
+        },
+        // English only, no French track and no French subtitles.
+        Case {
+            title: "Show.S01E01.1080p.WEB-DL.ENG.x264-GROUP",
+            size: 2 * GB,
+            accepted: false,
+            total: 5,
+            reason: "language not preferred: en",
+        },
+        Case {
+            title: "Show.S01E01.2160p.WEB-DL.TRUEFRENCH.x265-GROUP",
+            size: 5 * GB,
+            accepted: false,
+            total: 40,
+            reason: "quality not allowed",
+        },
+    ];
+    check_cases(&profile, &cases);
+
+    let dubbed = score(
+        &profile,
+        &release("Show.S01E01.1080p.WEB-DL.TRUEFRENCH.x264-GROUP", 2 * GB),
+    );
+    assert!(dubbed.reason.contains("French audio"), "{dubbed:?}");
+    let subbed = score(
+        &profile,
+        &release("Show.S01E01.1080p.WEB-DL.VOSTFR.x264-GROUP", 2 * GB),
+    );
+    assert!(subbed.reason.contains("French subtitles"), "{subbed:?}");
+}
+
+#[test]
+fn the_audio_check_follows_the_matched_language_tier() {
+    let profile = builtin_profile("fr-1080p").unwrap();
+    // A French dub must really carry a French track.
+    assert_eq!(
+        profile.required_audio_for("Show.S01E01.1080p.WEB-DL.TRUEFRENCH.x264-GROUP"),
+        ["fr"]
+    );
+    // The subtitle fallback asks for no French audio, so it imports.
+    assert!(
+        profile
+            .required_audio_for("Show.S01E01.1080p.WEB-DL.VOSTFR.x264-GROUP")
+            .is_empty()
+    );
+
+    // A profile with no tiers keeps its flat `required_audio`.
+    let bilingual = builtin_profile("bilingual-1080p").unwrap();
+    assert_eq!(
+        bilingual.required_audio_for("Show.S01E01.1080p.WEB-DL.ENG.x264-GROUP"),
+        ["en", "es-419"]
+    );
+}
+
+#[test]
 fn every_custom_format_criterion_matches() {
     let profile = QualityProfile::from_toml_str(
         r#"
@@ -596,11 +689,26 @@ async fn stores_and_seeds_profiles() {
     assert_eq!(stored_profile_body(&pool, "missing").await.unwrap(), None);
 
     let written = seed_builtin_profiles(&pool).await.unwrap();
-    assert_eq!(written, 4);
+    assert_eq!(written, 5);
     let rows = stored_profiles(&pool).await.unwrap();
     let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
-    assert_eq!(names, ["anime", "bilingual-1080p", "hd-1080p", "uhd-2160p"]);
+    assert_eq!(
+        names,
+        [
+            "anime",
+            "bilingual-1080p",
+            "fr-1080p",
+            "hd-1080p",
+            "uhd-2160p"
+        ]
+    );
     assert!(rows.iter().all(|row| row.updated_at.is_some()));
+
+    // A cap saved by an older UI holds the display name; it still resolves.
+    let by_name = onerarrt::quality::resolve_profile(&pool, "French 1080p")
+        .await
+        .unwrap();
+    assert_eq!(by_name.name, "French 1080p");
 }
 
 mod basic_ranking {

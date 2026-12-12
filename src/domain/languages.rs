@@ -81,6 +81,37 @@ mod tests {
     }
 }
 
+/// Language code TMDB accepts: an ISO 639-1 code with an optional region
+/// (`fr`, `fr-CA`, `es-MX`). TMDB silently answers in English for anything
+/// else, so an internal code such as `es-419` is mapped to `es-MX` first.
+pub fn tmdb_language(raw: &str) -> Option<String> {
+    let lower = raw.trim().replace('_', "-").to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let (base, region) = match lower.split_once('-') {
+        Some((base, region)) => (base, region),
+        None => (lower.as_str(), ""),
+    };
+    if base.len() != 2 || !base.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    // Internal Latin American Spanish code, not a TMDB region.
+    let region = match (base, region) {
+        ("es", "419" | "005" | "la") => "mx",
+        (_, region) => region,
+    };
+    let region = if region.len() == 2 && region.chars().all(|c| c.is_ascii_alphabetic()) {
+        Some(region.to_ascii_uppercase())
+    } else {
+        None
+    };
+    Some(match region {
+        Some(region) => format!("{base}-{region}"),
+        None => base.to_string(),
+    })
+}
+
 /// What a library shows for an item in one language: the title stored in
 /// `metadata_json` for that language, when the provider supplied one.
 pub fn localized_title(metadata_json: &str, language: &str) -> Option<String> {
@@ -107,7 +138,7 @@ pub fn localized_title(metadata_json: &str, language: &str) -> Option<String> {
 
 #[cfg(test)]
 mod localized_title_tests {
-    use super::localized_title;
+    use super::{localized_title, tmdb_language};
 
     const META: &str =
         r#"{"translations":{"es-419":{"title":"La cosa"},"es":{"title":"La cosa (ES)"}}}"#;
@@ -123,6 +154,17 @@ mod localized_title_tests {
             localized_title(META, "es-ES").as_deref(),
             Some("La cosa (ES)")
         );
+    }
+
+    #[test]
+    fn tmdb_accepts_a_base_code_or_a_two_letter_region() {
+        assert_eq!(tmdb_language("fr").as_deref(), Some("fr"));
+        assert_eq!(tmdb_language("FR-BE").as_deref(), Some("fr-BE"));
+        assert_eq!(tmdb_language("es_419").as_deref(), Some("es-MX"));
+        assert_eq!(tmdb_language("en").as_deref(), Some("en"));
+        assert_eq!(tmdb_language("  ").as_deref(), None);
+        assert_eq!(tmdb_language("zz").as_deref(), Some("zz"));
+        assert_eq!(tmdb_language("english").as_deref(), None);
     }
 
     #[test]

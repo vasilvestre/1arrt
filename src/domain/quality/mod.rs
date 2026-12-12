@@ -218,7 +218,46 @@ pub struct QualityProfile {
     /// A release name with no tag for one of them is rejected, and a real file
     /// is probed after download, so a `MULTi` title that lies does not land.
     pub required_audio: Vec<String>,
+    /// Ordered language preferences. The first tier a release satisfies sets
+    /// its bonus, and a release matching no tier is rejected. Empty means the
+    /// profile has no language preference of its own.
+    pub language_tiers: Vec<LanguageTier>,
     pub custom_formats: Vec<CustomFormat>,
+}
+
+/// One step of a language preference list: "French audio" first, "French
+/// subtitles over the original audio" as the fallback.
+///
+/// A tier matches when every non-empty list finds one satisfying tag. `audio`
+/// reads the spoken languages (`FRENCH`, `TRUEFRENCH`, `MULTI`), `subs` reads
+/// subtitle tags (`VOSTFR`, `SUBFRENCH`), so a VOSTFR release does not count as
+/// French audio. `multi` satisfies any language, the way the *arrs read a MULTi
+/// release. A tier with both lists empty matches anything, which makes it a
+/// catch-all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanguageTier {
+    /// Shown in the score reason, e.g. "French audio".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Added to the release score when this is the first tier it satisfies.
+    #[serde(default)]
+    pub score: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subs: Vec<String>,
+}
+
+impl LanguageTier {
+    fn matches(&self, features: &Features<'_>) -> bool {
+        self.audio
+            .iter()
+            .all(|want| language_satisfies(want, &features.audio))
+            && self
+                .subs
+                .iter()
+                .all(|want| language_satisfies(want, &features.subs))
+    }
 }
 
 /// Result of scoring one release against one profile.
@@ -368,6 +407,42 @@ impl QualityProfile {
             });
         }
 
+        let mut language_tiers = Vec::with_capacity(def.language_tiers.len());
+        for tier in &def.language_tiers {
+            let mut audio = Vec::new();
+            for raw in &tier.audio {
+                let language = normalize_language(raw).ok_or_else(|| {
+                    Error::Other(format!("{}: unknown tier audio language {raw}", def.name))
+                })?;
+                if !audio.iter().any(|item: &String| item == language) {
+                    audio.push(language.to_string());
+                }
+            }
+            let mut subs = Vec::new();
+            for raw in &tier.subs {
+                let language = normalize_language(raw).ok_or_else(|| {
+                    Error::Other(format!(
+                        "{}: unknown tier subtitle language {raw}",
+                        def.name
+                    ))
+                })?;
+                if !subs.iter().any(|item: &String| item == language) {
+                    subs.push(language.to_string());
+                }
+            }
+            language_tiers.push(LanguageTier {
+                name: tier
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string),
+                score: tier.score,
+                audio,
+                subs,
+            });
+        }
+
         Ok(Self {
             name: def.name,
             cutoff,
@@ -377,8 +452,29 @@ impl QualityProfile {
             languages,
             language_strict: def.language_strict,
             required_audio,
+            language_tiers,
             custom_formats,
         })
+    }
+
+    /// The first language tier this release satisfies, with its index.
+    fn tier(&self, features: &Features<'_>) -> Option<(usize, &LanguageTier)> {
+        self.language_tiers
+            .iter()
+            .enumerate()
+            .find(|(_, tier)| tier.matches(features))
+    }
+
+    /// Audio languages a release must really carry once downloaded: the ones
+    /// its matched language tier asks for. A subtitle-only tier asks for none,
+    /// so the French-subtitles fallback is not refused at import for having no
+    /// French audio.
+    pub fn required_audio_for(&self, title: &str) -> Vec<String> {
+        let features = Features::extract(title, None);
+        match self.tier(&features) {
+            Some((_, tier)) => tier.audio.clone(),
+            None => self.required_audio.clone(),
+        }
     }
 
     fn reject_reason(&self, features: &Features<'_>, size: u64) -> Option<String> {
@@ -400,7 +496,7 @@ impl QualityProfile {
             }
         }
         if !self.languages.is_empty() {
-            for language in &features.languages {
+            for language in &features.audio {
                 if !self
                     .languages
                     .iter()
@@ -409,16 +505,30 @@ impl QualityProfile {
                     return Some(format!("language not allowed: {language}"));
                 }
             }
-            if self.language_strict && features.languages.is_empty() {
+            if self.language_strict && features.audio.is_empty() {
                 return Some("no language tag".to_string());
             }
         }
         if let Some(missing) = self
             .required_audio
             .iter()
-            .find(|want| !language_satisfies(want, &features.languages))
+            .find(|want| !language_satisfies(want, &features.audio))
         {
             return Some(format!("missing required audio: {missing}"));
+        }
+        if !self.language_tiers.is_empty() && self.tier(features).is_none() {
+            let seen = features
+                .audio
+                .iter()
+                .chain(features.subs.iter())
+                .copied()
+                .collect::<Vec<_>>();
+            let seen = if seen.is_empty() {
+                "no language tag".to_string()
+            } else {
+                seen.join(", ")
+            };
+            return Some(format!("language not preferred: {seen}"));
         }
         None
     }
@@ -442,12 +552,20 @@ pub fn score(profile: &QualityProfile, release: &Release) -> Score {
         }
     }
 
+    let tier = profile.tier(&features);
+    if let Some((_, tier)) = tier {
+        total += tier.score;
+    }
+
     let rejected = profile
         .reject_reason(&features, release.size)
         .or_else(|| forbidden.map(|name| format!("forbidden format: {name}")));
     let reason = match &rejected {
         Some(reason) => reason.clone(),
-        None => format!("accepted with score {total}"),
+        None => match tier.and_then(|(_, tier)| tier.name.clone()) {
+            Some(name) => format!("accepted with score {total} ({name})"),
+            None => format!("accepted with score {total}"),
+        },
     };
 
     Score {
@@ -486,6 +604,7 @@ pub const BUILTIN_PROFILES: &[(&str, &str)] = &[
         "bilingual-1080p",
         include_str!("profiles/bilingual-1080p.toml"),
     ),
+    ("fr-1080p", include_str!("profiles/fr-1080p.toml")),
     ("uhd-2160p", include_str!("profiles/uhd-2160p.toml")),
     ("anime", include_str!("profiles/anime.toml")),
 ];
@@ -550,6 +669,16 @@ pub async fn stored_profiles(pool: &sqlx::SqlitePool) -> Result<Vec<StoredProfil
         .map_err(db_error)
 }
 
+/// Remove one stored profile. Returns whether a row existed.
+pub async fn delete_profile(pool: &sqlx::SqlitePool, name: &str) -> Result<bool, Error> {
+    let done = sqlx::query("DELETE FROM profiles WHERE name = ?1")
+        .bind(name)
+        .execute(pool)
+        .await
+        .map_err(db_error)?;
+    Ok(done.rows_affected() > 0)
+}
+
 /// Store the built-in profiles. Returns the number of rows written.
 pub async fn seed_builtin_profiles(pool: &sqlx::SqlitePool) -> Result<usize, Error> {
     let mut written = 0;
@@ -569,6 +698,15 @@ fn db_error(err: sqlx::Error) -> Error {
 /// saved from the UI.
 pub async fn resolve_profile(pool: &sqlx::SqlitePool, name: &str) -> Result<QualityProfile, Error> {
     if let Ok(profile) = builtin_profile(name) {
+        return Ok(profile);
+    }
+    // Older builds stored the display name ("HD 1080p") in a user's cap or a
+    // request. Accept it so those rows keep working.
+    if let Ok(profiles) = builtin_profiles()
+        && let Some(profile) = profiles
+            .into_iter()
+            .find(|profile| profile.name.eq_ignore_ascii_case(name.trim()))
+    {
         return Ok(profile);
     }
     let body = stored_profile_body(pool, name)
@@ -607,7 +745,21 @@ struct ProfileDef {
     #[serde(default)]
     required_audio: Vec<String>,
     #[serde(default)]
+    language_tiers: Vec<LanguageTierDef>,
+    #[serde(default)]
     custom_formats: Vec<CustomFormatDef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LanguageTierDef {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    score: i32,
+    #[serde(default)]
+    audio: Vec<String>,
+    #[serde(default)]
+    subs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -849,7 +1001,8 @@ impl Matcher {
             return false;
         }
         if let Some(want) = self.language
-            && !language_satisfies(want, &features.languages)
+            && !language_satisfies(want, &features.audio)
+            && !language_satisfies(want, &features.subs)
         {
             return false;
         }
@@ -868,7 +1021,10 @@ struct Features<'a> {
     hdr: Option<&'static str>,
     release_group: Option<String>,
     edition: Option<&'static str>,
-    languages: Vec<&'static str>,
+    /// Spoken languages the name advertises.
+    audio: Vec<&'static str>,
+    /// Subtitle languages the name advertises, from tags like `VOSTFR`.
+    subs: Vec<&'static str>,
 }
 
 impl<'a> Features<'a> {
@@ -877,6 +1033,7 @@ impl<'a> Features<'a> {
         let quality = quality_hint
             .and_then(Quality::parse)
             .unwrap_or_else(|| Quality::detect(title));
+        let (audio, subs) = detect_languages(&lower);
         Self {
             title,
             quality,
@@ -887,7 +1044,8 @@ impl<'a> Features<'a> {
             hdr: detect_hdr(&lower),
             release_group: detect_release_group(title),
             edition: detect_edition(&lower),
-            languages: detect_languages(&lower),
+            audio,
+            subs,
         }
     }
 }
@@ -1076,8 +1234,12 @@ fn detect_release_group(title: &str) -> Option<String> {
     Some(lower)
 }
 
-fn detect_languages(lower: &str) -> Vec<&'static str> {
-    let mut languages = Vec::new();
+/// Split the languages a release name advertises into audio tracks and
+/// subtitle tracks. `VOSTFR` and `SUBFRENCH` mean French subtitles over the
+/// original audio, so they must not count as French audio.
+fn detect_languages(lower: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut audio = Vec::new();
+    let mut subs = Vec::new();
     // The tokenizer splits `es-419` into `es` and `419`, so region tags need a
     // substring check. A bare `spa`/`spanish` tag cannot tell Latin America
     // from Spain, so it keeps the generic `es` code.
@@ -1086,17 +1248,23 @@ fn detect_languages(lower: &str) -> Vec<&'static str> {
         ("es-005", "es-419"),
         ("es-es", "es-ES"),
     ] {
-        if lower.contains(tag) && !languages.contains(&code) {
-            languages.push(code);
+        if lower.contains(tag) && !audio.contains(&code) {
+            audio.push(code);
         }
     }
     for token in tokens(lower) {
+        if matches!(token, "vostfr" | "vost" | "subfrench" | "subfr" | "subf") {
+            if !subs.contains(&"fr") {
+                subs.push("fr");
+            }
+            continue;
+        }
         let language = match token {
             "multi" | "dual" => "multi",
             "eng" | "english" => "en",
             "ita" | "italian" => "it",
             "jpn" | "japanese" | "jap" => "ja",
-            "fre" | "fra" | "french" => "fr",
+            "fre" | "fra" | "french" | "truefrench" | "vf" | "vff" | "vfq" => "fr",
             "ger" | "deu" | "german" => "de",
             "spa" | "spanish" => "es",
             "lat" | "latino" | "latam" => "es-419",
@@ -1107,11 +1275,11 @@ fn detect_languages(lower: &str) -> Vec<&'static str> {
             "por" | "portuguese" => "pt",
             _ => continue,
         };
-        if !languages.contains(&language) {
-            languages.push(language);
+        if !audio.contains(&language) {
+            audio.push(language);
         }
     }
-    languages
+    (audio, subs)
 }
 
 fn normalize_source(value: &str) -> Option<&'static str> {

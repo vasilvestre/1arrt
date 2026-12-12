@@ -371,11 +371,11 @@ fn requests_group(state: &State, kit: &Kit) -> Option<El> {
             state.max_profile.is_empty(),
             Box::new(|s: &mut State| s.max_profile.clear()),
         ));
-        for name in &state.profiles {
-            let value = name.clone();
+        for profile in &state.profiles {
+            let value = profile.id.clone();
             items.push((
-                name.clone(),
-                state.max_profile == *name,
+                profile.name.clone(),
+                state.max_profile == profile.id,
                 Box::new(move |s: &mut State| s.max_profile = value.clone()),
             ));
         }

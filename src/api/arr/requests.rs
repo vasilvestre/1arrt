@@ -6,7 +6,7 @@ pub(crate) async fn list_requests(
 ) -> Result<Json<Vec<RequestRow>>, ApiError> {
     let pool = db_pool(&state)?;
     let rows = sqlx::query(
-        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at, updated_at
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at, updated_at, quality_profile_id
          FROM requests ORDER BY id DESC",
     )
     .fetch_all(pool)
@@ -28,9 +28,16 @@ pub(crate) async fn create_request(
     let new = req.validate()?;
     let pool = db_pool(&state)?;
     super::users::check_quota(pool, &new.requested_by).await?;
+    super::users::check_request_permission(
+        pool,
+        &new.requested_by,
+        false,
+        new.quality_profile_id.as_deref(),
+    )
+    .await?;
     let result = sqlx::query(
-        "INSERT INTO requests (title, year, kind, season, episode, status, requested_by)
-         VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+        "INSERT INTO requests (title, year, kind, season, episode, status, requested_by, quality_profile_id)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
     )
     .bind(&new.title)
     .bind(new.year)
@@ -38,6 +45,7 @@ pub(crate) async fn create_request(
     .bind(new.season)
     .bind(new.episode)
     .bind(&new.requested_by)
+    .bind(&new.quality_profile_id)
     .execute(pool)
     .await
     .map_err(|error| ApiError::from(db_error(error)))?;
@@ -129,7 +137,7 @@ pub(crate) async fn delete_request(
 #[cfg(feature = "arr")]
 pub(crate) async fn request_by_id(pool: &SqlitePool, id: i64) -> Result<RequestRow, ApiError> {
     let row = sqlx::query(
-        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at, updated_at
+        "SELECT id, title, year, kind, season, episode, status, requested_by, created_at, updated_at, quality_profile_id
          FROM requests WHERE id = ?",
     )
     .bind(id)
@@ -154,5 +162,6 @@ pub(crate) fn request_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<RequestR
         requested_by: row.try_get("requested_by").map_err(map)?,
         created_at: row.try_get("created_at").map_err(map)?,
         updated_at: row.try_get("updated_at").map_err(map)?,
+        quality_profile_id: row.try_get("quality_profile_id").ok().flatten(),
     })
 }

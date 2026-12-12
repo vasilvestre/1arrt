@@ -9,7 +9,7 @@ pub mod languages;
 
 #[cfg(feature = "media")]
 pub mod naming;
-#[cfg(feature = "arr")]
+#[cfg(any(feature = "arr", feature = "media"))]
 pub mod quality;
 
 /// One search result from an indexer. Scoring reads it, so it lives in the
