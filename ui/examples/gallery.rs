@@ -328,6 +328,22 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .child(components::stat(&kit, "Movies", "482"))
         .child(components::stat(&kit, "Series", "61"));
 
+    let labels = row()
+        .gap(8.0)
+        .child(components::chip(&kit, "Drama"))
+        .child(components::chip(&kit, "Science Fiction"))
+        .child(components::chip(&kit, "Returning Series"));
+
+    let people = row()
+        .gap(16.0)
+        .child(components::person_card(
+            &kit,
+            "Ana Ruiz",
+            "Captain Vega",
+            None,
+        ))
+        .child(components::person_card(&kit, "Tom Bell", "Director", None));
+
     let empty = components::empty_state(
         &kit,
         "Nothing here",
@@ -359,6 +375,34 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .child(story(&kit, "Select", select))
         .child(story(&kit, "Cards", cards))
         .child(story(&kit, "Stat", stats))
+        .child(story(
+            &kit,
+            "Status banner",
+            components::status_banner(
+                &kit,
+                onerarrt_ui::i18n::Lang::En,
+                "3 results · imported Test Movie",
+                |_: &mut State| {},
+            ),
+        ))
+        .child(story(
+            &kit,
+            "Loading placeholders",
+            components::skeleton_lines(&kit, 3),
+        ))
+        .child(story(
+            &kit,
+            "Attention banner",
+            components::attention_banner(
+                &kit,
+                onerarrt_ui::i18n::Lang::En,
+                "2 grabs failed",
+                "Open downloads",
+                |_: &mut State| {},
+            ),
+        ))
+        .child(story(&kit, "Genres and tags", labels))
+        .child(story(&kit, "People", people))
         .child(story(
             &kit,
             "Media cards in a shelf",

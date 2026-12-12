@@ -6,6 +6,11 @@ use crate::LibraryItem;
 /// Library categories, matching [`matches_kind`]'s filter names.
 pub const KINDS: [&str; 4] = ["Movies", "Series", "Anime", "Music"];
 
+/// The resolution a file name states (`1080p`), as a short badge (`4K`), when it names one.
+/// Lives in `model` because a library row's caption reads it; re-exported here
+/// for the callers that group by resolution.
+pub use crate::model::quality_of;
+
 /// One tile of the library: a single file, or every episode of one series.
 pub enum Entry<'a> {
     Item(&'a LibraryItem),
@@ -16,7 +21,7 @@ impl Entry<'_> {
     pub fn title(&self) -> &str {
         match self {
             Entry::Item(item) => &item.title,
-            Entry::Series(series) => &series.name,
+            Entry::Series(series) => &series.display,
         }
     }
 
@@ -45,7 +50,10 @@ pub fn backdrop_of(items: &[LibraryItem], item: &LibraryItem) -> String {
 
 /// The episodes of one series, in season and episode order.
 pub struct Series<'a> {
+    /// The folder the files sit in. Episodes group by it.
     pub name: String,
+    /// What the tile shows: the clean title the provider gave when there is one.
+    pub display: String,
     pub episodes: Vec<&'a LibraryItem>,
 }
 
@@ -100,6 +108,7 @@ pub fn entries<'a>(items: &'a [LibraryItem]) -> Vec<Entry<'a>> {
         match existing {
             Some(series) => series.episodes.push(item),
             None => out.push(Entry::Series(Series {
+                display: series_label(&name, &item.title),
                 name,
                 episodes: vec![item],
             })),
@@ -107,6 +116,7 @@ pub fn entries<'a>(items: &'a [LibraryItem]) -> Vec<Entry<'a>> {
     }
     for entry in &mut out {
         if let Entry::Series(series) = entry {
+            series.display = series_label(&series.name, &series.episodes[0].title);
             series
                 .episodes
                 .sort_by_key(|e| (e.season_number(), e.episode.unwrap_or(0), e.title.clone()));
@@ -114,6 +124,38 @@ pub fn entries<'a>(items: &'a [LibraryItem]) -> Vec<Entry<'a>> {
     }
     out.sort_by_key(|entry| entry.title().to_lowercase());
     out
+}
+
+/// A tile name a person can read: the provider title when it is clean, else the
+/// folder the files sit in, which is what the files are called.
+fn series_label(folder: &str, title: &str) -> String {
+    // `Série · S04E01 · Épisode` carries the show name first.
+    let head = title.split(" · ").next().unwrap_or(title).trim();
+    if !head.is_empty() && !looks_like_release(head) {
+        head.to_string()
+    } else {
+        folder.to_string()
+    }
+}
+
+/// Whether a title is a file name (`Show.S01E01.1080p`) rather than a name a
+/// person would read (`L'Attaque des Titans`).
+fn looks_like_release(title: &str) -> bool {
+    if title.contains('.') || quality_of(title).is_some() {
+        return true;
+    }
+    let upper = title.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    (0..bytes.len().saturating_sub(3)).any(|i| {
+        if bytes[i] != b'S' || !bytes[i + 1].is_ascii_digit() {
+            return false;
+        }
+        let mut end = i + 1;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        bytes.get(end) == Some(&b'E') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)
+    })
 }
 
 /// The series an episode belongs to.
@@ -188,6 +230,36 @@ mod tests {
     }
 
     #[test]
+    fn quality_comes_from_the_file_name() {
+        assert_eq!(
+            quality_of("/movies/Aftersun.2022.2160p.WEB.mkv"),
+            Some("4K")
+        );
+        assert_eq!(quality_of("/tv/Show.S01E01.1080p.WEB.mkv"), Some("1080p"));
+        assert_eq!(quality_of("/movies/Alpha (2020)/Alpha.mkv"), None);
+        assert!(looks_like_release("Show.S01E01.1080p.WEB"));
+        assert!(looks_like_release("Show - S01E01 - Pilot"));
+        assert!(!looks_like_release("L'Attaque des Titans"));
+        assert!(!looks_like_release("Douze hommes en colère"));
+    }
+
+    #[test]
+    fn the_tile_label_comes_from_the_localized_episode_title() {
+        assert_eq!(
+            series_label(
+                "Attack on Titan",
+                "L'Attaque des Titans · S04E01 · De l'autre côté de la mer"
+            ),
+            "L'Attaque des Titans"
+        );
+        assert_eq!(
+            series_label("Attack on Titan", "Attack.On.Titan.S04E01.1080p.WEB"),
+            "Attack on Titan"
+        );
+        assert_eq!(series_label("Attack on Titan", ""), "Attack on Titan");
+    }
+
+    #[test]
     fn groups_episodes_and_picks_what_to_play_next() {
         let movie = LibraryItem {
             id: "m".into(),
@@ -209,6 +281,8 @@ mod tests {
             panic!("series expected")
         };
         assert_eq!(show.name, "Show");
+        // The episode titles are file names here, so the folder names the tile.
+        assert_eq!(show.display, "Show");
         assert_eq!(show.seasons(), vec![1, 2]);
         assert_eq!(show.next_up().map(|e| e.id.as_str()), Some("e2"));
         assert_eq!(next_up(&items).len(), 1);

@@ -80,14 +80,6 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             );
     }
 
-    if !state.status.is_empty() {
-        root = root.child(
-            text(state.status.clone())
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        );
-    }
-
     root
 }
 

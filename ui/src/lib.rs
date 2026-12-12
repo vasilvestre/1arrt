@@ -11,8 +11,10 @@ pub mod player_settings;
 pub mod remote;
 pub mod responses;
 pub use player_settings::PlayerSettings;
+pub mod model;
 pub mod screens;
 pub mod theme;
+pub use model::*;
 
 use client::Client;
 use rune::{Cx, El, ScrollSpec, TextEdit, col, icon, row, text};
@@ -32,6 +34,7 @@ pub enum Screen {
     Library,
     ItemDetail,
     Seasons,
+    Episode,
     Search,
     Discover,
     Calendar,
@@ -50,12 +53,13 @@ pub enum Screen {
 }
 
 /// URL names of the screens, as `?screen=` takes them. Index 0 is the default.
-const SCREENS: [(&str, Screen); 19] = [
+const SCREENS: [(&str, Screen); 20] = [
     ("Home", Screen::Home),
     ("Login", Screen::Login),
     ("Library", Screen::Library),
     ("Detail", Screen::ItemDetail),
     ("Seasons", Screen::Seasons),
+    ("Episode", Screen::Episode),
     ("Search", Screen::Search),
     ("Discover", Screen::Discover),
     ("Calendar", Screen::Calendar),
@@ -100,7 +104,11 @@ impl Screen {
     /// [`Area::Watch`], since playback happens in a real Jellyfin client instead.
     pub fn area(self) -> Area {
         match self {
-            Screen::Home | Screen::Library | Screen::ItemDetail | Screen::Seasons => Area::Watch,
+            Screen::Home
+            | Screen::Library
+            | Screen::ItemDetail
+            | Screen::Seasons
+            | Screen::Episode => Area::Watch,
             _ => Area::Manage,
         }
     }
@@ -139,424 +147,6 @@ impl Default for Caps {
             tvdb: false,
         }
     }
-}
-
-#[derive(Default, Clone)]
-pub struct DownloadRow {
-    pub name: String,
-    pub progress: f64,
-    pub state: String,
-    pub eta: i64,
-    pub size: u64,
-}
-
-#[derive(Default, Clone)]
-pub struct ReleaseRow {
-    pub title: String,
-    pub indexer: String,
-    pub url: String,
-    pub size: u64,
-    pub quality_hint: Option<String>,
-}
-
-#[derive(Default, Clone)]
-pub struct IndexerForm {
-    pub name: String,
-    pub url: String,
-    pub api_key: String,
-}
-
-/// One TMDB search result shown on the Discover screen.
-#[derive(Default, Clone)]
-pub struct MetadataRow {
-    pub title: String,
-    pub year: Option<i32>,
-    pub overview: String,
-    pub poster_url: Option<String>,
-    pub tmdb_id: Option<i64>,
-    /// `movie` or `series`, as `/requests` takes it.
-    pub kind: String,
-}
-
-/// One filename match waiting for a human decision.
-#[derive(Default, Clone)]
-pub struct ConfirmationRow {
-    pub id: i64,
-    pub filename: String,
-    pub title: String,
-    pub kind: String,
-    pub confidence: f32,
-    pub poster_url: Option<String>,
-}
-
-/// One media request shown on the Requests screen.
-#[derive(Default, Clone)]
-pub struct RequestRow {
-    pub id: i64,
-    pub title: String,
-    pub year: Option<i32>,
-    pub kind: String,
-    pub status: String,
-}
-
-/// One indexed media item shown on the Home, Library, Detail and Seasons screens.
-#[derive(Default, Clone)]
-pub struct LibraryItem {
-    pub id: String,
-    pub kind: String,
-    pub title: String,
-    pub year: Option<i32>,
-    pub size: u64,
-    pub monitor_mode: String,
-    pub path: String,
-    /// Saved playback position in seconds; zero when never started.
-    pub resume_seconds: f64,
-    pub watched: bool,
-    /// When the position was last saved, for ordering Continue watching.
-    pub played_at: Option<String>,
-    pub season: Option<i64>,
-    pub episode: Option<i64>,
-}
-
-impl LibraryItem {
-    /// Started and not finished.
-    pub fn in_progress(&self) -> bool {
-        self.resume_seconds > 1.0 && !self.watched
-    }
-
-    pub fn is_episode(&self) -> bool {
-        self.kind.eq_ignore_ascii_case("series") || self.kind.eq_ignore_ascii_case("anime")
-    }
-
-    pub fn season_number(&self) -> i64 {
-        self.season.unwrap_or(1)
-    }
-
-    /// The series folder name for an episode: the parent folder, or the one above a
-    /// `Season 01` / `S01` / `Specials` folder.
-    pub fn series_name(&self) -> Option<String> {
-        if !self.is_episode() {
-            return None;
-        }
-        let mut folders = self.path.rsplit(['/', '\\']).skip(1);
-        let parent = folders.next().filter(|name| !name.is_empty())?;
-        let lower = parent.to_lowercase();
-        let season_folder = lower.starts_with("season")
-            || lower == "specials"
-            || (lower.starts_with('s') && lower[1..].chars().all(|c| c.is_ascii_digit()));
-        let name = if season_folder {
-            folders.next().unwrap_or(parent)
-        } else {
-            parent
-        };
-        Some(name.to_string())
-    }
-
-    /// The episode's own title, without the `Show - S01E02 - ` prefix of its file name.
-    pub fn episode_title(&self) -> &str {
-        self.title
-            .rsplit_once(" - ")
-            .filter(|(head, _)| head.to_uppercase().contains('E'))
-            .map_or(self.title.as_str(), |(_, tail)| tail)
-    }
-
-    /// `S1 E2 · Title`, or the title alone when the numbers are unknown.
-    pub fn episode_label(&self) -> String {
-        match self.episode {
-            Some(episode) => format!(
-                "S{} E{} · {}",
-                self.season_number(),
-                episode,
-                self.episode_title()
-            ),
-            None => self.episode_title().to_string(),
-        }
-    }
-
-    /// Year as text, or `Unknown` when the index has no year.
-    pub fn year_label(&self) -> String {
-        self.year
-            .filter(|year| *year > 0)
-            .map(|year| year.to_string())
-            .unwrap_or_else(|| "Unknown".to_string())
-    }
-
-    /// A card caption: the year when known, else the kind (`Movie`).
-    pub fn caption(&self) -> String {
-        self.year
-            .filter(|year| *year > 0)
-            .map_or_else(|| self.kind.clone(), |year| year.to_string())
-    }
-
-    /// Human readable size, for example `1.5 GB`.
-    pub fn size_label(&self) -> String {
-        format_size(self.size)
-    }
-}
-
-/// One configured import list.
-#[derive(Default, Clone)]
-pub struct ImportListRow {
-    pub id: i64,
-    pub name: String,
-    pub kind: String,
-}
-
-/// One subtitle search result from the provider.
-#[derive(Default, Clone)]
-pub struct SubtitleHitRow {
-    pub file_id: i64,
-    pub language: String,
-    pub title: String,
-    pub downloads: i64,
-}
-
-/// One import history entry.
-#[derive(Default, Clone)]
-pub struct HistoryRow {
-    pub source: String,
-    pub status: String,
-    pub reason: Option<String>,
-    pub created_at: String,
-}
-
-/// One buffered log line from `/api/v1/debug/logs`. The server already
-/// redacted secrets before this line entered its buffer.
-#[derive(Default, Clone)]
-pub struct LogRow {
-    pub timestamp: String,
-    pub level: String,
-    pub target: String,
-    pub message: String,
-}
-
-/// One admin user row from `GET /users`.
-#[derive(Default, Clone)]
-pub struct UserRow {
-    pub id: String,
-    pub name: String,
-    pub role: String,
-    pub auth_source: String,
-    pub has_password: bool,
-}
-
-/// Per-user permissions from `GET /users/{id}/permissions`.
-#[derive(Default, Clone)]
-pub struct UserPermissionsRow {
-    pub user: String,
-    pub role: String,
-    pub allow_delete_media: bool,
-    pub allow_download: bool,
-}
-
-/// Per-user request settings from `GET /users/{id}/settings`.
-#[derive(Default, Clone)]
-pub struct UserSettingsRow {
-    pub user: String,
-    pub max_rating: Option<String>,
-    pub can_request: bool,
-    pub can_request_4k: bool,
-    pub max_quality_profile_id: Option<String>,
-}
-
-/// Per-user request quota from `GET /users/{id}/quota`.
-#[derive(Default, Clone)]
-pub struct UserQuotaRow {
-    pub user: String,
-    pub limit_per_period: i64,
-    pub period_days: i64,
-}
-
-/// Global request auto-approval flags from `GET /settings/requests`.
-#[derive(Default, Clone)]
-pub struct RequestSettingsRow {
-    pub auto_approve: bool,
-    pub auto_approve_4k: bool,
-}
-
-/// One loaded plugin from `GET /plugins`.
-#[derive(Default, Clone)]
-pub struct PluginInfo {
-    pub name: String,
-    pub loaded: bool,
-    pub error: Option<String>,
-}
-
-/// One plugin target from `GET /plugins`.
-#[derive(Default, Clone)]
-pub struct PluginTarget {
-    pub id: i64,
-    pub name: String,
-    pub plugin: Option<String>,
-}
-
-/// Download client health from `GET /download-clients/{name}/health`.
-#[derive(Default, Clone)]
-pub struct ClientHealth {
-    pub name: String,
-    pub reachable: bool,
-    pub app_version: Option<String>,
-    pub webapi_version: Option<String>,
-    pub dl_speed: u64,
-    pub up_speed: u64,
-    pub error: Option<String>,
-}
-
-/// One torrent from `GET /download-clients/{name}/torrents`.
-#[derive(Default, Clone)]
-pub struct TorrentRow {
-    pub hash: String,
-    pub name: String,
-    pub state: String,
-    pub progress: f64,
-    pub ratio: f64,
-    pub size: u64,
-    pub dlspeed: u64,
-    pub upspeed: u64,
-}
-
-/// One tracker aggregate from `GET /download-clients/{name}/tracker-stats`.
-#[derive(Default, Clone)]
-pub struct TrackerStatRow {
-    pub host: String,
-    pub torrents: u64,
-    pub size: u64,
-    pub average_ratio: f64,
-}
-
-/// One RSS feed from `GET /download-clients/{name}/rss/feeds`.
-#[derive(Default, Clone)]
-pub struct RssFeedRow {
-    pub path: String,
-    pub url: Option<String>,
-    pub title: Option<String>,
-    pub last_build_date: Option<String>,
-    pub is_loading: bool,
-    pub has_error: bool,
-}
-
-/// One RSS download rule from `GET /download-clients/{name}/rss/rules`.
-#[derive(Default, Clone, serde::Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct RssRule {
-    pub enabled: bool,
-    pub must_contain: String,
-    pub must_not_contain: String,
-    pub use_regex: bool,
-    pub episode_filter: String,
-    pub smart_filter: bool,
-    pub previously_matched_episodes: Vec<String>,
-    pub affected_feeds: Vec<String>,
-    pub ignore_days: i64,
-    pub last_match: String,
-    pub add_paused: Option<bool>,
-    pub assigned_category: String,
-    pub save_path: String,
-    pub torrent_content_layout: Option<String>,
-}
-
-/// One RSS rule entry, pairing the rule name with its payload.
-#[derive(Default, Clone)]
-pub struct RssRuleRow {
-    pub name: String,
-    pub rule: RssRule,
-}
-
-/// One torrent rule from `GET /torrent-rules`.
-#[derive(Default, Clone)]
-pub struct TorrentRuleRow {
-    pub id: i64,
-    pub name: String,
-    pub conditions: TorrentRuleConditions,
-    pub action: String,
-    pub action_param: Option<String>,
-    pub enabled: bool,
-    pub download_client: Option<String>,
-}
-
-/// Torrent rule conditions, each omitted when unset.
-#[derive(Default, Clone)]
-pub struct TorrentRuleConditions {
-    pub older_than_days: Option<i64>,
-    pub completed_before_days: Option<i64>,
-    pub seeding_time_hours: Option<i64>,
-    pub ratio_at_least: Option<f64>,
-}
-
-/// One playback session from `GET /sessions`.
-#[derive(Default, Clone)]
-pub struct SessionRow {
-    pub id: String,
-    pub user_id: String,
-    pub user_name: String,
-    pub item_id: String,
-    pub position_ticks: i64,
-    pub is_paused: bool,
-}
-
-/// An episode TMDB lists for a series that has no file on disk yet.
-#[derive(Default, Clone)]
-pub struct MissingEpisode {
-    pub episode_number: i64,
-    pub title: String,
-    pub air_date: Option<String>,
-}
-
-/// One season's missing episodes, from `/api/v1/items/{id}/missing-episodes`.
-#[derive(Default, Clone)]
-pub struct MissingSeason {
-    pub season_number: i64,
-    pub episodes: Vec<MissingEpisode>,
-}
-
-/// One scan run shown on the Tasks screen.
-#[derive(Default, Clone)]
-pub struct TaskRow {
-    pub id: i64,
-    pub started_at: String,
-    pub finished_at: Option<String>,
-    pub files_seen: i64,
-    pub files_changed: i64,
-    pub status: String,
-}
-
-/// Counts from `/api/v1/stats`.
-#[derive(Default, Clone)]
-pub struct Stats {
-    pub movies: i64,
-    pub series: i64,
-    pub anime: i64,
-    pub music: i64,
-    pub total: i64,
-}
-
-#[derive(Default, Clone)]
-pub struct QueueEpisode {
-    pub id: String,
-    pub title: String,
-    pub season: i64,
-    pub episode: i64,
-    pub resume_seconds: f64,
-    pub watched: bool,
-}
-
-impl QueueEpisode {
-    pub fn label(&self) -> String {
-        format!("S{} E{} · {}", self.season, self.episode, self.title)
-    }
-}
-
-/// One selectable audio or subtitle stream. Sidecar subtitles carry an id and a
-/// ready-made WebVTT URL; embedded tracks carry an ffmpeg stream index.
-#[derive(Default, Clone)]
-pub struct TrackChoice {
-    pub index: Option<u32>,
-    pub sidecar: Option<i64>,
-    /// The track's language tag as the file has it, `und` when unknown.
-    pub language: String,
-    pub label: String,
-    pub image: bool,
-    pub url: Option<String>,
 }
 
 #[derive(Default)]
@@ -658,6 +248,59 @@ pub fn format_time(seconds: f64) -> String {
     }
 }
 
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `2026-12-08T12:46:44.0622+00:00` as `8 Dec 2026, 12:46`. An unparsable stamp is shown as is.
+pub fn stamp_label(stamp: &str) -> String {
+    let Some((year, month, day, hour, minute)) = split_stamp(stamp) else {
+        return stamp.to_string();
+    };
+    let month = MONTHS.get((month - 1) as usize).copied().unwrap_or("");
+    format!("{day} {month} {year}, {hour:02}:{minute:02}")
+}
+
+/// `2025-11-21` as `21 Nov 2025`. A date TMDB gives in another shape is shown as is.
+pub fn date_label(date: &str) -> String {
+    let day = date.get(8..10).and_then(|part| part.parse::<i64>().ok());
+    let month = date.get(5..7).and_then(|part| part.parse::<i64>().ok());
+    let year = date.get(0..4).and_then(|part| part.parse::<i64>().ok());
+    let (Some(year), Some(month), Some(day)) = (year, month, day) else {
+        return date.to_string();
+    };
+    let month = MONTHS.get((month - 1) as usize).copied().unwrap_or("");
+    format!("{day} {month} {year}")
+}
+
+fn split_stamp(stamp: &str) -> Option<(i64, i64, i64, i64, i64)> {
+    Some((
+        stamp.get(0..4)?.parse().ok()?,
+        stamp.get(5..7)?.parse().ok()?,
+        stamp.get(8..10)?.parse().ok()?,
+        stamp.get(11..13)?.parse().ok()?,
+        stamp.get(14..16)?.parse().ok()?,
+    ))
+}
+
+/// Epoch seconds of an ISO 8601 stamp (`chrono` is not a dependency of the UI crate).
+pub fn iso_seconds(stamp: &str) -> Option<i64> {
+    let (year, month, day, hour, minute) = split_stamp(stamp)?;
+    let second: i64 = stamp.get(17..19)?.parse().ok()?;
+    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+/// Days since 1970-01-01 for a civil date.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 /// Format a byte count as text, for example `1.5 GB`.
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -677,6 +320,12 @@ pub fn format_size(bytes: u64) -> String {
 use std::sync::atomic::AtomicU8;
 static INITIAL_SCREEN: AtomicU8 = AtomicU8::new(0);
 static INITIAL_LANG: AtomicU8 = AtomicU8::new(0);
+
+/// Whether the address pinned a language (`?lang=fr`), which then wins over the
+/// one the server stores.
+pub(crate) fn lang_from_url() -> bool {
+    INITIAL_LANG.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
 static INITIAL_QUERY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static INITIAL_ITEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static INITIAL_SECTION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -713,6 +362,20 @@ pub(crate) fn reload_library() {
         // A deep link to an item waits for the catalog before opening the player.
         if let Some(id) = s.resume_item.take() {
             screens::player::open(s, id);
+        }
+        // A deep link to a detail page needs the same catalog, then the item's metadata.
+        if matches!(s.screen, Screen::ItemDetail | Screen::Seasons)
+            && s.details.is_none()
+            && let Some(id) = s.selected_item.clone()
+        {
+            screens::home::open_item(s, id);
+        }
+        // Same for an episode page, which owns its own fetch.
+        if s.screen == Screen::Episode
+            && s.episode_details.is_none()
+            && let Some(id) = s.selected_item.clone()
+        {
+            screens::home::open_episode(s, id);
         }
     });
     crate::client::spawn_get("items/latest", |s, body| responses::apply_latest(s, &body));
@@ -751,6 +414,12 @@ pub struct State {
     // data
     pub search_query: String,
     pub search_results: Vec<ReleaseRow>,
+    /// Indexer picked on the Search screen. `None` means all of them.
+    pub search_indexer: Option<String>,
+    /// Media, requests and subtitles matching the Search box, from `/search/all`.
+    pub search_media: Vec<LibraryMatch>,
+    pub search_requests: Vec<RequestMatch>,
+    pub search_subtitles: Vec<SubtitleMatch>,
     pub discover_results: Vec<MetadataRow>,
     /// TMDB titles matching the Library search, offered to request.
     pub remote_results: Vec<MetadataRow>,
@@ -769,7 +438,13 @@ pub struct State {
     pub download_clients: Vec<String>,
     pub indexer_form: IndexerForm,
     pub downloads: Vec<DownloadRow>,
+    /// Torrents grabbed by the pipeline, with their state up to the import.
+    pub grabs: Vec<GrabRow>,
+    /// True once `/items` has answered, so an empty library is not shown while loading.
+    pub library_loaded: bool,
     pub tasks: Vec<TaskRow>,
+    /// Background jobs the user scheduled by hand, with their cadence and last run.
+    pub sched_tasks: Vec<ScheduledTask>,
     pub history: Vec<HistoryRow>,
     /// Buffered server log lines, shown on Settings > Operations.
     pub logs: Vec<LogRow>,
@@ -778,14 +453,22 @@ pub struct State {
     pub library: Vec<LibraryItem>,
     pub latest: Vec<LibraryItem>,
     pub wanted: Vec<LibraryItem>,
-    /// Missing episodes of the series currently open on the Seasons screen.
-    pub missing_episodes: Vec<MissingSeason>,
-    /// TMDB synopsis of the item or series currently open, if TMDB matched one.
-    pub overview: Option<String>,
+    /// What TMDB knows about the item or series currently open, if it matched one.
+    pub details: Option<ItemDetails>,
+    /// Every episode TMDB lists for the series currently open, by season.
+    pub series_episodes: Vec<SeasonInfo>,
+    /// The series title the provider knows, in the viewer's language.
+    pub series_title: Option<String>,
+    /// What TMDB knows about the episode file currently open on the Episode screen.
+    pub episode_details: Option<EpisodeDetails>,
     pub calendar_items: Vec<LibraryItem>,
     pub subtitles: Vec<String>,
     pub subtitle_query: TextEdit,
     pub subtitle_results: Vec<SubtitleHitRow>,
+    /// Scored subtitle candidates for the item open on the detail or episode screen.
+    pub item_subtitles: Vec<ScoredSubtitle>,
+    /// Language code the subtitle search asks for.
+    pub subtitle_lang: String,
     pub collections: Vec<String>,
     pub studios: Vec<String>,
     pub import_lists: Vec<ImportListRow>,
@@ -831,6 +514,11 @@ pub struct State {
     pub completed_dir: TextEdit,
     pub tmdb_key: TextEdit,
     pub tvdb_key: TextEdit,
+    pub subdl_key: TextEdit,
+    pub opensubtitles_key: TextEdit,
+    /// A subtitle provider key is saved: the panel will search that provider.
+    pub subdl_configured: bool,
+    pub opensubtitles_configured: bool,
     /// Which provider matches anime: "tmdb" or "tvdb".
     pub anime_metadata_source: String,
     pub server_name: TextEdit,
@@ -865,6 +553,8 @@ pub struct State {
     pub request_title: TextEdit,
     pub request_year: TextEdit,
     pub request_kind: String,
+    /// Quality profile the request form asks for; empty means the server default.
+    pub request_profile: String,
     pub indexer_kind: String,
     // admin: users and requests
     pub users: Vec<UserRow>,
@@ -874,7 +564,9 @@ pub struct State {
     pub user_settings: Option<UserSettingsRow>,
     pub user_quota: Option<UserQuotaRow>,
     pub request_settings: RequestSettingsRow,
-    pub profiles: Vec<String>,
+    pub profiles: Vec<ProfileInfo>,
+    /// Draft of the profile being written in Settings > Quality profiles.
+    pub profile_form: ProfileForm,
     // admin: plugins
     pub plugins: Vec<PluginInfo>,
     pub plugin_targets: Vec<PluginTarget>,
@@ -938,6 +630,10 @@ impl Default for State {
             seq: std::sync::atomic::AtomicU64::new(0),
             search_query: String::new(),
             search_results: Vec::new(),
+            search_indexer: None,
+            search_media: Vec::new(),
+            search_requests: Vec::new(),
+            search_subtitles: Vec::new(),
             discover_results: Vec::new(),
             remote_results: Vec::new(),
             remote_query: String::new(),
@@ -951,19 +647,31 @@ impl Default for State {
             download_clients: Vec::new(),
             indexer_form: IndexerForm::default(),
             downloads: Vec::new(),
+            grabs: Vec::new(),
+            library_loaded: false,
             tasks: Vec::new(),
+            sched_tasks: Vec::new(),
             history: Vec::new(),
             logs: Vec::new(),
             logs_level: String::new(),
             library: Vec::new(),
             latest: Vec::new(),
             wanted: Vec::new(),
-            missing_episodes: Vec::new(),
-            overview: None,
+            details: None,
+            series_episodes: Vec::new(),
+            series_title: None,
+            episode_details: None,
             calendar_items: Vec::new(),
             subtitles: Vec::new(),
             subtitle_query: TextEdit::new(""),
             subtitle_results: Vec::new(),
+            item_subtitles: Vec::new(),
+            subtitle_lang: match INITIAL_LANG.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => "fr".to_string(),
+                2 => "es".to_string(),
+                3 => "de".to_string(),
+                _ => "en".to_string(),
+            },
             collections: Vec::new(),
             studios: Vec::new(),
             import_lists: Vec::new(),
@@ -976,7 +684,12 @@ impl Default for State {
             library_selecting: false,
             back_screen: Screen::Library,
             selected_items: Vec::new(),
-            selected_item: item.filter(|_| matches!(screen, Screen::ItemDetail | Screen::Seasons)),
+            selected_item: item.filter(|_| {
+                matches!(
+                    screen,
+                    Screen::ItemDetail | Screen::Seasons | Screen::Episode
+                )
+            }),
             resume_item: INITIAL_PLAY.lock().ok().and_then(|item| item.clone()),
             playback: PlaybackState::default(),
             player_settings: PlayerSettings::default(),
@@ -1019,6 +732,10 @@ impl Default for State {
             completed_dir: TextEdit::new(""),
             tmdb_key: TextEdit::new(""),
             tvdb_key: TextEdit::new(""),
+            subdl_key: TextEdit::new(""),
+            opensubtitles_key: TextEdit::new(""),
+            subdl_configured: false,
+            opensubtitles_configured: false,
             anime_metadata_source: "tmdb".to_string(),
             server_name: TextEdit::new(""),
             server_slogan: TextEdit::new(""),
@@ -1048,6 +765,7 @@ impl Default for State {
             request_title: TextEdit::new(""),
             request_year: TextEdit::new(""),
             request_kind: "movie".to_string(),
+            request_profile: String::new(),
             indexer_kind: "torznab".to_string(),
             users: Vec::new(),
             admin_user: String::new(),
@@ -1056,6 +774,7 @@ impl Default for State {
             user_quota: None,
             request_settings: RequestSettingsRow::default(),
             profiles: Vec::new(),
+            profile_form: ProfileForm::default(),
             plugins: Vec::new(),
             plugin_targets: Vec::new(),
             admin_client: String::new(),
@@ -1166,6 +885,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         Screen::Library => library::view(state, cx, &kit),
         Screen::ItemDetail => detail::view(state, cx, &kit),
         Screen::Seasons => seasons::view(state, cx, &kit),
+        Screen::Episode => episode::view(state, cx, &kit),
         Screen::Search => search::view(state, cx, &kit),
         Screen::Discover => discover::view(state, cx, &kit),
         Screen::Calendar => calendar::view(state, cx, &kit),
@@ -1183,8 +903,26 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     };
 
     let mut content = col().w_full().max_w(tokens::CONTENT_MAX_W).gap(20.0);
+    // Every screen writes its last answer or failure to `status`; show it rather than
+    // letting the message vanish behind the next one.
+    if !state.status.trim().is_empty() {
+        content = content.child(components::status_banner(
+            &kit,
+            state.lang,
+            &state.status,
+            |s: &mut State| s.status.clear(),
+        ));
+    }
+    // A silent failure is the most expensive kind: put the ones the user can fix in
+    // front of them, on every screen, until they are gone.
+    if let Some(attention) = attention_strip(state, &kit) {
+        content = content.child(attention);
+    }
     // A movie or series page is titled by the item itself.
-    if !matches!(screen, Screen::ItemDetail | Screen::Seasons) {
+    if !matches!(
+        screen,
+        Screen::ItemDetail | Screen::Seasons | Screen::Episode
+    ) {
         content = content.child(components::page_header(
             &kit,
             i18n::t(state.lang, page_title(screen)),
@@ -1234,8 +972,10 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
 /// Watch keeps the player-first chrome: one slim toolbar holding the Home/library
 /// switch, the door back into Manage and the account menu, so posters own the page.
 fn watch_toolbar(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
-    let mut labels: Vec<&str> = vec!["Home"];
-    labels.extend(catalog::KINDS.iter().copied());
+    let labels: Vec<String> = std::iter::once("Home".to_string())
+        .chain(catalog::KINDS.iter().map(|kind| kind.to_string()))
+        .map(|label| i18n::t(state.lang, &label))
+        .collect();
     let selected = if state.screen == Screen::Home {
         0
     } else {
@@ -1330,19 +1070,27 @@ fn account_menu(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
 
 /// The Manage toolbar: release search in the middle, account menu on the right.
 fn manage_toolbar(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
-    let search = TextInput::new(&state.search_edit)
-        .on_edit(|s: &mut State| &mut s.search_edit)
-        .placeholder(i18n::t(state.lang, "Search releases"))
-        .leading_icon(&icons::SEARCH)
-        .plain()
-        .width(Some(420.0))
-        .on_submit(|s: &mut State, _| {
-            s.screen = Screen::Search;
-            search::run(s);
-        })
-        .build(kit);
+    // On the Search screen the page owns the box; a second editor bound to the same
+    // text would eat every keystroke but the first.
+    let center = if state.screen == Screen::Search {
+        row()
+    } else {
+        row().child(
+            TextInput::new(&state.search_edit)
+                .on_edit(|s: &mut State| &mut s.search_edit)
+                .placeholder(i18n::t(state.lang, "Search releases"))
+                .leading_icon(&icons::SEARCH)
+                .plain()
+                .width(Some(420.0))
+                .on_submit(|s: &mut State, _| {
+                    s.screen = Screen::Search;
+                    search::run(s);
+                })
+                .build(kit),
+        )
+    };
     let bar = Toolbar::new()
-        .center(search)
+        .center(center)
         .trailing(account_menu(kit, state, layer))
         .build(kit);
     bar_with_edge(kit, bar.label("Manage toolbar"))
@@ -1357,7 +1105,7 @@ fn manage_sidebar(kit: &Kit, state: &State) -> El {
         .label("Main navigation")
         .inset(10.0)
         .row_gap(2.0)
-        .header(sidebar_brand(kit));
+        .header(sidebar_brand(state, kit));
     for (index, (title, items)) in nav_groups().iter().enumerate() {
         let open = state.nav_open.get(index).copied().unwrap_or(true);
         sidebar = sidebar.section(
@@ -1391,8 +1139,9 @@ fn manage_sidebar(kit: &Kit, state: &State) -> El {
         .child(sidebar.build(kit))
 }
 
-fn sidebar_brand(kit: &Kit) -> El {
-    row()
+/// The name, plus what the library holds: one number tells a new user the scan worked.
+fn sidebar_brand(state: &State, kit: &Kit) -> El {
+    let name = row()
         .w_full()
         .items_center()
         .gap(8.0)
@@ -1401,7 +1150,71 @@ fn sidebar_brand(kit: &Kit) -> El {
             text("onerarrt".to_string())
                 .font(kit.ty.body_medium)
                 .color(kit.c.text_base),
-        )
+        );
+    // Count what the user sees as one title, the same grouping the Library grid uses,
+    // so the sidebar and the "74 titles" line under the grid never disagree.
+    let titles = crate::catalog::entries(&state.library).len();
+    if !state.library_loaded || titles == 0 {
+        return name;
+    }
+    let count = i18n::t(state.lang, "{n} titles").replace("{n}", &titles.to_string());
+    let mut block = col()
+        .w_full()
+        .gap(2.0)
+        .child(name)
+        .child(text(count).font(kit.ty.text_xsmall).color(kit.c.text_faint));
+    if let Some(activity) = activity_line(state, kit) {
+        block = block.child(activity);
+    }
+    block
+}
+
+/// A grab that has not reached a final state yet.
+fn is_in_flight(state: &str) -> bool {
+    !matches!(state, "imported" | "failed" | "skipped")
+}
+
+/// What the pipeline is doing right now, so a user never wonders whether a request
+/// was picked up. Empty when nothing is running.
+fn activity_line(state: &State, kit: &Kit) -> Option<El> {
+    let active = state
+        .downloads
+        .iter()
+        .filter(|d| d.progress > 0.0 && d.progress < 1.0)
+        .count();
+    // Grabs on their way in count as waiting: they are the pipeline's own queue and
+    // they show up even when no download client is connected.
+    let waiting = state.downloads.iter().filter(|d| d.progress <= 0.0).count()
+        + state
+            .grabs
+            .iter()
+            .filter(|g| is_in_flight(&g.state))
+            .count();
+    let mut parts: Vec<String> = Vec::new();
+    if active > 0 {
+        let key = if active == 1 {
+            "1 download running"
+        } else {
+            "{n} downloads running"
+        };
+        parts.push(i18n::t(state.lang, key).replace("{n}", &active.to_string()));
+    }
+    if waiting > 0 {
+        let key = if waiting == 1 {
+            "1 waiting"
+        } else {
+            "{n} waiting"
+        };
+        parts.push(i18n::t(state.lang, key).replace("{n}", &waiting.to_string()));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(
+        text(parts.join(" · "))
+            .font(kit.ty.text_xsmall)
+            .color(kit.c.text_accent),
+    )
 }
 
 fn nav_row(kit: &Kit, state: &State, label: &'static str, screen: Screen) -> El {
@@ -1417,6 +1230,7 @@ fn nav_icon(screen: Screen) -> &'static rune::Icon {
         Screen::Home => &icons::HOME,
         Screen::ItemDetail | Screen::Library => &icons::FILM,
         Screen::Seasons => &icons::SERIES,
+        Screen::Episode => &icons::SERIES,
         Screen::Search => &icons::SEARCH,
         Screen::Discover => &icons::COMPASS,
         Screen::Calendar => &icons::CALENDAR,
@@ -1469,6 +1283,59 @@ fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 3] {
     ]
 }
 
+/// What is broken and can be fixed from the interface right now.
+fn attention_strip(state: &State, kit: &Kit) -> Option<El> {
+    let lang = state.lang;
+    let failed = state
+        .grabs
+        .iter()
+        .filter(|g| g.state.eq_ignore_ascii_case("failed"))
+        .count();
+    if failed > 0 {
+        let message = if failed == 1 {
+            i18n::t(lang, "1 grab failed")
+        } else {
+            i18n::t(lang, "{n} grabs failed").replace("{n}", &failed.to_string())
+        };
+        return Some(components::attention_banner(
+            kit,
+            lang,
+            &message,
+            &i18n::t(lang, "Open downloads"),
+            |s: &mut State| s.screen = Screen::Downloads,
+        ));
+    }
+    if let Some(days) = state.stats.days_since_scan.filter(|d| *d >= 7) {
+        let message = i18n::t(lang, "No scan for {n} days").replace("{n}", &days.to_string());
+        let started = i18n::t(lang, "Scan started");
+        return Some(components::attention_banner(
+            kit,
+            lang,
+            &message,
+            &i18n::t(lang, "Run a scan"),
+            move |s: &mut State| {
+                let started = started.clone();
+                crate::client::spawn_post_json("scan", "{}".to_string(), move |s, _| {
+                    s.status = started.clone();
+                });
+            },
+        ));
+    }
+    if !state.caps.tmdb && !matches!(state.screen, Screen::Settings | Screen::Setup) {
+        return Some(components::attention_banner(
+            kit,
+            lang,
+            &i18n::t(
+                lang,
+                "No TMDB key yet: no synopsis, poster or cast for new titles.",
+            ),
+            &i18n::t(lang, "Add a key"),
+            |s: &mut State| s.screen = Screen::Settings,
+        ));
+    }
+    None
+}
+
 fn page_title(s: Screen) -> &'static str {
     match s {
         Screen::Login => "Login",
@@ -1476,6 +1343,7 @@ fn page_title(s: Screen) -> &'static str {
         Screen::Library => "Library",
         Screen::ItemDetail => "Item details",
         Screen::Seasons => "Seasons",
+        Screen::Episode => "Episode",
         Screen::Search => "Search",
         Screen::Discover => "Discover",
         Screen::Calendar => "Calendar",
@@ -1500,6 +1368,7 @@ fn page_subtitle(s: Screen) -> &'static str {
         Screen::Library => "Browse your media",
         Screen::ItemDetail => "Item details and playback options",
         Screen::Seasons => "Seasons and episodes",
+        Screen::Episode => "Episode details",
         Screen::Search => "Find releases across indexers",
         Screen::Discover => "Search TMDB metadata and confirm filename matches",
         Screen::Calendar => "Upcoming releases",
@@ -1728,11 +1597,12 @@ fn shortcuts(state: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx) -> boo
 /// Other query parameters stay.
 fn sync_url(state: &State) {
     let mut query = format!("screen={}", state.screen.slug().replace(' ', "%20"));
-    if let Some(item) = state
-        .selected_item
-        .as_deref()
-        .filter(|_| matches!(state.screen, Screen::ItemDetail | Screen::Seasons))
-    {
+    if let Some(item) = state.selected_item.as_deref().filter(|_| {
+        matches!(
+            state.screen,
+            Screen::ItemDetail | Screen::Seasons | Screen::Episode
+        )
+    }) {
         query.push_str("&item=");
         query.push_str(item);
     }
@@ -1811,6 +1681,9 @@ pub fn load_all() {
         crate::client::spawn_get("download-clients", |s, body| {
             crate::responses::apply_download_clients(s, &body);
         });
+        crate::client::spawn_get("profiles", |s, body| {
+            crate::responses::apply_profiles(s, &body);
+        });
         crate::client::spawn_get("requests", |s, body| {
             crate::responses::apply_requests(s, &body);
         });
@@ -1819,6 +1692,9 @@ pub fn load_all() {
         });
         crate::client::spawn_get("downloads", |s, body| {
             crate::responses::apply_downloads(s, &body);
+        });
+        crate::client::spawn_get("grabs", |s, body| {
+            crate::responses::apply_grabs(s, &body);
         });
         crate::client::spawn_get("wanted", |s, body| {
             crate::responses::apply_wanted(s, &body);
@@ -1836,6 +1712,9 @@ pub fn load_all() {
     reload_library();
     crate::client::spawn_get("tasks", |s, body| {
         crate::responses::apply_tasks(s, &body);
+    });
+    crate::client::spawn_get("scheduled-tasks", |s, body| {
+        crate::responses::apply_scheduled_tasks(s, &body);
     });
     crate::client::spawn_get("history", |s, body| {
         crate::responses::apply_history(s, &body);
@@ -1983,8 +1862,17 @@ pub fn start() {
                 crate::responses::apply_metadata_results(s, &body);
             });
         } else {
+            // A shared link like `?screen=Search&q=aftersun` fills the box and runs
+            // both searches, the same as typing the title.
+            with_handle({
+                let q = q.clone();
+                move |s| s.search_edit = TextEdit::new(&q)
+            });
             crate::client::spawn_get(&format!("search?q={encoded}"), |s, body| {
                 crate::responses::apply_search_results(s, &body);
+            });
+            crate::client::spawn_get(&format!("search/all?q={encoded}"), |s, body| {
+                crate::responses::apply_search_all(s, &body);
             });
         }
     }

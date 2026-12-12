@@ -49,7 +49,7 @@ fn open_at(state: &mut State, item_id: String, from_start: bool) {
         subtitle: if item.is_episode() {
             item.episode_label()
         } else {
-            item.caption()
+            item.caption(state.lang)
         },
         replay: from_start,
         mode: "auto".to_string(),

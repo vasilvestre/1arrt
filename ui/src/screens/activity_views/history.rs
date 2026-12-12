@@ -1,5 +1,5 @@
 use crate::{State, components};
-use rune::{Cx, El, TextStyle, col, row, text};
+use rune::{Cx, El, col, row, text};
 use rune_kit::{Badge, BadgeVariant, Kit};
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
@@ -13,10 +13,15 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         ));
     } else {
         for entry in &state.history {
-            let variant = if entry.status == "failed" {
-                BadgeVariant::Neutral
-            } else {
-                BadgeVariant::Accent
+            let variant = match entry.status.as_str() {
+                "failed" | "error" => BadgeVariant::Danger,
+                "done" | "completed" => BadgeVariant::Success,
+                _ => BadgeVariant::Accent,
+            };
+            let when = crate::stamp_label(&entry.created_at);
+            let detail = match entry.reason.as_deref().filter(|r| !r.is_empty()) {
+                Some(reason) => format!("{reason} · {when}"),
+                None => when,
             };
             list = list.child(
                 row()
@@ -39,15 +44,10 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                                     .truncate(),
                             )
                             .child(
-                                text(
-                                    entry
-                                        .reason
-                                        .clone()
-                                        .unwrap_or_else(|| entry.created_at.clone()),
-                                )
-                                .font(kit.ty.small)
-                                .color(kit.c.text_muted)
-                                .truncate(),
+                                text(detail)
+                                    .font(kit.ty.small)
+                                    .color(kit.c.text_muted)
+                                    .truncate(),
                             ),
                     )
                     .child(Badge::new(entry.status.clone()).variant(variant).build(kit)),
@@ -58,14 +58,24 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .w_full()
         .gap(16.0)
         .child(
-            text("History".to_string())
-                .font(TextStyle::new(20.0, 600.0).lh(26.0))
-                .color(kit.c.text_base),
+            row()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .child(
+                    text(if state.history.len() == 1 {
+                        "1 import".to_string()
+                    } else {
+                        format!("{} imports", state.history.len())
+                    })
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base),
+                )
+                .child(
+                    Badge::new(state.history.len().to_string())
+                        .variant(BadgeVariant::Subtle)
+                        .build(kit),
+                ),
         )
         .child(list)
-        .child(
-            Badge::new(state.history.len().to_string())
-                .variant(BadgeVariant::Subtle)
-                .build(kit),
-        )
 }

@@ -105,6 +105,31 @@ pub fn reload_page() {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn reload_page() {}
 
+/// Put a message on the clipboard so a user can paste it into a bug report.
+/// The browser wants the permission call close to the click, and the canvas
+/// text cannot be selected, so this button is the only way out.
+#[cfg(target_arch = "wasm32")]
+pub fn copy_text(text: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    if !window.is_secure_context() {
+        let target = js_sys::global();
+        web_sys::console::warn_1(&"Copy needs https; the clipboard API is off.".into());
+        let _ = target;
+        return;
+    }
+    let promise = window.navigator().clipboard().write_text(text);
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(error) = wasm_bindgen_futures::JsFuture::from(promise).await {
+            web_sys::console::warn_1(&error);
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn copy_text(_text: &str) {}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_get(path: &str, done: impl FnOnce(&mut crate::State, String) + Send + 'static) {
     crate::remote::spawn(path, None, done);

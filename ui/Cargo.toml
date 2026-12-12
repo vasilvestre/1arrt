@@ -41,4 +41,10 @@ base64.workspace = true
 js-sys.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["Window", "Location"] }
+web-sys = { workspace = true, features = [
+    "Clipboard",
+    "console",
+    "Navigator",
+    "Window",
+    "Location",
+] }

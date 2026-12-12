@@ -20,10 +20,10 @@ pub fn apply_search_results(state: &mut State, body: &str) {
                     quality_hint: r["quality_hint"].as_str().map(str::to_string),
                 })
                 .collect();
-            state.status = format!("{} results", state.search_results.len());
+            state.status.clear();
         }
     } else {
-        state.status = "search failed".to_string();
+        state.status = "Search failed. Check the indexers in Settings.".to_string();
     }
 }
 
@@ -79,6 +79,15 @@ pub fn apply_general_settings(state: &mut State, body: &str) {
         .filter(|name| crate::theme::MODES.contains(name))
         .unwrap_or(crate::theme::DEFAULT_MODE)
         .to_string();
+    // Follow the language this server was last set to, unless the address itself
+    // pins one (`?lang=fr`), which always wins for that link.
+    if !crate::lang_from_url()
+        && let Some(lang) = i18n::Lang::from_code(v["ui_language"].as_str().unwrap_or_default())
+    {
+        state.lang = lang;
+        // Subtitle searches start in the language the viewer reads the interface in.
+        state.subtitle_lang = lang.code().to_string();
+    }
     // Admin-only servers have nothing to watch here: land on Manage instead of the
     // default Home, unless the address itself asked for a screen.
     if state.ui_mode == "admin" && state.screen == crate::Screen::Home && !crate::screen_from_url()
@@ -302,6 +311,9 @@ pub fn apply_requests(state: &mut State, body: &str) {
             year: item["year"].as_i64().map(|year| year as i32),
             kind: item["kind"].as_str().unwrap_or("movie").to_string(),
             status: item["status"].as_str().unwrap_or("pending").to_string(),
+            requested_by: item["requested_by"].as_str().unwrap_or("").to_string(),
+            created_at: item["created_at"].as_str().unwrap_or("").to_string(),
+            quality_profile_id: item["quality_profile_id"].as_str().map(str::to_string),
         })
         .collect();
 }
@@ -335,6 +347,7 @@ fn parse_items(body: &str) -> Vec<LibraryItem> {
 /// Fill the library grid from `/api/v1/items`.
 pub fn apply_items(state: &mut State, body: &str) {
     state.library = parse_items(body);
+    state.library_loaded = true;
 }
 
 /// Fill the recently added shelf from `/api/v1/items/latest`.
@@ -404,13 +417,48 @@ pub fn apply_subtitle_results(state: &mut State, body: &str) {
     state.subtitle_results = items
         .iter()
         .map(|item| SubtitleHitRow {
-            file_id: item["file_id"].as_i64().unwrap_or(0),
+            provider: item["provider"].as_str().unwrap_or("").to_string(),
+            id: item["id"].as_str().unwrap_or("").to_string(),
             language: item["language"].as_str().unwrap_or("en").to_string(),
             title: item["title"].as_str().unwrap_or("").to_string(),
             downloads: item["downloads"].as_i64().unwrap_or(0),
         })
         .collect();
     state.status = format!("{} subtitle results", state.subtitle_results.len());
+}
+
+/// Fill the scored candidates from `/api/v1/items/{id}/subtitles/search`.
+pub fn apply_item_subtitles(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(hits) = value["hits"].as_array() else {
+        return;
+    };
+    state.item_subtitles = hits
+        .iter()
+        .map(|hit| crate::ScoredSubtitle {
+            provider: text_field(hit, "provider").unwrap_or_default(),
+            id: text_field(hit, "id").unwrap_or_default(),
+            language: text_field(hit, "language").unwrap_or_default(),
+            release: text_field(hit, "release")
+                .or_else(|| text_field(hit, "title"))
+                .unwrap_or_default(),
+            downloads: hit["downloads"].as_i64().unwrap_or(0),
+            score: hit["score"].as_u64().unwrap_or(0) as u32,
+            resolution: text_field(&hit["parts"], "resolution").unwrap_or_default(),
+            source: text_field(&hit["parts"], "source").unwrap_or_default(),
+            group: text_field(&hit["parts"], "group").unwrap_or_default(),
+            fps: hit["parts"]["fps"].as_f64(),
+            same_resolution: hit["match"]["resolution"].as_bool(),
+            same_source: hit["match"]["source"].as_bool(),
+            same_group: hit["match"]["group"].as_bool().unwrap_or(false),
+            same_fps: hit["match"]["fps"].as_bool(),
+            hearing_impaired: hit["hearing_impaired"].as_bool().unwrap_or(false),
+            machine_translated: hit["machine_translated"].as_bool().unwrap_or(false),
+        })
+        .collect();
+    state.status.clear();
 }
 
 /// Fill the subtitle list from `/api/v1/subtitles`.
@@ -487,40 +535,120 @@ pub fn apply_metadata_settings(state: &mut State, body: &str) {
     if let Some(source) = value["anime_metadata_source"].as_str() {
         state.anime_metadata_source = source.to_string();
     }
+    state.subdl_configured = value["subdl_configured"].as_bool().unwrap_or(false);
+    state.opensubtitles_configured = value["opensubtitles_configured"].as_bool().unwrap_or(false);
 }
 
-/// Set the ItemDetail/Seasons synopsis from `/api/v1/items/{id}/overview`.
-pub fn apply_overview(state: &mut State, body: &str) {
+/// Fill the Detail and Seasons screens from `/api/v1/items/{id}/details`.
+pub fn apply_details(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return;
     };
-    state.overview = value["overview"].as_str().map(str::to_string);
+    let has_tmdb = !value["tmdb_id"].is_null();
+    state.details = Some(ItemDetails {
+        has_tmdb,
+        added_at: text_field(&value, "added_at"),
+        quality_profile: text_field(&value, "quality_profile"),
+        monitored: value["monitored"].as_bool(),
+        title: text_field(&value, "title"),
+        overview: text_field(&value, "overview"),
+        tagline: text_field(&value, "tagline"),
+        genres: strings(&value["genres"]),
+        runtime_minutes: value["runtime_minutes"].as_u64().map(|m| m as u32),
+        vote_average: value["vote_average"].as_f64().map(|v| v as f32),
+        release_date: text_field(&value, "release_date"),
+        status: text_field(&value, "status"),
+        cast: credits(&value["cast"]),
+        crew: credits(&value["crew"]),
+    });
 }
 
-/// Fill the Seasons screen's missing-episodes list from `/api/v1/items/{id}/missing-episodes`.
-pub fn apply_missing_episodes(state: &mut State, body: &str) {
+/// Fill the Episode screen from `/api/v1/items/{id}/episode-details`.
+pub fn apply_episode_details(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    state.episode_details = Some(EpisodeDetails {
+        has_tmdb: !value["tmdb_id"].is_null(),
+        series_title: text_field(&value, "series_title"),
+        season: value["season"].as_i64().unwrap_or_default(),
+        episode: value["episode"].as_i64().unwrap_or_default(),
+        name: text_field(&value, "name"),
+        overview: text_field(&value, "overview"),
+        air_date: text_field(&value, "air_date"),
+        runtime_minutes: value["runtime_minutes"].as_u64().map(|m| m as u32),
+        vote_average: value["vote_average"].as_f64().map(|v| v as f32),
+        still_url: text_field(&value, "still_url"),
+        size: value["size"].as_u64(),
+        cast: credits(&value["cast"]),
+        crew: credits(&value["crew"]),
+    });
+}
+
+/// Fill the Seasons screen from `/api/v1/items/{id}/episodes`.
+pub fn apply_series_episodes(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return;
     };
     let Some(seasons) = value["seasons"].as_array() else {
         return;
     };
-    state.missing_episodes = seasons
+    state.series_title = text_field(&value, "title");
+    state.series_episodes = seasons
         .iter()
-        .map(|season| MissingSeason {
+        .map(|season| SeasonInfo {
             season_number: season["season_number"].as_i64().unwrap_or_default(),
-            episodes: season["missing"]
+            name: text_field(season, "name"),
+            overview: text_field(season, "overview"),
+            episodes: season["episodes"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|e| MissingEpisode {
+                .map(|e| EpisodeInfo {
                     episode_number: e["episode_number"].as_i64().unwrap_or_default(),
-                    title: e["title"].as_str().unwrap_or_default().to_string(),
-                    air_date: e["air_date"].as_str().map(str::to_string),
+                    name: e["name"].as_str().unwrap_or_default().to_string(),
+                    overview: text_field(e, "overview"),
+                    air_date: text_field(e, "air_date"),
+                    runtime_minutes: e["runtime_minutes"].as_u64().map(|m| m as u32),
+                    still_url: e["still_url"].as_str().map(str::to_string),
+                    vote_average: e["vote_average"].as_f64().map(|v| v as f32),
+                    on_disk: e["on_disk"].as_bool().unwrap_or(false),
+                    size: e["size"].as_u64(),
                 })
                 .collect(),
         })
         .collect();
+}
+
+/// One string field, ignoring empty strings.
+fn text_field(value: &serde_json::Value, key: &str) -> Option<String> {
+    value[key]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+fn strings(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.as_str().map(str::to_string))
+        .collect()
+}
+
+fn credits(value: &serde_json::Value) -> Vec<Credit> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| Credit {
+            name: entry["name"].as_str().unwrap_or_default().to_string(),
+            role: text_field(entry, "role").unwrap_or_default(),
+            photo_url: entry["photo_url"].as_str().map(str::to_string),
+        })
+        .filter(|credit| !credit.name.is_empty())
+        .collect()
 }
 
 /// Fill the task table from `/api/v1/tasks`.
@@ -540,6 +668,66 @@ pub fn apply_tasks(state: &mut State, body: &str) {
             files_seen: item["files_seen"].as_i64().unwrap_or(0),
             files_changed: item["files_changed"].as_i64().unwrap_or(0),
             status: item["status"].as_str().unwrap_or("unknown").to_string(),
+        })
+        .collect();
+}
+
+/// Fill the user's own scheduled jobs from `/api/v1/scheduled-tasks`.
+pub fn apply_scheduled_tasks(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.sched_tasks = items
+        .iter()
+        .map(|item| ScheduledTask {
+            id: item["id"].as_i64().unwrap_or_default(),
+            name: item["name"].as_str().unwrap_or("Task").to_string(),
+            kind: item["kind"].as_str().unwrap_or_default().to_string(),
+            interval_seconds: item["interval_seconds"].as_i64().unwrap_or_default(),
+            last_run: item["last_run"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            next_run: item["next_run"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        })
+        .collect();
+}
+
+/// Fill the cross-media search results from `/api/v1/search/all`.
+pub fn apply_search_all(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let field = |key: &str| value[key].as_array().cloned().unwrap_or_default();
+    state.search_media = field("items")
+        .iter()
+        .map(|item| LibraryMatch {
+            id: item["id"].as_str().unwrap_or_default().to_string(),
+            title: item["title"].as_str().unwrap_or_default().to_string(),
+            kind: item["kind"].as_str().unwrap_or_default().to_string(),
+            year: item["year"].as_i64().unwrap_or(0) as i32,
+        })
+        .collect();
+    state.search_requests = field("requests")
+        .iter()
+        .map(|item| RequestMatch {
+            title: item["title"].as_str().unwrap_or_default().to_string(),
+            kind: item["kind"].as_str().unwrap_or_default().to_string(),
+            year: item["year"].as_i64().unwrap_or(0) as i32,
+            status: item["status"].as_str().unwrap_or_default().to_string(),
+        })
+        .collect();
+    state.search_subtitles = field("subtitles")
+        .iter()
+        .map(|item| SubtitleMatch {
+            path: item["path"].as_str().unwrap_or_default().to_string(),
+            language: item["language"].as_str().unwrap_or_default().to_string(),
         })
         .collect();
 }
@@ -684,10 +872,33 @@ pub fn apply_stats(state: &mut State, body: &str) {
         anime: value["anime"].as_i64().unwrap_or(0),
         music: value["music"].as_i64().unwrap_or(0),
         total: value["total"].as_i64().unwrap_or(0),
+        days_since_scan: value["days_since_scan"].as_i64(),
     };
 }
 
 /// Fill the download queue from `/api/v1/downloads`.
+pub fn apply_grabs(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.grabs = items
+        .iter()
+        .map(|item| GrabRow {
+            title: item["title"].as_str().unwrap_or("").to_string(),
+            state: item["state"].as_str().unwrap_or("").to_string(),
+            error: item["error"]
+                .as_str()
+                .filter(|error| !error.trim().is_empty())
+                .map(str::to_string),
+            progress: item["progress"].as_f64().unwrap_or(0.0),
+            created_at: item["created_at"].as_str().unwrap_or("").to_string(),
+        })
+        .collect();
+}
+
 pub fn apply_downloads(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return;
@@ -710,6 +921,11 @@ pub fn apply_downloads(state: &mut State, body: &str) {
                     state: item["state"].as_str().unwrap_or("").to_string(),
                     eta: item["eta"].as_i64().unwrap_or(0),
                     size: item["size"].as_u64().unwrap_or(0),
+                    hash: item["hash"].as_str().unwrap_or("").to_string(),
+                    ratio: item["ratio"].as_f64().unwrap_or(0.0),
+                    dlspeed: item["dlspeed"].as_u64().unwrap_or(0),
+                    seeds: item["seeds"].as_i64().unwrap_or(0),
+                    added_on: item["added_on"].as_i64().unwrap_or(0),
                 }
             }
         })
@@ -1008,7 +1224,7 @@ pub fn apply_sessions(state: &mut State, body: &str) {
         .collect();
 }
 
-/// Fill the quality profile names from `GET /profiles`.
+/// Fill the quality profiles from `GET /profiles`.
 pub fn apply_profiles(state: &mut State, body: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return;
@@ -1018,7 +1234,31 @@ pub fn apply_profiles(state: &mut State, body: &str) {
     };
     state.profiles = items
         .iter()
-        .filter_map(|p| p["name"].as_str().map(str::to_string))
+        .filter_map(|p| {
+            let id = p["id"].as_str().or(p["name"].as_str())?;
+            Some(crate::ProfileInfo {
+                id: id.to_string(),
+                name: p["name"].as_str().unwrap_or(id).to_string(),
+                builtin: p["builtin"].as_bool().unwrap_or(false),
+                cutoff: p["cutoff"].as_str().map(str::to_string),
+                qualities: strings(&p["qualities"]),
+                required_audio: strings(&p["required_audio"]),
+                tiers: p["language_tiers"]
+                    .as_array()
+                    .map(|tiers| {
+                        tiers
+                            .iter()
+                            .map(|tier| crate::ProfileTier {
+                                name: tier["name"].as_str().map(str::to_string),
+                                score: tier["score"].as_i64().unwrap_or(0) as i32,
+                                audio: strings(&tier["audio"]),
+                                subs: strings(&tier["subs"]),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+        })
         .collect();
 }
 
