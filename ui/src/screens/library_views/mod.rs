@@ -1,7 +1,9 @@
 pub mod collections;
 pub mod detail;
+pub mod episode;
 pub mod home;
 pub mod library;
 pub mod seasons;
 pub mod studios;
+pub mod subtitle_panel;
 pub mod wanted;

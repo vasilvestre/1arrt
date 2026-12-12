@@ -40,32 +40,10 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         results = results.child(components::empty_state(
             kit,
             "No provider results",
-            "Search OpenSubtitles to download a sidecar.",
+            "Open a film or an episode to attach a subtitle.",
         ));
     } else {
-        let item_id = state.library.first().map(|i| i.id.clone());
         for hit in &state.subtitle_results {
-            let file_id = hit.file_id;
-            let language = hit.language.clone();
-            let item_id = item_id.clone();
-            let download = Button::new("Download")
-                .variant(ButtonVariant::Outline)
-                .on_press(move |s: &mut State| {
-                    let Some(id) = item_id.clone() else {
-                        s.status = "No library item selected.".to_string();
-                        return;
-                    };
-                    let body = serde_json::json!({
-                        "item_id": id,
-                        "file_id": file_id,
-                        "language": language,
-                    })
-                    .to_string();
-                    crate::client::spawn_post_json("subtitles/download", body, |s, resp| {
-                        s.status = format!("subtitle: {resp}");
-                    });
-                })
-                .build(kit);
             results = results.child(
                 row()
                     .w_full()
@@ -82,7 +60,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                             .gap(2.0)
                             .child(
                                 text(if hit.title.is_empty() {
-                                    format!("File {}", hit.file_id)
+                                    format!("{} · {}", hit.provider, hit.language)
                                 } else {
                                     hit.title.clone()
                                 })
@@ -90,12 +68,11 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                                 .color(kit.c.text_base),
                             )
                             .child(
-                                text(format!("{} · {} downloads", hit.language, hit.downloads))
+                                text(format!("{} downloads", hit.downloads))
                                     .font(kit.ty.small)
                                     .color(kit.c.text_muted),
                             ),
-                    )
-                    .child(download),
+                    ),
             );
         }
     }

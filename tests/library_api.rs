@@ -1279,3 +1279,43 @@ async fn library_titles_follow_the_metadata_language_setting() {
     let item = body_json(response).await;
     assert_eq!(item["title"], "La cosa");
 }
+
+/// A library nobody has scanned for a week is the most common silent failure, so
+/// `/stats` reports its age and the UI can say so before the user wonders why
+/// nothing new shows up.
+#[tokio::test]
+async fn stats_report_how_long_ago_the_library_was_scanned() {
+    let (_directory, pool, app) = app().await;
+
+    let body = body_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/stats")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(body["days_since_scan"].is_null(), "{body}");
+
+    sqlx::query("INSERT INTO scan_runs (started_at) VALUES (datetime('now','-9 days'))")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let body = body_json(
+        app.oneshot(
+            Request::builder()
+                .uri("/api/v1/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(body["days_since_scan"], 9, "{body}");
+}

@@ -20,8 +20,9 @@ pub(crate) async fn scan_imports(
             library.completed.display()
         )));
     }
-    let reports =
-        crate::download::pipeline::import_completed(db_pool(&s)?, &library, None, &[]).await;
+    let pool = db_pool(&s)?;
+    let reports = crate::download::pipeline::import_completed(pool, &library, None, &[]).await;
+    fetch_subtitles(pool, &reports);
     Ok(Json(json!(
         reports
             .iter()
@@ -72,6 +73,7 @@ pub(crate) async fn download_webhook(
     let only = query.get("name").cloned();
     let reports =
         crate::download::pipeline::import_completed(pool, &library, only.as_deref(), &[]).await;
+    fetch_subtitles(pool, &reports);
     Ok(Json(json!(
         reports
             .iter()
@@ -205,7 +207,7 @@ async fn required_audio(
         return Vec::new();
     };
     match crate::domain::quality::resolve_profile(pool, &profile).await {
-        Ok(profile) => profile.required_audio,
+        Ok(profile) => profile.required_audio_for(release.title),
         Err(_) => Vec::new(),
     }
 }
@@ -252,10 +254,13 @@ pub fn spawn_pipeline(s: AppState) {
         while let Ok(event) = rx.recv().await {
             match &event {
                 Event::Grabbed { .. } => {}
-                Event::Imported { request_id, .. } => {
+                Event::Imported {
+                    request_id, files, ..
+                } => {
                     if let Some(id) = request_id {
                         let _ = requests::set_request_status(&s, *id, "available").await;
                     }
+                    fetch_subtitles_for(&pool, files);
                 }
                 Event::Failed { request_id, .. } => {
                     if let Some(id) = request_id {
@@ -265,6 +270,27 @@ pub fn spawn_pipeline(s: AppState) {
             }
         }
     });
+}
+
+/// Fetch subtitles for freshly imported files, in the languages the server is
+/// set to. Spawned so a slow provider never holds up the import or the poll.
+fn fetch_subtitles(pool: &SqlitePool, reports: &[crate::importer::ImportReport]) {
+    let files: Vec<std::path::PathBuf> = reports
+        .iter()
+        .filter(|report| report.status == crate::importer::ImportStatus::Imported)
+        .filter_map(|report| report.destination.clone())
+        .collect();
+    fetch_subtitles_for(pool, &files);
+}
+
+fn fetch_subtitles_for(pool: &SqlitePool, files: &[std::path::PathBuf]) {
+    for destination in files {
+        let id = crate::domain::MediaItem::stable_id(&destination.to_string_lossy()).to_string();
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            crate::media::subtitles::auto_fetch(&pool, &id).await;
+        });
+    }
 }
 
 /// Grab the next best release for a request whose grab failed; the failed release

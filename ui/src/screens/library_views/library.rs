@@ -1,12 +1,20 @@
 use crate::catalog::{self, Entry};
 use crate::screens::home::entry_card;
-use crate::{MetadataRow, State, components};
+use crate::{MetadataRow, State, components, i18n};
 use rune::{Cx, El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 use std::time::Duration;
 
 const FILTERS: [&str; 5] = ["All", "Movies", "Series", "Anime", "Music"];
 const MODES: [&str; 5] = ["all", "future", "first", "latest", "none"];
+
+/// Empty the library search box.
+fn clear_query(state: &mut State) {
+    state.library_query.text.clear();
+    state.library_query.anchor = 0;
+    state.library_query.focus = 0;
+    state.remote_dirty = true;
+}
 
 /// Add or remove an item from the bulk selection. Selecting a series card selects
 /// every episode of it.
@@ -24,22 +32,53 @@ pub fn toggle_selection(state: &mut State, id: &str) {
     }
 }
 
+/// The grid shape, drawn before the posters land, so the page keeps its proportions.
+fn loading_grid(kit: &Kit) -> El {
+    let mut grid = row().w_full().flex_wrap().gap(16.0);
+    for i in 0..18 {
+        grid = grid.child(
+            col()
+                .w(components::CARD_W)
+                .gap(8.0)
+                .key(format!("loading-{i}"))
+                .child(components::skeleton(
+                    kit,
+                    components::CARD_W,
+                    components::CARD_W * 1.5,
+                ))
+                .child(components::skeleton(kit, components::CARD_W * 0.8, 12.0)),
+        );
+    }
+    grid
+}
+
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
 
+    let query = state.library_query.text.clone();
+    let entries: Vec<Entry> = catalog::entries(&state.library)
+        .into_iter()
+        .filter(|entry| {
+            catalog::matches_kind(entry, &state.library_filter)
+                && catalog::matches_query(entry, &query)
+        })
+        .collect();
+
+    let placeholder = i18n::t(state.lang, "Search the library");
     let search = TextInput::new(&state.library_query)
         .on_edit(|s: &mut State| &mut s.library_query)
         .on_change(|s: &mut State, tx: &mut Tx| {
             s.remote_dirty = true;
             tx.wake_after(Duration::ZERO);
         })
-        .placeholder("Search the library")
-        .label("Search the library")
+        .placeholder(placeholder.clone())
+        .label(placeholder)
         .width(Some(280.0))
         .build(kit);
+    // The filter value stays English, so a language switch never hides the library.
     let chips = FILTERS.iter().map(|label| {
         let filter = label.to_string();
-        Button::new(*label)
+        Button::new(i18n::t(state.lang, label))
             .variant(if state.library_filter == *label {
                 ButtonVariant::Contrast
             } else {
@@ -55,14 +94,25 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .items_center()
         .child(search)
         .children(chips);
+    if !query.trim().is_empty() {
+        toolbar = toolbar.child(
+            Button::new(i18n::t(state.lang, "Clear"))
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State| clear_query(s))
+                .build(kit),
+        );
+    }
     // Monitor modes belong to the *arr pipeline; a media-only build has nothing to bulk edit.
     if state.caps.arr {
         toolbar = toolbar.child(
-            Button::new(if state.library_selecting {
-                "Done"
-            } else {
-                "Select"
-            })
+            Button::new(i18n::t(
+                state.lang,
+                if state.library_selecting {
+                    "Done"
+                } else {
+                    "Select"
+                },
+            ))
             .variant(ButtonVariant::Outline)
             .on_press(|s: &mut State| {
                 s.library_selecting = !s.library_selecting;
@@ -72,16 +122,20 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         );
     }
 
-    let query = state.library_query.text.clone();
-    let entries: Vec<Entry> = catalog::entries(&state.library)
-        .into_iter()
-        .filter(|entry| {
-            catalog::matches_kind(entry, &state.library_filter)
-                && catalog::matches_query(entry, &query)
-        })
-        .collect();
-
     let mut body = col().w_full().gap(24.0).child(toolbar);
+    // Nothing is known yet on the first paint, so a count of zero would be a lie.
+    if state.library_loaded {
+        let count = i18n::t(
+            state.lang,
+            if entries.len() == 1 {
+                "{n} title"
+            } else {
+                "{n} titles"
+            },
+        )
+        .replace("{n}", &entries.len().to_string());
+        body = body.child(text(count).font(kit.ty.small).color(kit.c.text_muted));
+    }
     if !state.selected_items.is_empty() {
         body = body.child(bulk_bar(state, kit));
     }
@@ -91,15 +145,24 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         if let Some(remote) = remote {
             return body.child(remote);
         }
+        if !state.library_loaded {
+            return body.child(loading_grid(kit));
+        }
         let (title, message) = if state.library.is_empty() {
             (
-                "No media yet",
-                "Add a library folder in Settings, then run a scan from Tasks.",
+                i18n::t(state.lang, "No media yet"),
+                i18n::t(
+                    state.lang,
+                    "Add a library folder in Settings, then run a scan from Tasks.",
+                ),
             )
         } else {
-            ("Nothing found", "No title matches this search and filter.")
+            (
+                i18n::t(state.lang, "Nothing found"),
+                i18n::t(state.lang, "No title matches this search and filter."),
+            )
         };
-        return body.child(components::empty_state(kit, title, message));
+        return body.child(components::empty_state(kit, &title, &message));
     }
     let cards = entries.iter().map(|entry| {
         let first = match entry {
@@ -231,12 +294,16 @@ fn remote_card(state: &State, kit: &Kit, item: &MetadataRow) -> El {
             .font(kit.ty.small)
             .color(kit.c.text_muted),
         None => {
-            let body = serde_json::json!({
+            let mut body = serde_json::json!({
                 "title": item.title,
                 "year": item.year,
                 "kind": item.kind,
-            })
-            .to_string();
+            });
+            if !state.request_profile.is_empty() {
+                body["quality_profile_id"] =
+                    serde_json::Value::String(state.request_profile.clone());
+            }
+            let body = body.to_string();
             Button::new("Request")
                 .variant(ButtonVariant::Submit)
                 .on_press(move |_: &mut State| request(body.clone()))

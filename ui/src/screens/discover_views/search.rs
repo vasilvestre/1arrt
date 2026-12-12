@@ -1,6 +1,30 @@
-use crate::State;
+use crate::i18n;
+use crate::{State, components};
 use rune::{Cx, El, col, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Divider, Kit, TextInput};
+
+/// The indexer a result came from, in the same short form as the filter pills.
+fn indexer_of(item: &crate::ReleaseRow) -> String {
+    if item.indexer.is_empty() {
+        "Indexer".to_string()
+    } else {
+        indexer_name(&item.indexer)
+    }
+}
+
+/// Keep only the results from the picked indexer. `None` keeps every result.
+fn filter_results<'a>(
+    results: &'a [crate::ReleaseRow],
+    want: Option<&str>,
+) -> Vec<&'a crate::ReleaseRow> {
+    results
+        .iter()
+        .filter(|item| match want {
+            None => true,
+            Some(want) => indexer_of(item) == want,
+        })
+        .collect()
+}
 
 fn indexer_name(entry: &str) -> String {
     let base = entry.split('\t').next().unwrap_or(entry);
@@ -45,7 +69,155 @@ fn header_cell(kit: &Kit, label: &str, width: Option<f32>, grow: bool) -> El {
     e
 }
 
-fn empty_state(kit: &Kit) -> El {
+/// Media, requests and subtitles that match the same search, from `/search/all`.
+/// Nothing is drawn until one of the three has a hit.
+fn cross_media(state: &State, kit: &Kit) -> Option<El> {
+    let empty = state.search_media.is_empty()
+        && state.search_requests.is_empty()
+        && state.search_subtitles.is_empty();
+    if empty {
+        return None;
+    }
+
+    let mut groups = col().w_full().gap(12.0);
+    if !state.search_media.is_empty() {
+        let mut list = col()
+            .w_full()
+            .clip_rounded(kit.radius.md)
+            .fill(kit.c.layer_01)
+            .border(1.0, kit.c.border_muted);
+        for (index, item) in state.search_media.iter().enumerate() {
+            if index > 0 {
+                list = list.child(Divider::horizontal().build(kit));
+            }
+            let year = if item.year > 0 {
+                format!(" · {}", item.year)
+            } else {
+                String::new()
+            };
+            list = list.child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .items_center()
+                    .px(16.0)
+                    .py(8.0)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text(item.title.clone())
+                                    .font(kit.ty.ui_medium)
+                                    .color(kit.c.text_base)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(format!("{}{year}", item.kind))
+                                    .font(kit.ty.small)
+                                    .color(kit.c.text_faint),
+                            ),
+                    )
+                    .child(
+                        Badge::new("In your library")
+                            .variant(BadgeVariant::Success)
+                            .build(kit),
+                    ),
+            );
+        }
+        groups = groups.child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(section_label(state, kit, "In your library"))
+                .child(list),
+        );
+    }
+
+    if !state.search_requests.is_empty() {
+        let mut list = col().w_full().gap(4.0);
+        for item in &state.search_requests {
+            let year = if item.year > 0 {
+                format!(" · {}", item.year)
+            } else {
+                String::new()
+            };
+            list = list.child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .items_center()
+                    .child(
+                        text(format!("{}{} · {}", item.title, year, item.kind))
+                            .font(kit.ty.small)
+                            .color(kit.c.text_base)
+                            .truncate(),
+                    )
+                    .child(
+                        text(item.status.clone())
+                            .font(kit.ty.small)
+                            .color(kit.c.text_muted),
+                    ),
+            );
+        }
+        groups = groups.child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(section_label(state, kit, "Asked for"))
+                .child(list),
+        );
+    }
+
+    if !state.search_subtitles.is_empty() {
+        let mut list = col().w_full().gap(4.0);
+        for item in &state.search_subtitles {
+            let name = item
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&item.path)
+                .to_string();
+            list = list.child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .items_center()
+                    .child(
+                        text(name)
+                            .font(kit.ty.small)
+                            .color(kit.c.text_base)
+                            .truncate(),
+                    )
+                    .child(if item.language.is_empty() {
+                        text("No language tag")
+                            .font(kit.ty.text_xsmall)
+                            .color(kit.c.text_faint)
+                    } else {
+                        components::chip(kit, item.language.clone())
+                    }),
+            );
+        }
+        groups = groups.child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(section_label(state, kit, "Subtitles"))
+                .child(list),
+        );
+    }
+
+    Some(groups)
+}
+
+fn section_label(state: &State, kit: &Kit, key: &str) -> El {
+    text(crate::i18n::t(state.lang, key))
+        .font(kit.ty.small_medium)
+        .color(kit.c.text_muted)
+}
+
+fn empty_state(kit: &Kit, lang: crate::i18n::Lang) -> El {
     col()
         .w_full()
         .items_center()
@@ -55,40 +227,47 @@ fn empty_state(kit: &Kit) -> El {
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_muted)
         .child(
-            text("No releases found")
+            text(i18n::t(lang, "No releases found"))
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base),
         )
         .child(
-            text("Enter a title and press Search.")
+            text(i18n::t(lang, "Enter a title and press Search."))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         )
 }
 
-/// Search releases for the current input text. An empty box searches the sample query,
-/// so the screen always has something to show on first open.
+/// Search releases for the current input text. An empty box asks for nothing and says so,
+/// rather than searching the literal word `sample`.
 pub fn run(state: &mut State) {
-    let q = if state.search_edit.text.trim().is_empty() {
-        "sample".to_string()
-    } else {
-        state.search_edit.text.clone()
-    };
+    let q = state.search_edit.text.trim().to_string();
+    if q.is_empty() {
+        state.status = i18n::t(state.lang, "Type a title to search the indexers");
+        return;
+    }
     state.status = format!("searching {q}...");
+    state.search_media.clear();
+    state.search_requests.clear();
+    state.search_subtitles.clear();
     crate::client::spawn_get(&format!("search?q={}", urlencode(&q)), |s, body| {
         crate::responses::apply_search_results(s, &body);
+    });
+    crate::client::spawn_get(&format!("search/all?q={}", urlencode(&q)), |s, body| {
+        crate::responses::apply_search_all(s, &body);
     });
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let _ = cx;
+    let lang = state.lang;
     let input = TextInput::new(&state.search_edit)
         .on_edit(|s: &mut State| &mut s.search_edit)
-        .placeholder("Search releases")
-        .label("Search")
+        .placeholder(i18n::t(lang, "Search releases"))
+        .label(i18n::t(lang, "Search"))
         .width(None)
         .build(kit);
-    let search_button = Button::new("Search")
+    let search_button = Button::new(i18n::t(lang, "Search"))
         .variant(ButtonVariant::Submit)
         .on_press(run)
         .build(kit);
@@ -107,14 +286,27 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
 
     let mut chips = row().gap(8.0).items_center().flex_wrap();
     chips = chips.child(
-        Badge::new("All indexers")
-            .variant(BadgeVariant::Accent)
+        Button::new(i18n::t(lang, "All indexers"))
+            .variant(if state.search_indexer.is_none() {
+                ButtonVariant::Submit
+            } else {
+                ButtonVariant::Ghost
+            })
+            .on_press(|s: &mut State| s.search_indexer = None)
             .build(kit),
     );
     for indexer in &state.indexers {
+        let name = indexer_name(indexer);
+        let selected = state.search_indexer.as_deref() == Some(name.as_str());
+        let pick = name.clone();
         chips = chips.child(
-            Badge::new(indexer_name(indexer))
-                .variant(BadgeVariant::Subtle)
+            Button::new(name)
+                .variant(if selected {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |s: &mut State| s.search_indexer = Some(pick.clone()))
                 .build(kit),
         );
     }
@@ -136,10 +328,36 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     };
 
     let mut root = col().gap(16.0).child(bar).child(filters);
-
-    if state.search_results.is_empty() {
-        return root.child(empty_state(kit));
+    if let Some(groups) = cross_media(state, kit) {
+        root = root.child(groups);
     }
+
+    let shown = filter_results(&state.search_results, state.search_indexer.as_deref());
+
+    if shown.is_empty() {
+        return root.child(if state.search_results.is_empty() {
+            empty_state(kit, state.lang)
+        } else {
+            components::empty_state(
+                kit,
+                &i18n::t(state.lang, "Nothing on this indexer"),
+                &i18n::t(
+                    state.lang,
+                    "Pick All indexers to see every result for this search.",
+                ),
+            )
+        });
+    }
+
+    root = root.child(
+        text(if shown.len() == 1 {
+            "1 release".to_string()
+        } else {
+            format!("{} releases", shown.len())
+        })
+        .font(kit.ty.small)
+        .color(kit.c.text_muted),
+    );
 
     let mut table = col()
         .w_full()
@@ -149,7 +367,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .child(header_row(kit))
         .child(Divider::horizontal().build(kit));
 
-    for (i, item) in state.search_results.iter().enumerate() {
+    for (i, item) in shown.iter().enumerate() {
         if i > 0 {
             table = table.child(Divider::horizontal().build(kit));
         }
@@ -166,15 +384,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         } else {
             "Movie"
         };
-        let indexer = if item.indexer.is_empty() {
-            state
-                .indexers
-                .get(i % state.indexers.len().max(1))
-                .map(|s| indexer_name(s))
-                .unwrap_or_else(|| "Indexer".to_string())
-        } else {
-            item.indexer.clone()
-        };
+        let indexer = indexer_of(item);
         let size = format_size(item.size);
         let quality = item
             .quality_hint
@@ -309,4 +519,38 @@ fn urlencode(s: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{filter_results, indexer_name};
+    use crate::ReleaseRow;
+
+    fn row(indexer: &str) -> ReleaseRow {
+        ReleaseRow {
+            title: "Test.Release.1080p".to_string(),
+            indexer: indexer.to_string(),
+            url: String::new(),
+            size: 0,
+            quality_hint: None,
+        }
+    }
+
+    #[test]
+    fn pills_keep_only_their_own_indexer() {
+        let results = vec![row("Prowlarr (api)"), row("TorrentLeech"), row("")];
+        assert_eq!(filter_results(&results, None).len(), 3);
+        assert_eq!(filter_results(&results, Some("Prowlarr")).len(), 1);
+        assert_eq!(filter_results(&results, Some("TorrentLeech")).len(), 1);
+        // Results with no indexer still show under the neutral name, never hidden by accident.
+        assert_eq!(filter_results(&results, Some("Indexer")).len(), 1);
+        assert_eq!(filter_results(&results, Some("Nowhere")).len(), 0);
+    }
+
+    #[test]
+    fn the_pill_text_drops_the_api_suffix() {
+        assert_eq!(indexer_name("Prowlarr\tapi"), "Prowlarr");
+        assert_eq!(indexer_name("Prowlarr (api)"), "Prowlarr");
+        assert_eq!(indexer_name("TorrentLeech"), "TorrentLeech");
+    }
 }

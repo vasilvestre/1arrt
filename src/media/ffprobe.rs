@@ -34,6 +34,9 @@ pub struct StreamInfo {
     pub color_primaries: Option<String>,
     #[serde(default)]
     pub pix_fmt: Option<String>,
+    /// Frame rate as ffprobe reports it, for example `24000/1001`.
+    #[serde(default)]
+    pub avg_frame_rate: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -152,6 +155,40 @@ pub fn probe(path: &str) -> anyhow::Result<ProbeResult> {
     }
     let r: ProbeResult = serde_json::from_slice(&out.stdout)?;
     Ok(r)
+}
+
+/// Length of the media file in seconds.
+pub fn duration_seconds(path: &str) -> Option<f64> {
+    probe(path)
+        .ok()?
+        .format
+        .duration
+        .and_then(|d| d.parse::<f64>().ok())
+        .filter(|d| *d > 0.0)
+}
+
+/// Frame rate of the first video stream, in frames per second.
+pub fn video_fps(path: &str) -> Option<f64> {
+    let result = probe(path).ok()?;
+    let raw = result
+        .streams
+        .iter()
+        .filter(|s| s.codec_type.as_deref() == Some("video"))
+        .find_map(|s| s.avg_frame_rate.as_deref())?;
+    let fps = parse_fps(raw)?;
+    (fps > 1.0).then_some(fps)
+}
+
+/// Parse `24000/1001` or `25` into frames per second.
+pub fn parse_fps(value: &str) -> Option<f64> {
+    match value.trim().split_once('/') {
+        Some((num, den)) => {
+            let num: f64 = num.parse().ok()?;
+            let den: f64 = den.parse().ok()?;
+            (den != 0.0).then(|| num / den)
+        }
+        None => value.trim().parse().ok(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

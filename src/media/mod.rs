@@ -6,6 +6,8 @@ pub mod matching;
 pub mod metadata;
 pub mod nfo;
 pub mod scan;
+pub mod subtitle_formats;
+pub mod subtitle_match;
 pub mod subtitles;
 pub mod tvdb;
 pub mod watch;

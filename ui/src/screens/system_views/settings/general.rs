@@ -25,7 +25,16 @@ pub fn view(state: &State, kit: &Kit) -> El {
             .child(branding(state, kit)),
         );
     if state.caps.media {
-        page = page.child(group(kit, "Metadata", "").child(metadata(state, kit)));
+        page = page
+            .child(group(kit, "Metadata", "").child(metadata(state, kit)))
+            .child(
+                group(
+                    kit,
+                    "Subtitles",
+                    "Where subtitle searches look. Gestdown needs no key.",
+                )
+                .child(subtitle_providers(state, kit)),
+            );
     }
     let (allocator, workers) = state
         .performance
@@ -51,7 +60,18 @@ pub fn language(state: &State, kit: &Kit) -> El {
         kit,
         "Language",
         [Lang::En, Lang::Fr, Lang::Es, Lang::De].map(|lang| {
-            let action: ChipAction = Box::new(move |s: &mut State| s.lang = lang);
+            let (theme, dark, layout, mode) = (
+                state.ui_theme.clone(),
+                state.ui_dark,
+                state.ui_layout.clone(),
+                state.ui_mode.clone(),
+            );
+            let action: ChipAction = Box::new(move |s: &mut State| {
+                s.lang = lang;
+                // Stored with the branding so the language survives a reload and the
+                // server lists titles and synopses in it too.
+                save_appearance(s, &theme, dark, &layout, &mode);
+            });
             (lang.label().to_string(), state.lang == lang, action)
         }),
     )
@@ -142,6 +162,7 @@ fn save_appearance(state: &mut State, theme: &str, dark: bool, layout: &str, mod
         "ui_appearance": if dark { "dark" } else { "light" },
         "ui_layout": layout,
         "ui_mode": mode,
+        "ui_language": state.lang.code(),
     })
     .to_string();
     crate::client::spawn_post_json("settings/general", body, |s, resp| {
@@ -242,6 +263,33 @@ pub fn metadata(state: &State, kit: &Kit) -> El {
     page
 }
 
+/// Subtitle providers that need a key: Subdl and OpenSubtitles. Gestdown needs none.
+pub fn subtitle_providers(state: &State, kit: &Kit) -> El {
+    col()
+        .w_full()
+        .gap(16.0)
+        .child(provider_status(
+            kit,
+            "Subdl",
+            state.subdl_configured,
+            &state.subdl_key,
+            |s: &mut State| &mut s.subdl_key,
+            "Subdl answers films and series with no account needed beyond its key. \
+             Get one free at subdl.com.",
+            |s: &mut State, key: String| save_key(s, "subdl_api_key", key),
+        ))
+        .child(provider_status(
+            kit,
+            "OpenSubtitles",
+            state.opensubtitles_configured,
+            &state.opensubtitles_key,
+            |s: &mut State| &mut s.opensubtitles_key,
+            "Optional: the largest catalogue. OpenSubtitles.com gives a free API key \
+             with a small daily download limit.",
+            |s: &mut State, key: String| save_key(s, "opensubtitles_api_key", key),
+        ))
+}
+
 /// One provider's connected state, or a key field to connect it.
 #[allow(clippy::too_many_arguments)]
 fn provider_status(
@@ -337,8 +385,13 @@ fn save_key(state: &mut State, field: &'static str, key: String) {
             Ok(v) if v.get("tmdb_configured").is_some() => {
                 s.caps.tmdb = v["tmdb_configured"].as_bool().unwrap_or(false);
                 s.caps.tvdb = v["tvdb_configured"].as_bool().unwrap_or(false);
+                s.subdl_configured = v["subdl_configured"].as_bool().unwrap_or(false);
+                s.opensubtitles_configured =
+                    v["opensubtitles_configured"].as_bool().unwrap_or(false);
                 s.tmdb_key = rune::TextEdit::new("");
                 s.tvdb_key = rune::TextEdit::new("");
+                s.subdl_key = rune::TextEdit::new("");
+                s.opensubtitles_key = rune::TextEdit::new("");
                 s.status = "Saved.".to_string();
             }
             Ok(v) => s.status = v["error"].as_str().unwrap_or(&resp).to_string(),

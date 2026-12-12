@@ -450,8 +450,9 @@ pub(crate) fn routes() -> Router<AppState> {
             .route("/api/v1/metadata/match", post(metadata_match))
             .route("/api/v1/items/{id}/poster", get(item_poster))
             .route("/api/v1/items/{id}/backdrop", get(item_backdrop))
-            .route("/api/v1/items/{id}/overview", get(item_overview))
-            .route("/api/v1/items/{id}/missing-episodes", get(missing_episodes))
+            .route("/api/v1/items/{id}/details", get(item_details))
+            .route("/api/v1/items/{id}/episodes", get(series_episodes))
+            .route("/api/v1/items/{id}/episode-details", get(episode_details))
             .route("/api/v1/metadata/find", get(metadata_find))
             .route("/api/v1/metadata/tvdb/search", get(tvdb_search))
             .route("/api/v1/images", get(image_proxy))
@@ -481,6 +482,14 @@ pub(crate) fn routes() -> Router<AppState> {
             .route("/api/v1/watch", get(get_watch_state).post(set_watch_state))
             .route("/api/v1/import/failures", get(import_failures))
             .route("/api/v1/subtitles/search", get(subtitle_search))
+            .route(
+                "/api/v1/items/{id}/subtitles/search",
+                get(item_subtitle_search),
+            )
+            .route(
+                "/api/v1/items/{id}/subtitles/fetch",
+                post(item_subtitle_fetch),
+            )
             .route("/api/v1/subtitles/download", post(subtitle_download))
             .route("/api/v1/subtitles/upgrade", post(subtitle_upgrade))
             .route("/api/v1/subtitles/upgrade-all", post(subtitle_upgrade_all))
