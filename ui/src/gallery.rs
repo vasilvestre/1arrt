@@ -156,7 +156,8 @@ fn player_icons(kit: &Kit) -> El {
 /// Watch over a real film: the glass chrome the player puts on the picture. The film is in the
 /// public domain (CC0 on archive.org); it plays when `scripts/gallery-web.sh` copied it beside
 /// the page, and the same story falls back to a still gradient. Lines behind the chrome prove
-/// that the blur is live.
+/// that the blur is live. The stage keeps the demo film's 4:3 ratio, so the picture fills it
+/// whole at any width instead of being cropped to a fixed height.
 fn frosted_story(film: Option<&rune::Player>, kit: &Kit) -> El {
     let detail = col()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -206,7 +207,7 @@ fn frosted_story(film: Option<&rune::Player>, kit: &Kit) -> El {
 
     let mut stage = el()
         .w_full()
-        .h(340.0)
+        .aspect_ratio(4.0 / 3.0)
         .radius(kit.radius.lg)
         .clip_rounded(kit.radius.lg)
         .linear_gradient(
