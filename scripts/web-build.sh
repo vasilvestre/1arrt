@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Run from the app's Cargo workspace. Produces a static, HTTPS-hostable folder.
 set -euo pipefail
-usage="usage: web-build.sh PACKAGE [--example NAME] [--features LIST] [--no-default-features] [--out DIR] [--opt] [--dev] [--watch] [--no-html] [--names]"
+usage="usage: web-build.sh PACKAGE [--example NAME] [--features LIST] [--no-default-features] [--out DIR] [--title TEXT] [--opt] [--dev] [--watch] [--no-html] [--names]"
 package=${1:?$usage}
 shift
 example=
 out=target/web
+title=Rune
 opt=false
 dev=false
 watch=false
@@ -20,6 +21,7 @@ while (($#)); do
         --features) features+=(--features "${2:?--features needs a list}"); shift 2 ;;
         --no-default-features) features+=(--no-default-features); shift ;;
         --out) out=${2:?--out needs a directory}; shift 2 ;;
+        --title) title=${2:?--title needs text}; shift 2 ;;
         --opt) opt=true; shift ;;
         --dev) dev=true; shift ;;
         --watch) watch=true; shift ;;
@@ -110,7 +112,7 @@ $marker
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Rune</title>
+<title>$title</title>
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none}#status{font:16px system-ui;padding:24px}[data-rune-web-image][data-failed]{visibility:hidden}</style>
 <div id="status">Loading…</div>
 $reload

@@ -10,7 +10,8 @@ Rules for agents working in this repository.
 - Feature parity with the copied products is the target: see `docs/parity-progress.md`.
 - Interoperability and replacement design is the target: see `docs/interop.md`.
 - Feature flags gate optional parts (media, arr, platform). Every new platform and optional module must be added behind a feature flag and stay buildable with `--no-default-features`.
-- Any new shared UI component in `ui/src/components.rs` or `rune-kit` usage pattern, or any visual change to an existing one, must be reflected in `ui/examples/gallery.rs` (run with `cargo run --example gallery -p onerarrt-ui`). That file is the component book: it must stay the single place to see every shared piece live.
+- Any new shared UI component in `ui/src/components.rs` or `rune-kit` usage pattern, or any visual change to an existing one, must be reflected in `ui/src/gallery.rs` (stories; entry point `ui/examples/gallery.rs`, run with `cargo run --example gallery -p onerarrt-ui`). That file is the component book: it must stay the single place to see every shared piece live. The same stories are the web showcase: `scripts/gallery-web.sh` (it also puts the public-domain film beside the page, so the watch story plays it).
+- `ui/tests/gallery_golden.rs` pins the gallery layout, colours and labels as JSON goldens. A gallery change that moves or recolours something fails that test: rerun with `RUNE_BLESS=1`, review the diff, and commit the goldens with the code.
 - Run [`deslop-please`](https://github.com/deterministic-machines/deslop-please) to check for sloppy code structure.
 - Errors flagged by `deslop-please` must be fixed from first principles, don't do mechanical moves to hide them.
     - `module-cycle` & `tangle`: what is the indented layer of abstraction? Which module should be at which layer?

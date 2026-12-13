@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod client;
 pub mod components;
+pub mod gallery;
 pub mod hls;
 pub mod i18n;
 pub mod icons;
@@ -514,6 +515,9 @@ pub struct State {
     pub completed_dir: TextEdit,
     pub tmdb_key: TextEdit,
     pub tvdb_key: TextEdit,
+    /// The deployment sets the TMDB key in its environment: the settings page must not offer
+    /// to replace it.
+    pub tmdb_read_only: bool,
     pub subdl_key: TextEdit,
     pub opensubtitles_key: TextEdit,
     /// A subtitle provider key is saved: the panel will search that provider.
@@ -732,6 +736,7 @@ impl Default for State {
             completed_dir: TextEdit::new(""),
             tmdb_key: TextEdit::new(""),
             tvdb_key: TextEdit::new(""),
+            tmdb_read_only: false,
             subdl_key: TextEdit::new(""),
             opensubtitles_key: TextEdit::new(""),
             subdl_configured: false,
