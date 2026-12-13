@@ -159,6 +159,19 @@ jobs:
           name: web-assets
           path: web-assets.tar.gz
           if-no-files-found: error
+      - name: Build the component gallery
+        # The showcase site serves this folder at /gallery-app: janus pulls it from the
+        # release instead of taking an SSH key in CI. Same folder scripts/gallery-web.sh
+        # makes locally, minus the film, which stays on the server.
+        run: scripts/web-build.sh onerarrt-ui --example gallery --out target/gallery-web \
+          --title "onerarrt · component gallery"
+      - name: Pack the component gallery
+        run: tar -czf gallery-app.tar.gz -C target/gallery-web .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: onerarrt-gallery
+          path: gallery-app.tar.gz
+          if-no-files-found: error
 
   build:
     name: ${{ matrix.target.target }} (${{ matrix.variant.label }})

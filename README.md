@@ -234,6 +234,28 @@ Override `ONERARRT_DEV_HOST`, `ONERARRT_DEV_PORT` or `ONERARRT_DEV_URL_BASE` as 
 scripts/deploy-dev.sh
 ```
 
+### Showcase site and component gallery
+
+The site (`site/`) is a Next.js static export served by Caddy from `/srv/onearrt-site`; the
+component gallery sits beside it at `/gallery-app`.
+
+CI publishes the gallery on every push to main: the release workflow builds it and attaches
+`gallery-app.tar.gz` to the rolling `dev` release. `scripts/gallery-pull.sh` runs on janus
+from a systemd timer, copies the newest asset into `/srv/onearrt-site/gallery-app` and skips
+the film, so a push reaches the public site within the interval and CI holds no SSH key.
+
+```bash
+# once, on janus, as root
+scripts/gallery-pull.sh --install
+# then, after any push to main
+systemctl start onerarrt-gallery-pull.service
+systemctl list-timers onerarrt-gallery-pull.timer
+```
+
+`scripts/deploy-site.sh` still publishes the whole site by hand. It rebuilds the gallery from
+your checkout, so a manual site deploy replaces the pulled one with your local build.
+`scripts/deploy-demo.sh` and `scripts/deploy-dev.sh` update the running servers the same way.
+
 ### Real data in every worktree
 
 Keep copies of the other apps' data outside the repository, in
