@@ -1112,10 +1112,15 @@ pub(crate) async fn get_metadata_settings(
             .await
             .map_err(|error| ApiError::from(db_error(error)))?
             .is_some();
-    let source = match (saved, s.tmdb_configured()) {
-        (true, _) => "settings",
-        (false, true) => "config",
-        (false, false) => "none",
+    let source = match (
+        saved,
+        config_file_tmdb_key(s.config.as_ref()),
+        env_tmdb_key(),
+    ) {
+        (true, ..) => "settings",
+        (false, Some(_), _) => "config",
+        (false, None, Some(_)) => "env",
+        (false, None, None) => "none",
     };
     let subtitle_keys: Vec<String> = sqlx::query_scalar(
         "SELECT key FROM settings
@@ -1176,6 +1181,13 @@ pub(crate) async fn save_metadata_settings(
     Json(body): Json<MetadataSettingsReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?.clone();
+
+    if body.tmdb_api_key.is_some() && env_tmdb_key().is_some() {
+        return Err(ApiError::conflict(
+            "This deployment sets the TMDB key in its environment: change ONERARRT_TMDB_API_KEY \
+             instead of saving one here.",
+        ));
+    }
 
     if let Some(key) = &body.tmdb_api_key {
         let key = key.trim();

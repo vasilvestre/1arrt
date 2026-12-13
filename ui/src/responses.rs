@@ -532,6 +532,8 @@ pub fn apply_metadata_settings(state: &mut State, body: &str) {
         return;
     };
     state.caps.tvdb = value["tvdb_configured"].as_bool().unwrap_or(false);
+    // A key the deployment sets in its environment wins, and the page must not replace it.
+    state.tmdb_read_only = value["source"].as_str() == Some("env");
     if let Some(source) = value["anime_metadata_source"].as_str() {
         state.anime_metadata_source = source.to_string();
     }

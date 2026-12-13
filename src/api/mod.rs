@@ -407,6 +407,12 @@ impl AppState {
 /// The TMDB key from config.toml, else `ONERARRT_TMDB_API_KEY`.
 #[cfg(feature = "media")]
 pub(crate) fn config_tmdb_key(cfg: Option<&crate::config::Config>) -> Option<String> {
+    config_file_tmdb_key(cfg).or_else(env_tmdb_key)
+}
+
+/// The TMDB key written in config.toml, including the legacy downloads block.
+#[cfg(feature = "media")]
+pub(crate) fn config_file_tmdb_key(cfg: Option<&crate::config::Config>) -> Option<String> {
     cfg.and_then(|cfg| {
         cfg.tmdb_api_key.clone().or_else(|| {
             cfg.downloads
@@ -416,8 +422,15 @@ pub(crate) fn config_tmdb_key(cfg: Option<&crate::config::Config>) -> Option<Str
         })
     })
     .filter(|k| !k.trim().is_empty())
-    .or_else(|| std::env::var("ONERARRT_TMDB_API_KEY").ok())
-    .filter(|k| !k.trim().is_empty())
+}
+
+/// The TMDB key from `ONERARRT_TMDB_API_KEY`. A deployment sets it so the demo it serves
+/// keeps its own key: the settings page reports this source and refuses to replace it.
+#[cfg(feature = "media")]
+pub(crate) fn env_tmdb_key() -> Option<String> {
+    std::env::var("ONERARRT_TMDB_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())
 }
 
 #[cfg(feature = "media")]
@@ -1306,6 +1319,13 @@ impl ApiError {
     fn not_found(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
+            message: message.into(),
+        }
+    }
+
+    fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
             message: message.into(),
         }
     }

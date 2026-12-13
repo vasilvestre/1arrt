@@ -1,6 +1,10 @@
 bind = "127.0.0.1:8096"
 # Serve under a sub-path behind a reverse proxy, e.g. "/onerarrt". Empty serves at "/".
 # url_base = "/onerarrt"
+# TMDB key for posters and synopses. v3 keys and v4 JWT both work.
+# The environment wins over this line: ONERARRT_TMDB_API_KEY also makes the key read-only in
+# Settings, which is what a public demo wants (see scripts/demo.sh).
+# tmdb_api_key = "..."
 
 [database]
 path = "onerarrt.db"

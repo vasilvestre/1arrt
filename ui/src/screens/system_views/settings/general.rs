@@ -1,7 +1,7 @@
 use super::{ChipAction, chips, group, labelled};
 use crate::State;
 use crate::i18n::Lang;
-use rune::{El, col, row};
+use rune::{El, col, row, text};
 use rune_kit::{Badge, Button, ButtonVariant, Callout, Kit, TextInput};
 
 pub fn view(state: &State, kit: &Kit) -> El {
@@ -243,6 +243,7 @@ pub fn metadata(state: &State, kit: &Kit) -> El {
         state.caps.tmdb,
         &state.tmdb_key,
         |s: &mut State| &mut s.tmdb_key,
+        state.tmdb_read_only,
         "Without it there are no posters and no titles to request. Get a free API key \
          at themoviedb.org/settings/api and paste it here.",
         |s: &mut State, key: String| save_key(s, "tmdb_api_key", key),
@@ -253,6 +254,7 @@ pub fn metadata(state: &State, kit: &Kit) -> El {
         state.caps.tvdb,
         &state.tvdb_key,
         |s: &mut State| &mut s.tvdb_key,
+        false,
         "Optional: a second provider, picked per kind below (anime, say) instead of TMDB. \
          Get a free v4 API key at thetvdb.com/api-information.",
         |s: &mut State, key: String| save_key(s, "tvdb_api_key", key),
@@ -274,6 +276,7 @@ pub fn subtitle_providers(state: &State, kit: &Kit) -> El {
             state.subdl_configured,
             &state.subdl_key,
             |s: &mut State| &mut s.subdl_key,
+            false,
             "Subdl answers films and series with no account needed beyond its key. \
              Get one free at subdl.com.",
             |s: &mut State, key: String| save_key(s, "subdl_api_key", key),
@@ -284,6 +287,7 @@ pub fn subtitle_providers(state: &State, kit: &Kit) -> El {
             state.opensubtitles_configured,
             &state.opensubtitles_key,
             |s: &mut State| &mut s.opensubtitles_key,
+            false,
             "Optional: the largest catalogue. OpenSubtitles.com gives a free API key \
              with a small daily download limit.",
             |s: &mut State, key: String| save_key(s, "opensubtitles_api_key", key),
@@ -298,26 +302,35 @@ fn provider_status(
     connected: bool,
     key_field: &rune::TextEdit,
     on_edit: fn(&mut State) -> &mut rune::TextEdit,
+    locked: bool,
     disconnected_hint: &str,
     on_save: fn(&mut State, String),
 ) -> El {
     if connected {
-        return col()
-            .w_full()
-            .gap(8.0)
-            .child(
-                Callout::success()
-                    .title(format!("{name} is connected"))
-                    .build(kit),
-            )
-            .child(
-                row().child(
-                    Button::new("Remove saved key")
-                        .variant(ButtonVariant::GhostMuted)
-                        .on_press(move |s: &mut State| on_save(s, String::new()))
-                        .build(kit),
-                ),
+        let header = col().w_full().gap(8.0).child(
+            Callout::success()
+                .title(format!("{name} is connected"))
+                .build(kit),
+        );
+        if locked {
+            return header.child(
+                text(
+                    "This deployment sets the key in its environment. \
+                     Change ONERARRT_TMDB_API_KEY to use another one."
+                        .to_string(),
+                )
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
             );
+        }
+        return header.child(
+            row().child(
+                Button::new("Remove saved key")
+                    .variant(ButtonVariant::GhostMuted)
+                    .on_press(move |s: &mut State| on_save(s, String::new()))
+                    .build(kit),
+            ),
+        );
     }
     let input = TextInput::new(key_field)
         .on_edit(on_edit)

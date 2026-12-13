@@ -22,6 +22,13 @@ fn save(key: &str) -> Request<Body> {
         .unwrap()
 }
 
+fn metadata_settings() -> Request<Body> {
+    Request::builder()
+        .uri("/api/v1/settings/metadata")
+        .body(Body::empty())
+        .unwrap()
+}
+
 async fn json(response: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
 }
@@ -93,4 +100,28 @@ async fn a_key_is_checked_with_tmdb_then_used_without_a_restart() {
     let cleared = json(app.clone().oneshot(save("")).await.unwrap()).await;
     assert_eq!(cleared["source"], "none");
     assert_eq!(cleared["tmdb_configured"], false);
+
+    // A key the deployment sets in the environment is the demo's: the page reports where it
+    // comes from and cannot be talked into replacing it, even with an empty key.
+    // SAFETY: no other thread of this binary reads the environment: this is the same test
+    // that set ONERARRT_TMDB_BASE_URL above.
+    unsafe { std::env::set_var("ONERARRT_TMDB_API_KEY", "demo-key") };
+    let refused = app.clone().oneshot(save("other-key")).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = app.clone().oneshot(save("")).await.unwrap();
+    assert_eq!(
+        refused.status(),
+        StatusCode::CONFLICT,
+        "it cannot be cleared either"
+    );
+    let env_source = json(app.clone().oneshot(metadata_settings()).await.unwrap()).await;
+    assert_eq!(env_source["source"], "env");
+    assert!(
+        !env_source.to_string().contains("demo-key"),
+        "the key never comes back"
+    );
+    unsafe { std::env::remove_var("ONERARRT_TMDB_API_KEY") };
+
+    let after = json(app.clone().oneshot(metadata_settings()).await.unwrap()).await;
+    assert_eq!(after["source"], "none", "the guard is the env var alone");
 }
