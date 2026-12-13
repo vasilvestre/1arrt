@@ -65,6 +65,26 @@ cp config.example.toml config.toml
 
 Open `http://127.0.0.1:8096/`.
 
+## Demo and showcase
+
+`scripts/demo.sh` runs a server anyone can open: a throwaway library with one public-domain film and, when `ONERARRT_TMDB_API_KEY` is set, real posters and synopses. It downloads the film once (about 450 MB), scans it, and serves.
+
+```bash
+ONERARRT_TMDB_API_KEY=... scripts/demo.sh
+# Demo on http://127.0.0.1:8097/
+```
+
+- Settings shows the TMDB key as read-only and refuses any change, so a visitor cannot replace the demo's key. The guard is the environment variable alone: unset it and the page edits the key again.
+- The film is Plan 9 from Outer Space (1959), CC0 on archive.org. Override the source with `DEMO_FILM_URL`.
+- `DEMO_BIND` picks the address (default `127.0.0.1:8097`); `DEMO_DIR` holds the database and media (default `.demo`, git-ignored). Binding a public address exposes the library to writes, so keep it behind your own proxy and access rules.
+
+`scripts/gallery-web.sh` builds the component gallery for the web and copies the film beside the page, so the watch story plays it:
+
+```bash
+scripts/gallery-web.sh            # target/gallery-web
+python3 -m http.server 8000 -d target/gallery-web
+```
+
 ## Configure
 
 - `[roots]`: movies, tv, anime, music, trash.
