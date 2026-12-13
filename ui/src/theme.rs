@@ -2,7 +2,7 @@
 
 use rune::Color;
 use rune::color::hex;
-use rune_kit::{Kit, PaletteFocus, PaletteSeed};
+use rune_kit::{Kit, PaletteFocus, PaletteSeed, PopupBackdrop};
 
 /// OKLab lightness [`retone`] targets for a scheme's light counterpart: a crisp near-white
 /// page, dark ink, and an accent darkened enough to stay legible on it. A dark theme's own
@@ -46,8 +46,9 @@ pub mod tokens {
 /// Known color schemes a user can pick in Settings > General: name, background,
 /// foreground and accent as hex. Every scheme derives its kit with
 /// [`Kit::from_palette_focus`], including `Default`, which is this app's own navy palette.
-const SCHEMES: [(&str, &str, &str, &str); 8] = [
+const SCHEMES: [(&str, &str, &str, &str); 9] = [
     ("Default", "#0B0F1B", "#E6E8F5", "#7C5CFF"),
+    ("Glass", "#080B14", "#E9EBF8", "#7C5CFF"),
     ("Darcula", "#2B2B2B", "#A9B7C6", "#CC7832"),
     ("Dracula", "#282A36", "#F8F8F2", "#BD93F9"),
     ("Nord", "#2E3440", "#D8DEE9", "#88C0D0"),
@@ -58,8 +59,9 @@ const SCHEMES: [(&str, &str, &str, &str); 8] = [
 ];
 
 /// Theme names, in [`SCHEMES`] order.
-pub const THEMES: [&str; 8] = [
+pub const THEMES: [&str; 9] = [
     "Default",
+    "Glass",
     "Darcula",
     "Dracula",
     "Nord",
@@ -71,6 +73,16 @@ pub const THEMES: [&str; 8] = [
 
 /// The theme used when no theme is stored, or a stored name is no longer valid.
 pub const DEFAULT_THEME: &str = "Default";
+
+/// The translucent scheme: surfaces over a picture frost it instead of covering it (see
+/// [`blur`] and [`tint`]).
+pub const GLASS_THEME: &str = "Glass";
+
+/// Backdrop blur standard deviation, in points, for [`GLASS_THEME`] surfaces.
+const GLASS_BLUR: f32 = 18.0;
+
+/// Opacity of a [`GLASS_THEME`] tint over the blur, low enough for the picture to read through.
+const GLASS_TINT_ALPHA: f32 = 0.62;
 
 /// Home layout names a user can pick in Settings > General. `Classic` is the existing
 /// shelves-only Home; `Streaming` adds a hero banner above them (see
@@ -131,6 +143,13 @@ pub fn kit(theme: &str, dark: bool) -> Kit {
     // Selected sidebar rows and pressed controls paint `c.pressed`; tint it with the bright
     // accent so "selected" stays vivid against the darkened fills.
     kit.c.pressed = rune_kit::over(with_alpha(vivid, 0.22), kit.c.layer_01);
+    // Menu, Select, Popover, Combobox and HoverCard take their backdrop from this one metric,
+    // so the translucent scheme frosts the whole overlay layer without touching a component.
+    if theme == GLASS_THEME {
+        kit.metrics.popup_backdrop = Some(PopupBackdrop::frosted(GLASS_BLUR, 0.6));
+        // Translucent tokens are solved over the page, so they look as they would in sRGB.
+        kit.blend_over = Some(kit.c.bg_base);
+    }
     kit
 }
 
@@ -148,6 +167,23 @@ fn solid_accent(accent: Color) -> Color {
 fn with_alpha(c: Color, alpha: f32) -> Color {
     let [l, a, b, _] = c.to_oklab();
     Color::from_oklab([l, a, b, alpha])
+}
+
+/// Backdrop blur sigma in points for a surface over a picture: non-zero only for
+/// [`GLASS_THEME`], which records it in `Kit::metrics`. Pass it to `El::backdrop_blur`, on its
+/// own it draws nothing.
+pub fn blur(kit: &Kit) -> f32 {
+    kit.metrics.popup_backdrop.map_or(0.0, |b| b.sigma)
+}
+
+/// `fill` as a translucent tint over [`blur`] for [`GLASS_THEME`], else `fill` unchanged, so
+/// an opaque theme keeps its flat scrim.
+pub fn tint(kit: &Kit, fill: Color) -> Color {
+    if blur(kit) == 0.0 {
+        fill
+    } else {
+        with_alpha(fill, GLASS_TINT_ALPHA)
+    }
 }
 
 #[cfg(test)]
@@ -215,6 +251,25 @@ mod tests {
         let light = kit(DEFAULT_THEME, false);
         assert!(light.c.bg_base.luminance() > 0.80);
         assert!(light.c.text_base.luminance() < 0.10);
+    }
+
+    #[test]
+    fn only_the_glass_scheme_frosts_surfaces() {
+        let glass = kit(GLASS_THEME, true);
+        assert!(blur(&glass) > 0.0);
+        assert_eq!(glass.metrics.popup_backdrop.unwrap().fill_alpha, 0.6);
+        assert!(glass.blend_over.is_some());
+        for name in THEMES.into_iter().filter(|name| *name != GLASS_THEME) {
+            let plain = kit(name, true);
+            assert_eq!(blur(&plain), 0.0, "{name}");
+            assert!(plain.metrics.popup_backdrop.is_none(), "{name}");
+            // An opaque scheme keeps its scrim exactly as authored.
+            assert_eq!(
+                tint(&plain, Color::BLACK.alpha(0.6)),
+                Color::BLACK.alpha(0.6)
+            );
+        }
+        assert_eq!(tint(&glass, Color::BLACK).a, GLASS_TINT_ALPHA);
     }
 
     fn contrast(a: Color, b: Color) -> f32 {

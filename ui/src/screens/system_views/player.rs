@@ -1,5 +1,5 @@
 use crate::icons;
-use crate::{PlaybackState, State, format_time};
+use crate::{PlaybackState, State, format_time, theme};
 use rune::{Color, Cx, El, Player, PlayerState, SurfaceFit, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
@@ -596,24 +596,31 @@ fn end_card(state: &State, kit: &Kit) -> El {
     } else {
         String::new()
     };
-    col()
-        .items_center()
-        .gap(8.0)
-        .child(
-            text("Playback finished".to_string())
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base),
+    let mut card = col().items_center().gap(8.0);
+    // The glass scheme frosts the picture under the end screen, so the text stays readable.
+    if theme::blur(kit) > 0.0 {
+        card = card
+            .padding(20.0)
+            .radius(kit.radius.lg)
+            .fill(theme::tint(kit, kit.c.layer_01))
+            .border(1.0, kit.c.border_muted)
+            .backdrop_blur(theme::blur(kit));
+    }
+    card.child(
+        text("Playback finished".to_string())
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base),
+    )
+    .child(
+        text(
+            next.map(|episode| episode.label())
+                .unwrap_or_else(|| "No next episode".to_string()),
         )
-        .child(
-            text(
-                next.map(|episode| episode.label())
-                    .unwrap_or_else(|| "No next episode".to_string()),
-            )
-            .font(kit.ty.small)
-            .color(kit.c.text_muted),
-        )
-        .child(text(countdown).font(kit.ty.small).color(kit.c.text_faint))
-        .child(buttons)
+        .font(kit.ty.small)
+        .color(kit.c.text_muted),
+    )
+    .child(text(countdown).font(kit.ty.small).color(kit.c.text_faint))
+    .child(buttons)
 }
 
 fn queue_panel(state: &State, kit: &Kit) -> El {
@@ -1069,7 +1076,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .gap(4.0)
         .px(16.0)
         .py(8.0)
-        .fill(Color::BLACK.alpha(0.6))
+        // The glass scheme frosts the picture under the bar instead of darkening it.
+        .fill(theme::tint(kit, Color::BLACK.alpha(0.6)))
+        .backdrop_blur(theme::blur(kit))
         // Over a playing picture the bar shows on hover only, when the user asked for that.
         .group_opacity(
             if playing && state.player_settings.auto_hide && !state.playback.gear_open {
@@ -1119,7 +1128,8 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                         .px(8.0)
                         .py(4.0)
                         .radius(kit.radius.sm)
-                        .fill(Color::BLACK.alpha(0.75)),
+                        .fill(theme::tint(kit, Color::BLACK.alpha(0.75)))
+                        .backdrop_blur(theme::blur(kit)),
                 ),
         );
     }
