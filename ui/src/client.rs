@@ -141,7 +141,7 @@ pub fn spawn_post_json(
     body: String,
     done: impl FnOnce(&mut crate::State, String) + Send + 'static,
 ) {
-    crate::remote::spawn(path, Some(body), done);
+    crate::remote::spawn_method("POST", path, Some(body), done);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
