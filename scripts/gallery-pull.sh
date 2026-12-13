@@ -49,15 +49,25 @@ api="https://api.github.com/repos/$repo/releases/tags/dev"
 asset="https://github.com/$repo/releases/download/dev/gallery-app.tar.gz"
 marker="$dir/.gallery-commit"
 
-# The dev release is deleted and recreated on every push, so a missing one means "next tick".
+# The dev release is deleted and recreated on every push, so an empty answer here means
+# "the release is being rebuilt, try again next tick". Exit 0 so the timer stays green.
 sha=$(curl -fsS "$api" 2>/dev/null |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_commitish"])' 2>/dev/null) || exit 0
-[[ -n $sha ]] || exit 0
-[[ -f $marker && $(<"$marker") == "$sha" ]] && exit 0
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_commitish"])' 2>/dev/null) || true
+if [[ -z ${sha:-} ]]; then
+    echo "no dev release right now"
+    exit 0
+fi
+if [[ -f $marker && $(<"$marker") == "$sha" ]]; then
+    exit 0
+fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl -fsSL "$asset" -o "$tmp/gallery.tar.gz"
+# A release built before the gallery step has no asset: also a "next tick" case.
+if ! curl -fsSL "$asset" -o "$tmp/gallery.tar.gz"; then
+    echo "dev release $sha has no gallery asset yet"
+    exit 0
+fi
 mkdir "$tmp/app"
 tar -xzf "$tmp/gallery.tar.gz" -C "$tmp/app"
 # A truncated asset must not reach the site: the page needs both files to boot.
