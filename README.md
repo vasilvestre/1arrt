@@ -239,10 +239,11 @@ scripts/deploy-dev.sh
 The site (`site/`) is a Next.js static export served by Caddy from `/srv/onearrt-site`; the
 component gallery sits beside it at `/gallery-app`.
 
-CI publishes the gallery on every push to main: the release workflow builds it and attaches
-`gallery-app.tar.gz` to the rolling `dev` release. `scripts/gallery-pull.sh` runs on janus
-from a systemd timer, copies the newest asset into `/srv/onearrt-site/gallery-app` and skips
-the film, so a push reaches the public site within the interval and CI holds no SSH key.
+CI publishes the gallery on every push to main: the `web` job builds it and uploads
+`gallery-app-<sha>.tar.gz` to the rolling `dev` release, without waiting for the platform
+builds. `scripts/gallery-pull.sh` runs on janus from a systemd timer, copies the newest
+gallery asset into `/srv/onearrt-site/gallery-app` and skips the film, so a push reaches the
+public site within the interval and CI holds no SSH key.
 
 ```bash
 # once, on janus, as root

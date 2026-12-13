@@ -117,6 +117,8 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -165,12 +167,26 @@ jobs:
         # makes locally, minus the film, which stays on the server.
         run: scripts/web-build.sh onerarrt-ui --example gallery --out target/gallery-web --title "onerarrt · component gallery"
       - name: Pack the component gallery
-        run: tar -czf gallery-app.tar.gz -C target/gallery-web .
+        # The commit in the name keeps every release asset unique: reusing a name that was
+        # deleted makes GitHub serve 404 for a while.
+        run: tar -czf "gallery-app-${{ needs.prepare.outputs.sha }}.tar.gz" -C target/gallery-web .
       - uses: actions/upload-artifact@v7
         with:
           name: onerarrt-gallery
-          path: gallery-app.tar.gz
+          path: gallery-app-*.tar.gz
           if-no-files-found: error
+      - name: Publish the gallery on the dev release
+        # The gallery ships on its own so a broken platform build does not hold the site
+        # back. The publish job later recreates `dev` with this same file included.
+        if: needs.prepare.outputs.tag == 'dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          gh release view dev --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create dev --repo "$GITHUB_REPOSITORY" --prerelease --target "$SHA" \
+              --title "Latest development build" --notes "Rolling build of main."
+          gh release upload dev "gallery-app-$SHA.tar.gz" --repo "$GITHUB_REPOSITORY"
 
   build:
     name: ${{ matrix.target.target }} (${{ matrix.variant.label }})

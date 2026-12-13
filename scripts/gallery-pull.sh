@@ -46,13 +46,19 @@ EOF
 fi
 
 api="https://api.github.com/repos/$repo/releases/tags/dev"
-asset="https://github.com/$repo/releases/download/dev/gallery-app.tar.gz"
 marker="$dir/.gallery-commit"
 
-# The dev release is deleted and recreated on every push, so an empty answer here means
-# "the release is being rebuilt, try again next tick". Exit 0 so the timer stays green.
-sha=$(curl -fsS "$api" 2>/dev/null |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_commitish"])' 2>/dev/null) || true
+# The release tag itself can lag behind, because it is only recreated when the whole
+# matrix builds. The newest gallery asset carries the commit to deploy in its name, so
+# read that instead. An empty answer means "rebuild in flight, try again next tick".
+sha=$(curl -fsS "$api" 2>/dev/null | python3 -c '
+import json, sys
+name = "gallery-app-"
+assets = [a for a in json.load(sys.stdin)["assets"] if a["name"].startswith(name)]
+if assets:
+    newest = max(assets, key=lambda a: a["created_at"])["name"]
+    print(newest[len(name):-len(".tar.gz")])
+' 2>/dev/null) || true
 if [[ -z ${sha:-} ]]; then
     echo "no dev release right now"
     exit 0
@@ -63,6 +69,7 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+asset="https://github.com/$repo/releases/download/dev/gallery-app-$sha.tar.gz"
 # A release built before the gallery step has no asset: also a "next tick" case.
 if ! curl -fsSL "$asset" -o "$tmp/gallery.tar.gz"; then
     echo "dev release $sha has no gallery asset yet"
