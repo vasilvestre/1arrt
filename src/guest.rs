@@ -48,6 +48,39 @@ pub fn new_token() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
+/// Link previewers fetch `/g/<token>` too; they must not spend a use or the
+/// per-IP slot before the person opens the link.
+pub fn is_preview_bot(headers: &HeaderMap) -> bool {
+    let ua = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    [
+        "discordbot",
+        "slackbot",
+        "telegrambot",
+        "whatsapp",
+        "twitterbot",
+        "facebookexternalhit",
+        "linkedinbot",
+        "skypeuripreview",
+        "applebot",
+        "googlebot",
+        "bingbot",
+        "crawler",
+        "spider",
+        "bot/",
+        "curl/",
+        "wget/",
+        "python-",
+        "go-http-client",
+        "headlesschrome",
+    ]
+    .iter()
+    .any(|token| ua.contains(token))
+}
+
 /// Read one cookie value from a request, without decoding anything.
 pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     for value in headers.get_all(axum::http::header::COOKIE) {
@@ -191,16 +224,24 @@ pub async fn redeem(
     let max_per_ip: Option<i64> = link.try_get("max_per_ip").ok().flatten();
     if let Some(max) = max_per_ip {
         let ip = ip.unwrap_or("");
-        let same_ip: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM guest_sessions WHERE link_id = ? AND COALESCE(ip, '') = ?",
-        )
-        .bind(&link_id)
-        .bind(ip)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-        if same_ip >= max {
-            return Err(GuestError::IpLimit);
+        // Behind a reverse proxy every guest can arrive as the proxy's loopback
+        // address. Counting that shared address would block the second guest,
+        // so the per-IP cap only applies when the client address is real.
+        let distinguishable = ip
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|addr| !addr.is_loopback());
+        if distinguishable {
+            let same_ip: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM guest_sessions WHERE link_id = ? AND COALESCE(ip, '') = ?",
+            )
+            .bind(&link_id)
+            .bind(ip)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+            if same_ip >= max {
+                return Err(GuestError::IpLimit);
+            }
         }
     }
 

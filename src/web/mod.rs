@@ -244,48 +244,9 @@ fn guest_item_id(path: &str) -> Option<String> {
     Some(id.to_string())
 }
 
-async fn guest_redeem(
-    pool: SqlitePool,
-    token: String,
-    headers: axum::http::HeaderMap,
-    client: Option<axum::Extension<access::Client>>,
-    base: String,
-) -> Response {
-    let existing = crate::guest::cookie(&headers, "onr_guest");
-    let ip = client
-        .and_then(|axum::Extension(client)| client.ip)
-        .map(|ip| ip.to_string());
-    let outcome = crate::guest::redeem(&pool, &token, ip.as_deref(), existing.as_deref()).await;
-    let root = if base.is_empty() {
-        "/".to_string()
-    } else {
-        format!("{base}/")
-    };
-    let (session_token, max_age, status, location) = match outcome {
-        Ok(crate::guest::Redeem::New {
-            session_token,
-            max_age,
-            ..
-        })
-        | Ok(crate::guest::Redeem::Reused {
-            session_token,
-            max_age,
-            ..
-        }) => (
-            Some(session_token),
-            max_age,
-            StatusCode::FOUND,
-            root.clone(),
-        ),
-        Err(error) => (
-            None,
-            -1,
-            StatusCode::FOUND,
-            format!("{root}?guest_error={}", error.code()),
-        ),
-    };
+fn guest_redirect(location: String, cookie: Option<(String, i64)>, base: &str) -> Response {
     let mut response = Response::new(axum::body::Body::empty());
-    *response.status_mut() = status;
+    *response.status_mut() = StatusCode::FOUND;
     let headers_out = response.headers_mut();
     if let Ok(location) = axum::http::HeaderValue::from_str(&location) {
         headers_out.insert(header::LOCATION, location);
@@ -298,11 +259,11 @@ async fn guest_redeem(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
     );
-    if let Some(token) = session_token {
+    if let Some((token, max_age)) = cookie {
         let cookie_path = if base.is_empty() {
             "/".to_string()
         } else {
-            base.clone()
+            base.to_string()
         };
         let cookie = format!(
             "onr_guest={token}; Path={cookie_path}; HttpOnly; SameSite=Lax; Max-Age={}",
@@ -313,6 +274,44 @@ async fn guest_redeem(
         }
     }
     response
+}
+
+async fn guest_redeem(
+    pool: SqlitePool,
+    token: String,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    client: Option<axum::Extension<access::Client>>,
+    base: String,
+) -> Response {
+    let root = if base.is_empty() {
+        "/".to_string()
+    } else {
+        format!("{base}/")
+    };
+    // A link preview (Discord, Slack, Telegram) fetches the URL without a
+    // person opening it. It must not spend a use or the per-IP slot.
+    if method == Method::HEAD || crate::guest::is_preview_bot(&headers) {
+        return guest_redirect(root, None, &base);
+    }
+    let existing = crate::guest::cookie(&headers, "onr_guest");
+    let ip = client
+        .and_then(|axum::Extension(client)| client.ip)
+        .map(|ip| ip.to_string());
+    let outcome = crate::guest::redeem(&pool, &token, ip.as_deref(), existing.as_deref()).await;
+    match outcome {
+        Ok(crate::guest::Redeem::New {
+            session_token,
+            max_age,
+            ..
+        })
+        | Ok(crate::guest::Redeem::Reused {
+            session_token,
+            max_age,
+            ..
+        }) => guest_redirect(root, Some((session_token, max_age)), &base),
+        Err(error) => guest_redirect(format!("{root}?guest_error={}", error.code()), None, &base),
+    }
 }
 
 async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: Next) -> Response {
@@ -543,11 +542,12 @@ pub fn router_with_access(
         "/g/{token}",
         get(
             move |axum::extract::Path(token): axum::extract::Path<String>,
+                  method: axum::http::Method,
                   headers: axum::http::HeaderMap,
                   client: Option<axum::Extension<access::Client>>| {
                 let pool = guest_pool.clone();
                 let base = guest_base.clone();
-                async move { guest_redeem(pool, token, headers, client, base).await }
+                async move { guest_redeem(pool, token, method, headers, client, base).await }
             },
         ),
     );

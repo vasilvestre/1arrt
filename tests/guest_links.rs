@@ -332,6 +332,46 @@ async fn limits_revoke_and_expiry_refuse_new_or_existing_sessions() {
 }
 
 #[tokio::test]
+async fn preview_bots_do_not_spend_an_open_and_loopback_ip_is_not_counted() {
+    let (app, _pool, _dir) = app().await;
+
+    // A link preview fetches the URL without opening it: no session, no cookie.
+    let token = create_link(
+        &app,
+        serde_json::json!({"scope": "library", "expires_hours": 24, "max_uses": 1, "max_per_ip": 1}),
+    )
+    .await;
+    let req = Request::builder()
+        .uri(format!("/g/{token}"))
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)",
+        )
+        .body(Body::empty())
+        .unwrap();
+    let res = call(&app, request("10.0.0.2", req)).await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert!(set_cookie_token(&res).is_none());
+    let real = redeem(&app, &token, "10.0.0.2").await;
+    assert!(
+        set_cookie_token(&real).is_some(),
+        "the person can still open it"
+    );
+
+    // Behind a proxy all guests resolve to loopback, so the per-IP cap must not
+    // block the second visitor sharing that address.
+    let token = create_link(
+        &app,
+        serde_json::json!({"scope": "library", "expires_hours": 24, "max_uses": 5, "max_per_ip": 1}),
+    )
+    .await;
+    let first = redeem(&app, &token, "127.0.0.2").await;
+    assert!(set_cookie_token(&first).is_some());
+    let second = redeem(&app, &token, "127.0.0.2").await;
+    assert!(set_cookie_token(&second).is_some());
+}
+
+#[tokio::test]
 async fn unknown_token_and_non_admin_are_refused() {
     let (app, _pool, _dir) = app().await;
     let res = redeem(&app, "doesnotexist", "10.0.0.2").await;
