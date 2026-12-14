@@ -240,10 +240,21 @@ pub(crate) async fn stop_guest_session(
 }
 
 pub(crate) async fn guest_status(
+    State(s): State<AppState>,
     ctx: Option<Extension<GuestContext>>,
     error: Option<Extension<GuestError>>,
 ) -> impl IntoResponse {
     let body = if let Some(Extension(ctx)) = ctx {
+        let language = if let Some(db) = &s.db {
+            sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'ui_language'")
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         json!({
             "guest": true,
             "label": ctx.label,
@@ -251,6 +262,7 @@ pub(crate) async fn guest_status(
             "item_id": ctx.item_id,
             "expires_at": ctx.expires_at,
             "session_id": ctx.session_id,
+            "language": language,
         })
     } else if let Some(Extension(error)) = error {
         json!({

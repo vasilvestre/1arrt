@@ -319,11 +319,27 @@ pub fn format_size(bytes: u64) -> String {
 use std::sync::atomic::AtomicU8;
 static INITIAL_SCREEN: AtomicU8 = AtomicU8::new(0);
 static INITIAL_LANG: AtomicU8 = AtomicU8::new(0);
+static LANG_FROM_URL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BROWSER_LANG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the address pinned a language (`?lang=fr`), which then wins over the
 /// one the server stores.
 pub(crate) fn lang_from_url() -> bool {
-    INITIAL_LANG.load(std::sync::atomic::Ordering::Relaxed) != 0
+    LANG_FROM_URL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the browser named a supported UI language.
+pub(crate) fn browser_lang() -> bool {
+    BROWSER_LANG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn lang_code(lang: i18n::Lang) -> u8 {
+    match lang {
+        i18n::Lang::En => 0,
+        i18n::Lang::Fr => 1,
+        i18n::Lang::Es => 2,
+        i18n::Lang::De => 3,
+    }
 }
 static INITIAL_QUERY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static INITIAL_ITEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -1848,15 +1864,20 @@ pub fn start() {
             }
             if let Some((k, v)) = pair.split_once('=')
                 && k == "lang"
-                && matches!(v, "fr" | "es" | "de")
+                && let Some(lang) = i18n::Lang::from_code(v)
             {
-                let code = match v {
-                    "fr" => 1,
-                    "es" => 2,
-                    _ => 3,
-                };
-                INITIAL_LANG.store(code, std::sync::atomic::Ordering::Relaxed);
+                LANG_FROM_URL.store(true, std::sync::atomic::Ordering::Relaxed);
+                INITIAL_LANG.store(lang_code(lang), std::sync::atomic::Ordering::Relaxed);
             }
+        }
+        // No explicit language in the address: start from the browser language.
+        // A saved server preference still wins when it loads.
+        if INITIAL_LANG.load(Ordering::Relaxed) == 0
+            && let Some(tag) = window.navigator().language()
+            && let Some(lang) = i18n::Lang::from_code(&tag)
+        {
+            BROWSER_LANG.store(true, std::sync::atomic::Ordering::Relaxed);
+            INITIAL_LANG.store(lang_code(lang), std::sync::atomic::Ordering::Relaxed);
         }
     }
     let app = rune::App::new(rune::AppSpec {
