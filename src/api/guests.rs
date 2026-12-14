@@ -242,22 +242,28 @@ pub(crate) async fn stop_guest_session(
 pub(crate) async fn guest_status(
     ctx: Option<Extension<GuestContext>>,
     error: Option<Extension<GuestError>>,
-) -> Json<serde_json::Value> {
-    if let Some(Extension(ctx)) = ctx {
-        return Json(json!({
+) -> impl IntoResponse {
+    let body = if let Some(Extension(ctx)) = ctx {
+        json!({
             "guest": true,
             "label": ctx.label,
             "scope": ctx.scope,
             "item_id": ctx.item_id,
             "expires_at": ctx.expires_at,
             "session_id": ctx.session_id,
-        }));
-    }
-    if let Some(Extension(error)) = error {
-        return Json(json!({
+        })
+    } else if let Some(Extension(error)) = error {
+        json!({
             "guest": true,
             "error": error.code(),
-        }));
-    }
-    Json(json!({"guest": false}))
+        })
+    } else {
+        json!({"guest": false})
+    };
+    // A cached "guest": false would make the app load the admin shell while
+    // the guest cookie is attached, so every later call answers 403.
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(body),
+    )
 }

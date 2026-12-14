@@ -147,7 +147,15 @@ async fn item_link_is_scoped_and_progress_stays_separate() {
     .await;
     assert_eq!(metrics.status(), StatusCode::FORBIDDEN);
 
-    let status = json(call(&app, as_guest("/api/v1/guest", &cookie, "GET", None)).await).await;
+    let status_response = call(&app, as_guest("/api/v1/guest", &cookie, "GET", None)).await;
+    assert_eq!(
+        status_response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let status = json(status_response).await;
     assert_eq!(status["guest"], true);
     assert_eq!(status["scope"], "item");
     assert_eq!(status["item_id"], "m1");
