@@ -3514,6 +3514,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.3",
  "sqlx",
+ "tear-pbt",
  "tempfile",
  "thiserror 2.0.21",
  "tikv-jemallocator",
@@ -5834,6 +5835,35 @@ name = "target-lexicon"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=b318e38af33f6163912fbfc3d3c1602d575dc68f#b318e38af33f6163912fbfc3d3c1602d575dc68f"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=b318e38af33f6163912fbfc3d3c1602d575dc68f#b318e38af33f6163912fbfc3d3c1602d575dc68f"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=b318e38af33f6163912fbfc3d3c1602d575dc68f#b318e38af33f6163912fbfc3d3c1602d575dc68f"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "tempfile"

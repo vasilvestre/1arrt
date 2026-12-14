@@ -1,0 +1,18 @@
+[package]
+name = "onerarrt-tear-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+axum = "0.8"
+onerarrt = { path = "../..", features = ["webhooks_in"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "b318e38af33f6163912fbfc3d3c1602d575dc68f" }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"

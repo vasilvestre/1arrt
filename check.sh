@@ -21,6 +21,13 @@ else
     forge test
 fi
 
+# tear model tests drive the real app under concurrency (see AGENTS.md).
+if ! command -v tear >/dev/null 2>&1; then
+    echo "tear is missing: cargo install --locked --git https://github.com/anomalyco/tear tear-cli"
+    exit 1
+fi
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" tear test tests/tear_host --concurrency 2
+
 forge build
 
 # The trimmed builds are release gates: `media` is the product that ships
@@ -33,4 +40,7 @@ done
 # rune pin check: every rune git dependency uses the same rev
 revs=$(grep -o 'anomalyco/rune", rev = "[0-9a-f]*"' Cargo.toml | sort -u | wc -l)
 if [ "$revs" -ne 1 ]; then echo "rune git dependencies must share one rev"; exit 1; fi
+# tear pin check: the pbt and host crates stay on one rev
+tear_revs=$(grep -h -o 'anomalyco/tear", rev = "[0-9a-f]*"' Cargo.toml tests/tear_host/Cargo.toml | sort -u | wc -l)
+if [ "$tear_revs" -ne 1 ]; then echo "tear git dependencies must share one rev"; exit 1; fi
 echo "check.sh OK"

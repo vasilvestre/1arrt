@@ -1,4 +1,6 @@
 /target
+.tear-failures/
+/tests/tear_host/target
 /*.db
 /*.db-shm
 /*.db-wal

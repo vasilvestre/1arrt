@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [".", "ui"]
+exclude = ["tests/tear_host"]
 default-members = ["."]
 
 [workspace.package]
@@ -105,6 +106,7 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros"] }
 # Compiles the test fixture plugin from WAT source at test time (no wasm32
 # target needed); see tests/plugins.rs.
 wat = "1"
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "b318e38af33f6163912fbfc3d3c1602d575dc68f" }
 
 [features]
 default = ["media", "arr", "platform"]
