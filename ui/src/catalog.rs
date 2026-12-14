@@ -48,6 +48,44 @@ pub fn backdrop_of(items: &[LibraryItem], item: &LibraryItem) -> String {
     format!("api/v1/items/{id}/backdrop")
 }
 
+pub mod backdrop {
+    //! Backdrops painted in the canvas, for the hero banner: text and a scrim sit on top of them,
+    //! which a `web_image` (a DOM layer above the canvas) cannot allow.
+    //!
+    //! A render cache, not app state: the view asks for a URL's pixels and this module keeps that
+    //! one picture loaded. Only one hero shows at a time, so only the last URL asked for is held.
+
+    use rune::{Image, ImageCache, Pixels, Waker};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static IMAGES: RefCell<Option<ImageCache>> = const { RefCell::new(None) };
+        static SHOWN: RefCell<Option<(String, Image)>> = const { RefCell::new(None) };
+    }
+
+    /// Start the cache. Call from `AppSpec::setup`: the waker redraws when a picture arrives.
+    pub fn setup(waker: Waker) {
+        IMAGES.with(|images| *images.borrow_mut() = Some(ImageCache::new(waker)));
+    }
+
+    /// The picture at `url`, pending (blank) until it arrives. `None` before [`setup`], as in
+    /// headless tests, where the hero keeps its placeholder.
+    pub fn pixels(url: &str) -> Option<Pixels> {
+        IMAGES.with(|images| {
+            let images = images.borrow();
+            let images = images.as_ref()?;
+            SHOWN.with(|shown| {
+                let mut shown = shown.borrow_mut();
+                if shown.as_ref().is_none_or(|(held, _)| held != url) {
+                    // ponytail: 1280 pt at 2x covers a full-width hero on a large screen.
+                    *shown = Some((url.to_string(), images.url(url, 1280.0, 2.0)));
+                }
+                shown.as_ref().map(|(_, image)| image.pixels().clone())
+            })
+        })
+    }
+}
+
 /// The episodes of one series, in season and episode order.
 pub struct Series<'a> {
     /// The folder the files sit in. Episodes group by it.

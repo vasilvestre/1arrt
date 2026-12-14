@@ -398,11 +398,6 @@ pub fn with_handle(f: impl FnOnce(&mut State) + Send + 'static) {
 
 pub struct State {
     pub screen: Screen,
-    /// Decodes pictures that canvas content sits on (the hero's backdrop). Set in `setup`,
-    /// which hands over the waker that redraws when one arrives.
-    pub images: Option<rune::ImageCache>,
-    /// The hero backdrop on show, by URL: holding the handle keeps it loaded between frames.
-    hero_image: std::cell::RefCell<Option<(String, rune::Image)>>,
     pub caps: Caps,
     pub lang: i18n::Lang,
     pub ui_theme: String,
@@ -622,8 +617,6 @@ impl Default for State {
         let item = INITIAL_ITEM.lock().ok().and_then(|item| item.clone());
         Self {
             screen,
-            images: None,
-            hero_image: Default::default(),
             caps: Caps::default(),
             lang: match INITIAL_LANG.load(std::sync::atomic::Ordering::Relaxed) {
                 1 => i18n::Lang::Fr,
@@ -831,17 +824,12 @@ impl State {
     }
 
     /// The backdrop for a library item as canvas pixels, for the hero banner, when TMDB can
-    /// provide one. Only one hero shows at a time, so only the last one asked for stays loaded.
+    /// provide one.
     pub fn backdrop(&self, item: &LibraryItem) -> Option<rune::Pixels> {
-        let images = self.images.as_ref().filter(|_| self.caps.tmdb)?;
-        let url = crate::catalog::backdrop_of(&self.library, item);
-        let mut held = self.hero_image.borrow_mut();
-        if held.as_ref().is_none_or(|(shown, _)| *shown != url) {
-            // ponytail: 1280 pt at 2x covers a full-width hero on a large screen.
-            let image = images.url(&url, 1280.0, 2.0);
-            *held = Some((url, image));
-        }
-        held.as_ref().map(|(_, image)| image.pixels().clone())
+        self.caps
+            .tmdb
+            .then(|| crate::catalog::backdrop_of(&self.library, item))
+            .and_then(|url| crate::catalog::backdrop::pixels(&url))
     }
 
     pub fn next(&self) -> u64 {
@@ -1840,7 +1828,7 @@ pub fn start() {
     let app = rune::App::new(rune::AppSpec {
         poll: Some(poll),
         on_key: Some(shortcuts),
-        setup: Some(|s, waker| s.images = Some(rune::ImageCache::new(waker))),
+        setup: Some(|_, waker| crate::catalog::backdrop::setup(waker)),
         ..rune::AppSpec::new("onerarrt", (1200.0, 800.0), State::default, view)
     });
     set_handle(app.handle());
