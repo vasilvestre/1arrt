@@ -486,6 +486,8 @@ pub struct Hero<'a> {
     pub at: usize,
     pub count: usize,
     pub play: &'a str,
+    /// The glass pill beside Play, glyph included: "ⓘ  More info" on Home, a watched toggle
+    /// on a title's own page.
     pub info: &'a str,
 }
 
@@ -609,7 +611,7 @@ pub fn hero_banner<S: 'static>(
             )
             .child(
                 pill(
-                    &format!("ⓘ  {}", hero.info),
+                    hero.info,
                     Color::WHITE.alpha(0.16),
                     Color::WHITE,
                     Some(Color::WHITE.alpha(0.3)),
@@ -733,9 +735,10 @@ fn hero_arrow<S: 'static>(
 /// (its URL or title), so it is shrunk once.
 pub fn ambient(kit: &Kit, picture: Option<&Pixels>, key: &str) -> El {
     let page = kit.c.bg_base;
+    // It reaches up past the page's top padding, so a bar floating there sits on the wash too.
     let mut wash = el()
-        .pin(Some(0.0), Some(0.0), Some(0.0), None)
-        .h(AMBIENT_H)
+        .pin(Some(0.0), Some(-AMBIENT_REACH), Some(0.0), None)
+        .h(AMBIENT_H + AMBIENT_REACH)
         .fill(page);
     if let Some(small) = picture.and_then(|picture| wash_of(picture, key)) {
         wash = wash.pixels_fit(&small, SurfaceFit::Fill);
@@ -799,6 +802,8 @@ fn shrink(w: u32, h: u32, rgba: &[u8], nw: u32, nh: u32) -> Option<Vec<u8>> {
 
 /// How far down the page the ambient wash reaches: past the hero into the first rows.
 const AMBIENT_H: f32 = 1100.0;
+/// How far [`ambient`] reaches above the top of the element it is pinned in.
+const AMBIENT_REACH: f32 = 96.0;
 const HERO_RADIUS: f32 = 24.0;
 
 /// Shelf heading: the title large and bold, the count beside it in a quiet tone.

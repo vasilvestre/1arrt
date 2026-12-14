@@ -20,10 +20,7 @@ pub use model::*;
 use catalog::Picture;
 use client::Client;
 use rune::{Cx, El, ScrollSpec, TextEdit, col, icon, row, text};
-use rune_kit::{
-    IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, SegmentedControl, Sidebar,
-    SidebarRow, SidebarSection, TextInput, Toolbar, root,
-};
+use rune_kit::{Kit, Sidebar, SidebarRow, SidebarSection, root};
 use screens::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use theme::tokens;
@@ -370,14 +367,14 @@ pub(crate) fn reload_library() {
             && s.details.is_none()
             && let Some(id) = s.selected_item.clone()
         {
-            screens::home::open_item(s, id);
+            screens::titles::open_item(s, id);
         }
         // Same for an episode page, which owns its own fetch.
         if s.screen == Screen::Episode
             && s.episode_details.is_none()
             && let Some(id) = s.selected_item.clone()
         {
-            screens::home::open_episode(s, id);
+            screens::titles::open_episode(s, id);
         }
     });
     crate::client::spawn_get("items/latest", |s, body| responses::apply_latest(s, &body));
@@ -408,6 +405,8 @@ pub struct State {
     pub nav_open: [bool; 3],
     /// The account menu under the toolbar's profile chip.
     pub profile_open: bool,
+    /// Whether the Watch bar's search icon has opened into a field.
+    pub search_open: bool,
     /// "full" shows Watch and Manage with a toggle; "admin" hides Watch entirely, for a
     /// server whose viewers play through a real Jellyfin client instead of this one.
     pub ui_mode: String,
@@ -646,6 +645,7 @@ impl Default for State {
             ui_layout: crate::theme::DEFAULT_LAYOUT.to_string(),
             nav_open: [true; 3],
             profile_open: false,
+            search_open: false,
             ui_mode: crate::theme::DEFAULT_MODE.to_string(),
             client: Client::default(),
             seq: std::sync::atomic::AtomicU64::new(0),
@@ -946,9 +946,14 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         Screen::History => history::view(state, cx, &kit),
     };
 
-    // The streaming Home runs edge to edge: no width cap, no padding, no page title; its
-    // hero and rows set their own gutter.
-    let full_bleed = screen == Screen::Home && home::streaming(state);
+    // The streaming Home, Library and title pages run edge to edge: no width cap, no padding,
+    // no page title; their hero and rows set their own gutter.
+    let full_bleed = titles::streaming(state)
+        && match screen {
+            Screen::Home | Screen::ItemDetail | Screen::Seasons => true,
+            Screen::Library => titles::browsing(state),
+            _ => false,
+        };
     let mut content = col().w_full().gap(20.0);
     if !full_bleed {
         content = content.max_w(tokens::CONTENT_MAX_W);
@@ -1003,12 +1008,20 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     match area {
         Area::Watch => {
             let mut layer = Vec::new();
-            let bar = watch_toolbar(&kit, state, &mut layer);
-            root(col().w_full().h_full().child(bar).child(main), layer)
+            let bar = toolbars::watch(&kit, state, &mut layer);
+            // The bar floats over the page, so the hero and its wash run up under it.
+            root(
+                col()
+                    .w_full()
+                    .h_full()
+                    .child(main.pt(toolbars::WATCH_BAR_H))
+                    .child(bar.pin(Some(0.0), Some(0.0), Some(0.0), None)),
+                layer,
+            )
         }
         Area::Manage => {
             let mut layer = Vec::new();
-            let bar = manage_toolbar(&kit, state, &mut layer);
+            let bar = toolbars::manage(&kit, state, &mut layer);
             root(
                 row()
                     .w_full()
@@ -1019,133 +1032,6 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             )
         }
     }
-}
-
-/// Watch keeps the player-first chrome: one slim toolbar holding the Home/library
-/// switch, the door back into Manage and the account menu, so posters own the page.
-fn watch_toolbar(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
-    let labels: Vec<String> = std::iter::once("Home".to_string())
-        .chain(catalog::KINDS.iter().map(|kind| kind.to_string()))
-        .map(|label| i18n::t(state.lang, &label))
-        .collect();
-    let selected = if state.screen == Screen::Home {
-        0
-    } else {
-        catalog::KINDS
-            .iter()
-            .position(|kind| *kind == state.library_filter)
-            .map_or(1, |index| index + 1)
-    };
-    let kinds = SegmentedControl::new(&labels, Some(selected))
-        .fit()
-        .label("Watch sections")
-        .on_pick(|s: &mut State, index, _| {
-            if index == 0 {
-                s.screen = Screen::Home;
-            } else if let Some(kind) = catalog::KINDS.get(index - 1) {
-                s.library_filter = kind.to_string();
-                s.screen = Screen::Library;
-            }
-        })
-        .build(kit);
-    let mut bar = Toolbar::new()
-        .center(kinds)
-        .trailing(account_menu(kit, state, layer));
-    // The old menu icon was the only way back to Manage, so it always shows, even in
-    // admin-only mode where the sidebar does not.
-    bar = bar.leading(
-        IconButton::new(&icons::SLIDERS)
-            .variant(IconButtonVariant::Ghost)
-            .label("Manage library")
-            .on_press(|s: &mut State| s.screen = Screen::Discover)
-            .build(kit),
-    );
-    bar_with_edge(kit, bar.build(kit).label("Watch toolbar"))
-}
-
-/// A toolbar band sitting on the page rather than in it: one elevation step up, closed by a
-/// hairline, so the canvas stops looking like the content's own background.
-fn bar_with_edge(kit: &Kit, bar: El) -> El {
-    col()
-        .w_full()
-        .child(bar.fill(kit.c.layer_01))
-        .child(row().w_full().h(1.0).fill(kit.c.border_muted))
-}
-
-/// The account chip both toolbars share: layout, appearance, and the way into Settings.
-fn account_menu(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
-    let trigger = IconButton::new(&icons::USER)
-        .variant(IconButtonVariant::Ghost)
-        .label("Account")
-        .expanded(state.profile_open)
-        .on_press(|s: &mut State| s.profile_open = !s.profile_open)
-        .build(kit);
-    let mut menu = Menu::new("account")
-        .label("Account")
-        .trigger(trigger)
-        .placement(Placement::BottomEnd)
-        .open(state.profile_open)
-        .on_close(|s: &mut State| s.profile_open = false)
-        .group_label("Layout");
-    for name in theme::LAYOUTS {
-        menu = menu.item(
-            MenuItem::new(name)
-                .checked(state.ui_layout == name)
-                .on_select(move |s: &mut State| {
-                    s.ui_layout = name.to_string();
-                    s.profile_open = false;
-                }),
-        );
-    }
-    menu = menu.separator().group_label("Appearance");
-    for (label, dark) in [("Dark", true), ("Light", false)] {
-        menu = menu.item(
-            MenuItem::new(label)
-                .checked(state.ui_dark == dark)
-                .on_select(move |s: &mut State| {
-                    s.ui_dark = dark;
-                    s.profile_open = false;
-                }),
-        );
-    }
-    menu.separator()
-        .item(
-            MenuItem::new("Settings")
-                .icon(&icons::SLIDERS)
-                .on_select(|s: &mut State| {
-                    s.screen = Screen::Settings;
-                    s.profile_open = false;
-                }),
-        )
-        .build(kit, layer)
-}
-
-/// The Manage toolbar: release search in the middle, account menu on the right.
-fn manage_toolbar(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
-    // On the Search screen the page owns the box; a second editor bound to the same
-    // text would eat every keystroke but the first.
-    let center = if state.screen == Screen::Search {
-        row()
-    } else {
-        row().child(
-            TextInput::new(&state.search_edit)
-                .on_edit(|s: &mut State| &mut s.search_edit)
-                .placeholder(i18n::t(state.lang, "Search releases"))
-                .leading_icon(&icons::SEARCH)
-                .plain()
-                .width(Some(420.0))
-                .on_submit(|s: &mut State, _| {
-                    s.screen = Screen::Search;
-                    search::run(s);
-                })
-                .build(kit),
-        )
-    };
-    let bar = Toolbar::new()
-        .center(center)
-        .trailing(account_menu(kit, state, layer))
-        .build(kit);
-    bar_with_edge(kit, bar.label("Manage toolbar"))
 }
 
 /// The admin sidebar: rune-kit's own furniture, so groups, icons, the active row and
@@ -1301,7 +1187,7 @@ fn nav_icon(screen: Screen) -> &'static rune::Icon {
 }
 
 /// Nav groups for the Manage sidebar. Watch has no sidebar of its own: see
-/// [`watch_toolbar`].
+/// [`toolbars::watch`].
 fn nav_groups() -> [(&'static str, &'static [(&'static str, Screen)]); 3] {
     [
         (
@@ -1463,7 +1349,7 @@ fn disable_async_pipeline_warm() {
 
 fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     let searched = crate::screens::library::poll_remote_search(state, clock, tx);
-    let hero = crate::screens::home::poll_hero(state, clock, tx);
+    let hero = crate::screens::titles::poll_hero(state, clock, tx);
     poll_player(state, clock, tx) || searched || hero
 }
 

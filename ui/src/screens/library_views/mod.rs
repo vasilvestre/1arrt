@@ -6,4 +6,5 @@ pub mod library;
 pub mod seasons;
 pub mod studios;
 pub mod subtitle_panel;
+pub mod titles;
 pub mod wanted;
