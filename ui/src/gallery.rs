@@ -659,6 +659,49 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         ))
         .child(story(
             &kit,
+            "Episode cards on a series page (started, then one with no file yet)",
+            row()
+                .gap(24.0)
+                .child(components::episode_card(
+                    &kit,
+                    components::EpisodeCard {
+                        number: 3,
+                        title: "The Long Night",
+                        meta: "12 Mar 2024 · 52 min · Resume at 18:40",
+                        overview: "What the episode is about, in two lines at most, as TMDB \
+                                   writes it for the season.",
+                        still: None,
+                        progress: Some(0.36),
+                        playable: true,
+                    },
+                    |_: &mut State| {},
+                    row().child(
+                        Button::new("Details")
+                            .variant(ButtonVariant::GhostMuted)
+                            .build(&kit),
+                    ),
+                ))
+                .child(components::episode_card(
+                    &kit,
+                    components::EpisodeCard {
+                        number: 4,
+                        title: "Homecoming",
+                        meta: "19 Mar 2024 · 49 min · No file yet",
+                        overview: "",
+                        still: None,
+                        progress: None,
+                        playable: false,
+                    },
+                    |_: &mut State| {},
+                    row().child(
+                        Button::new("Request")
+                            .variant(ButtonVariant::GhostMuted)
+                            .build(&kit),
+                    ),
+                )),
+        ))
+        .child(story(
+            &kit,
             "Ambient wash behind Home (the hero's picture, shrunk, faded into the page and stretched)",
             col()
                 .w_full()
