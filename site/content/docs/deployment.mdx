@@ -1,0 +1,98 @@
+---
+title: Deployment
+last_edited: '2026-12-13T00:00:00.000Z'
+auto_generated: false
+---
+
+onerarrt is one binary and one database file. This page covers running it as a service, behind a proxy, and keeping backups.
+
+## systemd
+
+```ini
+[Unit]
+Description=onerarrt
+After=network-online.target
+
+[Service]
+User=onerarrt
+WorkingDirectory=/var/lib/onerarrt
+Environment=ONERARRT_TMDB_API_KEY=replace-me
+ExecStart=/usr/local/bin/onerarrt serve
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+systemctl enable --now onerarrt
+curl -fsS http://127.0.0.1:8096/readyz
+```
+
+## Reverse proxy
+
+Keep the server on `127.0.0.1:8096`, add the proxy to the trusted proxies in Settings, then turn response buffering off. Live events and video stream through the connection, and a buffering proxy holds both.
+
+nginx:
+
+```nginx
+location /onerarrt/ {
+    proxy_pass http://127.0.0.1:8096;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Caddy:
+
+```caddy
+handle_path /onerarrt/* {
+    reverse_proxy 127.0.0.1:8096 {
+        flush_interval -1
+    }
+}
+```
+
+## Under a sub-path
+
+Set `url_base` at the top of `config.toml` and restart:
+
+```toml
+url_base = "/onerarrt"
+```
+
+The proxy forwards the path unchanged. `/onerarrt` redirects to `/onerarrt/`, the UI resolves its API calls relative to the base path, and the player keeps working without an absolute host.
+
+## Remote access
+
+The server listens on `127.0.0.1:8096` by default. Settings > Remote access changes it, and the change applies immediately.
+
+| Goal | Listen on | Allowed IPs |
+| --- | --- | --- |
+| This machine | `127.0.0.1:8096` | none |
+| LAN | `0.0.0.0:8096` or the LAN IP | your subnet, for example `192.168.1.0/24` |
+| Tailscale or NetBird | the `100.x` interface IP | `100.64.0.0/10` |
+| Reverse proxy | `127.0.0.1:8096` | add the proxy to trusted proxies |
+
+Listening beyond localhost requires an IP allow-list, basic auth, or both.
+
+<Callout variant="warning" body={<>
+Basic auth is not encrypted. Use it over a VPN or behind a TLS proxy. Connections from the machine itself are never blocked, so you can always fix a wrong setting locally.
+</>} />
+
+## Backups
+
+```bash
+onerarrt backup --out /var/backups/onerarrt
+onerarrt restore --from /var/backups/onerarrt/onerarrt-2026-12-13.db
+```
+
+The backup holds the database. Media files and `config.toml` stay where they are, so copy those with your usual tool.
+
+## Hardlinks
+
+Hardlinks only work inside one filesystem. Keep the download client's data and the media roots on the same filesystem, or onerarrt falls back to an atomic copy and logs a warning.
+
+In WSL2, keep media under the ext4 disk (for example `/home/$USER/media`), not under `/mnt/c`.

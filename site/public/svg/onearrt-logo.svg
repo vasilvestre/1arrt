@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 80" width="360" height="80" role="img" aria-label="onerarrt">
+  <rect x="0" y="16" width="48" height="48" rx="10" fill="#111111"/>
+  <path d="M18 28 L18 52 L38 40 Z" fill="#ffffff"/>
+  <text x="60" y="53" font-family="Inter, Helvetica, Arial, sans-serif" font-size="34" font-weight="600" fill="#111111" letter-spacing="-1">onerarrt</text>
+</svg>

@@ -1,0 +1,54 @@
+{
+  "lightModeLogo": "/svg/onearrt-logo.svg",
+  "darkModeLogo": "/svg/onearrt-logo-white.svg",
+  "tabs": [
+    {
+      "title": "Docs",
+      "_template": "docsTab",
+      "supermenuGroup": [
+        {
+          "title": "Getting started",
+          "items": [
+            {
+              "slug": "content/docs/index.mdx",
+              "_template": "item"
+            },
+            {
+              "slug": "content/docs/quickstart.mdx",
+              "_template": "item"
+            },
+            {
+              "slug": "content/docs/deployment.mdx",
+              "_template": "item"
+            }
+          ]
+        },
+        {
+          "title": "Reference",
+          "items": [
+            {
+              "slug": "content/docs/api.mdx",
+              "_template": "item"
+            },
+            {
+              "slug": "content/docs/compatibility.mdx",
+              "_template": "item"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "ctaButtons": {
+    "button1": {
+      "label": "Gallery",
+      "link": "/gallery/",
+      "variant": "primary-outline"
+    },
+    "button2": {
+      "label": "Live demo",
+      "link": "/demo/",
+      "variant": "primary-background"
+    }
+  }
+}

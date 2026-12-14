@@ -18,6 +18,9 @@ film=$(find "${DEMO_DIR:-.demo}/media/movies" -name '*.mp4' -print -quit 2>/dev/
 if [[ -n ${film:-} ]]; then
     mkdir -p "$out/media"
     cp "$film" "$out/media/demo-film.mp4"
+    # The hero story's backdrop: one still from the film.
+    ffmpeg -loglevel error -y -ss 1500 -i "$film" -frames:v 1 -vf scale=1280:-2 "$out/media/hero.jpg" \
+        || echo "No ffmpeg: the hero story shows its placeholder."
     echo "Watch story film: $out/media/demo-film.mp4"
 else
     echo "No film cached (run scripts/demo.sh once): the watch story shows its still frame."

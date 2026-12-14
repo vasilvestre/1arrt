@@ -1,7 +1,7 @@
 use crate::catalog::{self, Entry};
 use crate::components::{self, media_card, shelf};
 use crate::{LibraryItem, State, format_time, i18n};
-use rune::{Cx, El, SurfaceFit, TextStyle, col, el, row, text};
+use rune::{Cx, El, col, row};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
@@ -102,7 +102,6 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             let title = item.series_name().unwrap_or_else(|| item.title.clone());
             let caption = item.caption(state.lang);
             let id = item.id.clone();
-            let poster = state.poster(item);
             let lead = if item.in_progress() {
                 format!(
                     "Pick up where you left off · {}",
@@ -113,60 +112,15 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             } else {
                 "Start watching".to_string()
             };
-            let initial = title.chars().next().unwrap_or(' ');
-            let mut picture = el()
-                .w(120.0)
-                .h(180.0)
-                .radius(kit.radius.md)
-                .fill(kit.c.layer_03)
-                .items_center()
-                .justify_center()
-                .child(
-                    text(initial.to_string())
-                        .font(TextStyle::new(40.0, 700.0))
-                        .color(kit.c.text_faint),
-                );
-            if let Some(url) = poster {
-                picture = picture.web_image_fit(&url, SurfaceFit::Fill);
-            }
-            body = body.child(
-                row()
-                    .w_full()
-                    .gap(20.0)
-                    .padding(16.0)
-                    .radius(kit.radius.lg)
-                    .fill(kit.c.layer_02)
-                    .items_center()
-                    .child(picture)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(8.0)
-                            .child(
-                                text(title)
-                                    .font(TextStyle::new(24.0, 700.0))
-                                    .color(kit.c.text_base)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(format!("{lead} · {caption}"))
-                                    .font(kit.ty.small)
-                                    .color(kit.c.text_muted)
-                                    .truncate(),
-                            )
-                            .child(
-                                row().child(
-                                    Button::new("Play")
-                                        .variant(ButtonVariant::Submit)
-                                        .on_press(move |s: &mut State| {
-                                            crate::screens::player::open(s, id.clone())
-                                        })
-                                        .build(kit),
-                                ),
-                            ),
-                    ),
-            );
+            let play_id = id.clone();
+            body = body.child(components::hero_banner(
+                kit,
+                &title,
+                format!("{lead} · {caption}"),
+                state.backdrop(item).as_ref(),
+                move |s: &mut State| crate::screens::player::open(s, play_id.clone()),
+                move |s: &mut State| open_item(s, id.clone()),
+            ));
         }
     }
     for (title, cards) in [

@@ -1,0 +1,79 @@
+---
+title: Quickstart
+last_edited: '2026-12-13T00:00:00.000Z'
+auto_generated: false
+---
+
+This page takes a release binary and a media folder to a running server.
+
+## Prerequisites
+
+- `ffmpeg` on `PATH`. The server calls it for transcoding and media analysis.
+- A media folder with at least one movie or series.
+- Optional: a TMDB API key, a qBittorrent instance, a Jellyfin client.
+
+## 1. Download
+
+Take the archive for your platform from the [releases page](https://github.com/vasilvestre/1arrt/releases). Each archive holds the `onerarrt` binary, `config.example.toml` and the README.
+
+```bash
+tar xzf onerarrt-0.1.0-x86_64-unknown-linux-musl.tar.gz
+cd onerarrt-0.1.0-x86_64-unknown-linux-musl
+install -m 0755 onerarrt ~/.local/bin/onerarrt
+```
+
+The media build has the library, player and Jellyfin API. The `full` archive adds indexers, download clients and requests.
+
+## 2. Configure
+
+```bash
+cp config.example.toml config.toml
+```
+
+Set the roots, then the optional parts:
+
+- `[roots]`: `movies`, `tv`, `anime`, `music`, `trash`.
+- `[downloads.qbittorrent]`: `url`, `username`, `password`. Put the password in `ONERARRT_QBIT_PASSWORD` instead of the file.
+- TMDB: set `tmdb_api_key`, or export `ONERARRT_TMDB_API_KEY`. Version 3 keys and version 4 JWTs both work.
+- Indexers: add them in Settings, or `POST /api/v1/indexers` with `{name, kind, url, api_key}`, where `kind` is `torznab`, `newznab` or `prowlarr`.
+
+<Callout variant="lock" body={<>
+Keep API keys in environment variables. `onerarrt doctor --json` reports missing or invalid keys and redacts values.
+</>} />
+
+## 3. Start
+
+```bash
+onerarrt serve
+```
+
+The default bind address is `127.0.0.1:8096`. Open `http://127.0.0.1:8096/`.
+
+`ONERARRT_BIND` or `ONERARRT_PORT` override the address, and `/readyz` returns 200 once the database and the catalog are ready.
+
+## 4. Fill the library
+
+Two ways:
+
+```bash
+onerarrt scan           # incremental scan of the configured roots
+onerarrt rebuild-index  # rebuild the catalog from disk
+```
+
+Or import from a running *arr or Jellyfin install, then keep scanning. See [Compatibility](/docs/compatibility/).
+
+## 5. Check the install
+
+```bash
+onerarrt doctor --json      # environment, keys, ffmpeg, database
+onerarrt config print --json
+onerarrt routes             # every registered route
+```
+
+`doctor` exits non-zero when a check fails, so it fits a deployment script.
+
+## Next steps
+
+- [Deployment](/docs/deployment/): systemd, reverse proxy, sub-path, backups.
+- [API](/docs/api/): JSON routes, Jellyfin routes, SSE events.
+- [Compatibility](/docs/compatibility/): clients, imports, hardware transcoding.

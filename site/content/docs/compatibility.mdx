@@ -1,0 +1,47 @@
+---
+title: Compatibility
+last_edited: '2026-12-13T00:00:00.000Z'
+auto_generated: false
+---
+
+onerarrt copies the products it replaces, so the goal is that existing clients, configs and libraries keep working.
+
+## Clients
+
+| Client | Status |
+| --- | --- |
+| onerarrt native client (desktop) | Supported. Linux, macOS and Windows builds. |
+| onerarrt native client (Android) | Sideloaded APK, debug signed. No Leanback entry, and the UI marks no control focusable yet. |
+| Any Jellyfin client | Works through the compatibility API for browsing and playback. |
+| DLNA devices | Direct play of the advertised container. Transcode to a device profile needs a real device to validate. |
+| Web browser | Direct play when the browser supports the codecs, HLS otherwise. |
+
+<Callout variant="warning" body={<>
+Android TV and Fire TV are not usable with a remote control yet. Start the APK over `adb`.
+</>} />
+
+## Importing from the stack you run today
+
+`onerarrt migrate` imports:
+
+- Series and movies from a Sonarr or Radarr JSON or SQLite database.
+- Indexers from Prowlarr, with their API keys.
+- Quality profiles and custom formats.
+- Jellyfin users and watched state.
+
+Episodes from Sonarr and Emby databases are not imported: rescan the media folders after the import.
+
+## Playback and transcoding
+
+- The player picks direct play when the browser handles the container and codecs, and HLS when it does not.
+- Quality steps: `auto`, `source`, `1080p`, `720p`, `480p`, `360p`. Transcode effort: `fast`, `balanced`, `quality`.
+- Software encoding works everywhere. Hardware encoding is validated on NVIDIA with `h264_nvenc`. VAAPI and QSV are probed, not validated.
+- A remote encoder is available with `--features rrffmpeg` and `ONERARRT_FFMPEG=rrffmpeg`.
+
+## SyncPlay
+
+Group watch implements the Jellyfin protocol surface: group creation, group wait, latency compensation, per-session routing and end-of-session presence.
+
+## Gaps
+
+The tracker in `docs/parity-progress.md` of the repository lists the remaining gaps with their reason. A gap is either work to do or a blocked item that needs hardware, a credential or a product decision.

@@ -1,0 +1,50 @@
+---
+title: Overview
+last_edited: '2026-12-13T00:00:00.000Z'
+auto_generated: false
+---
+
+onerarrt is one Rust process that replaces the *arr stack and the media server next to it. One SQLite index, one config file, one binary.
+
+It replaces:
+
+| You run today | onerarrt does | Feature flag |
+| --- | --- | --- |
+| Sonarr, Radarr, Lidarr | Discovery, quality profiles, library management | `media` |
+| Prowlarr | Indexers, release search, scoring | `arr` |
+| qBittorrent plus gluetun glue | Download queue and hardlink import | `arr` |
+| Bazarr | Subtitle search and download | `media` |
+| Overseerr, Jellyseerr | Requests and approvals | `arr` |
+| Jellyfin, Emby | Web player, HLS transcode, Jellyfin API, DLNA | `media` |
+
+<Callout variant="info" body={<>
+The showcase runs a real server with one public-domain film. Open the [live demo](/demo/) or browse the [component gallery](/gallery/).
+</>} />
+
+## What you get
+
+- **One catalog.** A single SQLite database holds movies, series, episodes, music and the download state.
+- **One config.** `config.toml` plus environment variables for secrets. No per-service database to migrate.
+- **One binary.** Linux, macOS and Windows builds, glibc and musl on Linux. The UI ships inside the binary as web assets.
+- **Native clients.** A Rune client for desktop and Android, plus any Jellyfin client through the compatibility API.
+- **Interoperability.** Import from an existing *arr stack or a Jellyfin install, then keep your clients.
+
+## Choose a build
+
+Releases ship two server archives:
+
+- `onerarrt-<version>-<target>` is the media build: library, player, transcoding, DLNA and the Jellyfin/Emby API.
+- `onerarrt-full-<version>-<target>` adds release search, indexers, download clients and requests.
+
+The UI reads `/api/v1/capabilities` and hides the screens whose routes a build leaves out.
+
+<Callout variant="warning" body={<>
+Install `ffmpeg` on `PATH` before you start the server. Transcoding, subtitle probing and media analysis call it.
+</>} />
+
+## Next steps
+
+- [Quickstart](/docs/quickstart/) installs the binary, points it at a media folder and runs the first scan.
+- [Deployment](/docs/deployment/) covers systemd, a reverse proxy, a sub-path mount and backups.
+- [API](/docs/api/) lists the JSON endpoints, the Jellyfin surface and the event stream.
+- [Compatibility](/docs/compatibility/) lists the clients and the *arr features that carry over.

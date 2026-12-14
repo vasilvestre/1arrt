@@ -1,0 +1,14 @@
+{
+  "title": "onerarrt",
+  "sidebarTitle": "onerarrt",
+  "seoDefaultTitle": "onerarrt - one process for your whole media stack",
+  "description": "One Rust process that replaces Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Overseerr and Jellyfin.",
+  "siteUrl": "https://onearrt.vasilvestre.dev",
+  "roadmapUrl": "https://github.com/vasilvestre/1arrt/issues",
+  "licenseUrl": "https://github.com/vasilvestre/1arrt/blob/main/LICENSE",
+  "keywords": "sonarr, radarr, jellyfin, media server, rust, self-hosted",
+  "docsHomepage": "/docs/index",
+  "social": {
+    "github": "https://github.com/vasilvestre/1arrt"
+  }
+}

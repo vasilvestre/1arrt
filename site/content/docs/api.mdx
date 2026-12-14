@@ -1,0 +1,65 @@
+---
+title: API
+last_edited: '2026-12-13T00:00:00.000Z'
+auto_generated: false
+---
+
+onerarrt exposes two HTTP surfaces on the same port: a JSON API under `/api/v1`, and a Jellyfin-compatible API under `/`.
+
+## JSON API
+
+| Area | Routes |
+| --- | --- |
+| Catalog | `/api/v1/items`, `/api/v1/items/{id}/stream`, `/api/v1/items/{id}/playback-info`, `/api/v1/items/{id}/master.m3u8`, `/api/v1/items/{id}/transcode-status` |
+| Indexers | `GET/POST /api/v1/indexers` |
+| Search and downloads | `/api/v1/search`, `/api/v1/downloads` |
+| Requests | `/api/v1/requests` |
+| Metadata | `/api/v1/metadata` |
+| Profiles | `/api/v1/profiles` |
+| Settings | `/api/v1/settings/access`, `/api/v1/capabilities` |
+| Operations | `/api/v1/tasks`, `/api/v1/health`, `/api/v1/audit` |
+
+`GET /api/v1/capabilities` reports which feature flags the running build carries. The UI hides the screens whose routes are missing.
+
+## Jellyfin compatibility
+
+Clients authenticate against `/Users/AuthenticateByName`, read `/System/Info`, browse `/Items`, and play `/Videos/{id}/master.m3u8`. DLNA advertises each item's real container and serves the file from `/api/v1/items/{id}/stream`.
+
+<Callout variant="api" body={<>
+The Jellyfin surface covers the endpoints clients need to browse and play. Optional endpoints such as Live TV and plugins are not implemented, and each one is tracked in the client matrix.
+</>} />
+
+## Events
+
+`GET /api/v1/events` is a Server-Sent Events stream.
+
+| Event | Payload | When |
+| --- | --- | --- |
+| `server` | `{"instance": "..."}` | First event on every connection. The id changes when the process restarts. |
+| `scan` | `files_seen`, `files_changed`, `status`, `message` | Scan progress. |
+| `library` | none | A scan ended, or events were missed. Refetch `/api/v1/items`. |
+
+```bash
+curl -N http://127.0.0.1:8096/api/v1/events
+```
+
+The event stream needs the `media` feature.
+
+## Probes
+
+- `/healthz` answers while the process runs.
+- `/readyz` answers once the database and catalog are ready.
+- `/metrics` exposes Prometheus counters.
+
+## CLI
+
+The same operations are on the command line, with JSON output where a script needs it:
+
+```bash
+onerarrt doctor --json
+onerarrt config print --json
+onerarrt db --sql "SELECT count(*) FROM items" --json
+onerarrt routes
+```
+
+`onerarrt mcp serve` starts the MCP server for agents.

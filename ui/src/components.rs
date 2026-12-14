@@ -1,7 +1,7 @@
 //! Shared presentation helpers for screen views.
 
 use crate::theme::tokens as t;
-use rune::{El, IntoTextStr, SurfaceFit, TextStyle, col, el, row, text};
+use rune::{Color, El, IntoTextStr, Pixels, SurfaceFit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 /// A page title with an optional subtitle, used at the top of every screen.
@@ -248,9 +248,18 @@ pub fn attention_banner<S: 'static>(
 /// Width of a poster tile on Home and Library; the picture is 2:3.
 pub const CARD_W: f32 = 140.0;
 
+/// How much a tile grows under the pointer, as streaming apps lift the poster you point at.
+pub const CARD_HOVER_SCALE: f32 = 1.06;
+
+/// The soft drop shadow under posters and the hero, so they float above the page.
+fn lift(el: El) -> El {
+    el.shadow(8.0, 24.0, Color::BLACK.alpha(0.35))
+}
+
 /// A poster tile: the `poster` picture over a placeholder showing the title's initial,
-/// the title, and a caption such as the year or where to resume. Pressing it runs `on_press`. A
-/// `selected` tile gets an accent border, for bulk selection.
+/// the title, and a caption such as the year or where to resume. Pressing it runs `on_press`.
+/// It lifts under the pointer and sinks while pressed. A `selected` tile gets an accent
+/// border, for bulk selection; an unselected one has no border, like a streaming app's posters.
 pub fn media_card<S: 'static>(
     kit: &Kit,
     title: &str,
@@ -264,35 +273,38 @@ pub fn media_card<S: 'static>(
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_default();
-    let mut picture = el()
-        .w(CARD_W)
-        .h(CARD_W * 1.5)
-        .radius(kit.radius.lg)
-        .fill(kit.c.layer_03)
-        .border(
-            2.0,
-            if selected {
-                kit.c.bg_accent
-            } else {
-                kit.c.border_muted
-            },
-        )
-        .items_center()
-        .justify_center()
-        .child(
-            text(initial)
-                .font(TextStyle::new(40.0, 700.0))
-                .color(kit.c.text_faint),
-        );
+    let mut picture = lift(
+        el().w(CARD_W)
+            .h(CARD_W * 1.5)
+            .radius(kit.radius.lg)
+            .clip_rounded(kit.radius.lg)
+            .fill(kit.c.layer_02)
+            .linear_gradient(
+                std::f32::consts::PI,
+                [(0.0, kit.c.layer_03), (1.0, kit.c.layer_01)],
+            )
+            .items_center()
+            .justify_center()
+            .child(
+                text(initial)
+                    .font(TextStyle::new(40.0, 700.0))
+                    .color(kit.c.text_faint),
+            ),
+    );
+    if selected {
+        picture = picture.border(2.0, kit.c.bg_accent);
+    }
     // The picture sits above the letter, which shows while it loads or when there is none.
     if let Some(url) = poster {
         picture = picture.web_image_fit(url, SurfaceFit::Fill);
     }
     col()
         .w(CARD_W)
-        .gap(6.0)
+        .gap(8.0)
         .role("button")
         .label(title.to_string())
+        .hover_scale(CARD_HOVER_SCALE)
+        .press_scale(0.97)
         .on_press(on_press)
         .child(picture)
         .child(
@@ -309,62 +321,129 @@ pub fn media_card<S: 'static>(
         )
 }
 
-/// Height of the backdrop photo in [`hero_banner`].
-pub const HERO_H: f32 = 320.0;
+/// Height of [`hero_banner`].
+pub const HERO_H: f32 = 420.0;
 
-/// A streaming-style hero: a wide backdrop photo with the title, a caption and a Play
-/// button in a panel directly below it. `web_image_fit`'s picture is a web DOM layer that
-/// always paints above anything drawn on the canvas, so unlike a real streaming app's
-/// hero the text cannot sit over the photo itself — it sits in the panel under it instead.
+/// A streaming-style hero: a wide backdrop with the title, a caption and Play / More info
+/// buttons laid over its lower left, on a scrim that darkens toward the text.
+///
+/// `backdrop` is canvas [`Pixels`] (`ImageCache::url`), not `web_image`: a web image is a DOM
+/// layer that paints above the canvas, so nothing could sit on top of it.
 pub fn hero_banner<S: 'static>(
     kit: &Kit,
     title: &str,
     caption: impl Into<String>,
-    backdrop: Option<&str>,
-    on_press: impl Fn(&mut S) + 'static,
+    backdrop: Option<&Pixels>,
+    on_play: impl Fn(&mut S) + 'static,
+    on_info: impl Fn(&mut S) + 'static,
 ) -> El {
-    let mut picture = el()
-        .w_full()
-        .h(HERO_H)
-        .radius(kit.radius.lg)
-        .fill(kit.c.layer_03);
-    if let Some(url) = backdrop {
-        picture = picture.web_image_fit(url, SurfaceFit::Fill);
-    }
-    let play = Button::new("Play")
-        .variant(ButtonVariant::Submit)
-        .on_press(on_press)
-        .build(kit);
-    col().w_full().gap(0.0).child(picture).child(
+    let mut stage = lift(
         col()
             .w_full()
-            .gap(t::SPACE_1)
-            .padding(t::SPACE_3)
-            .fill(kit.c.layer_02)
+            .h(HERO_H)
             .radius(kit.radius.lg)
-            .child(
-                text(title.to_string())
-                    .font(TextStyle::new(28.0, 700.0))
-                    .color(kit.c.text_base),
-            )
-            .child(
-                text(caption.into())
-                    .font(kit.ty.body)
-                    .color(kit.c.text_muted),
-            )
-            .child(row().child(play)),
-    )
+            .clip_rounded(kit.radius.lg)
+            .fill(kit.c.layer_02)
+            // Shown until the backdrop arrives, or when there is none.
+            .linear_gradient(
+                2.2,
+                [(0.0, kit.c.bg_accent), (0.6, kit.c.layer_02), (1.0, kit.c.bg_base)],
+            ),
+    );
+    if let Some(pixels) = backdrop {
+        stage = stage.pixels_fit(pixels, SurfaceFit::Fill);
+    }
+    let shade = kit.c.bg_base;
+    let clear = shade.alpha(0.0);
+    // Left to right, then bottom to top: the text corner is the darkest, the picture's
+    // upper right stays clear.
+    let scrim = col()
+        .w_full()
+        .grow(1.0)
+        .linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [(0.0, shade.alpha(0.85)), (0.55, shade.alpha(0.35)), (1.0, clear)],
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .justify_end()
+                .gap(t::SPACE_2)
+                .padding(t::SPACE_4)
+                .linear_gradient(
+                    0.0,
+                    [(0.0, shade.alpha(0.9)), (0.45, shade.alpha(0.2)), (1.0, clear)],
+                )
+                .child(
+                    text(title.to_string())
+                        .font(TextStyle::new(40.0, 800.0).lh(46.0))
+                        .color(Color::WHITE)
+                        .text_shadow(0.0, 2.0, 12.0, Color::BLACK.alpha(0.5))
+                        .max_lines(2),
+                )
+                .child(
+                    text(caption.into())
+                        .font(kit.ty.body)
+                        .color(Color::WHITE.alpha(0.8))
+                        .max_lines(2),
+                )
+                .child(
+                    row()
+                        .gap(t::SPACE_1)
+                        .child(
+                            Button::new("Play")
+                                .variant(ButtonVariant::Submit)
+                                .on_press(on_play)
+                                .build(kit),
+                        )
+                        .child(
+                            Button::new("More info")
+                                .variant(ButtonVariant::Neutral)
+                                .on_press(on_info)
+                                .build(kit),
+                        ),
+                ),
+        );
+    stage.child(scrim)
 }
 
-/// A titled row of cards that wraps onto more lines. The title carries the number of
-/// titles it holds, so a shelf says how much it shows without counting cards.
+/// Shelf heading: the title large and bold, the count beside it in a quiet tone.
+fn shelf_heading(kit: &Kit, title: &str, count: Option<usize>) -> El {
+    let mut heading = row().gap(t::SPACE_1).items_center().child(
+        text(title.to_string())
+            .font(TextStyle::new(20.0, 700.0).lh(28.0))
+            .color(kit.c.text_base),
+    );
+    if let Some(count) = count {
+        heading = heading.child(
+            text(count.to_string())
+                .font(kit.ty.small)
+                .color(kit.c.text_faint),
+        );
+    }
+    heading
+}
+
+/// One horizontal carousel of cards: it scrolls sideways and fades at the edge that hides
+/// more. The padding leaves room for a card's hover lift, which the viewport would clip.
+fn carousel(key: &str, cards: Vec<El>) -> El {
+    col()
+        .key(format!("carousel-{key}"))
+        .w_full()
+        .scroll_x()
+        .scroll_edge_fade(32.0)
+        .child(row().gap(16.0).py(12.0).px(6.0).children(cards))
+}
+
+/// A titled row of cards in a horizontal carousel. The title carries the number of titles
+/// it holds, so a shelf says how much it shows without counting cards.
 pub fn shelf(kit: &Kit, title: &str, cards: Vec<El>) -> El {
-    let count = cards.len();
     col()
         .w_full()
-        .gap(12.0)
-        .child(section_title(kit, &format!("{title} · {count}")))
-        .child(row().w_full().flex_wrap().gap(16.0).children(cards))
+        .gap(4.0)
+        .child(shelf_heading(kit, title, Some(cards.len())))
+        .child(carousel(title, cards))
 }
 
 /// A [`shelf`] whose title carries a "See all" link to a fuller listing, such as Home's
@@ -378,12 +457,12 @@ pub fn shelf_linked<S: 'static>(
 ) -> El {
     col()
         .w_full()
-        .gap(12.0)
+        .gap(4.0)
         .child(
             row()
                 .gap(t::SPACE_1)
                 .items_center()
-                .child(section_title(kit, title))
+                .child(shelf_heading(kit, title, None))
                 .child(
                     Button::new("See all")
                         .variant(ButtonVariant::Ghost)
@@ -391,5 +470,5 @@ pub fn shelf_linked<S: 'static>(
                         .build(kit),
                 ),
         )
-        .child(row().w_full().flex_wrap().gap(16.0).children(cards))
+        .child(carousel(title, cards))
 }
