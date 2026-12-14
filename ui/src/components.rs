@@ -347,7 +347,11 @@ pub fn hero_banner<S: 'static>(
             // Shown until the backdrop arrives, or when there is none.
             .linear_gradient(
                 2.2,
-                [(0.0, kit.c.bg_accent), (0.6, kit.c.layer_02), (1.0, kit.c.bg_base)],
+                [
+                    (0.0, kit.c.bg_accent),
+                    (0.6, kit.c.layer_02),
+                    (1.0, kit.c.bg_base),
+                ],
             ),
     );
     if let Some(pixels) = backdrop {
@@ -362,7 +366,11 @@ pub fn hero_banner<S: 'static>(
         .grow(1.0)
         .linear_gradient(
             std::f32::consts::FRAC_PI_2,
-            [(0.0, shade.alpha(0.85)), (0.55, shade.alpha(0.35)), (1.0, clear)],
+            [
+                (0.0, shade.alpha(0.85)),
+                (0.55, shade.alpha(0.35)),
+                (1.0, clear),
+            ],
         )
         .child(
             col()
@@ -373,7 +381,11 @@ pub fn hero_banner<S: 'static>(
                 .padding(t::SPACE_4)
                 .linear_gradient(
                     0.0,
-                    [(0.0, shade.alpha(0.9)), (0.45, shade.alpha(0.2)), (1.0, clear)],
+                    [
+                        (0.0, shade.alpha(0.9)),
+                        (0.45, shade.alpha(0.2)),
+                        (1.0, clear),
+                    ],
                 )
                 .child(
                     text(title.to_string())
