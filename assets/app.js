@@ -48,14 +48,15 @@ import * as import36 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bri
 import * as import37 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js"
 import * as import38 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/platform.js"
 import * as import39 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/platform.js"
-import * as import40 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js"
+import * as import40 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/platform.js"
 import * as import41 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js"
-import * as import42 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js"
-import * as import43 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js"
-import * as import44 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js"
-import * as import45 from "./snippets/rune-text-8688267f55e3e01c/src/raster/browser_platform.js"
-import * as import46 from "./snippets/rune-image-18bec0469d1cd449/src/from_url.js"
+import * as import42 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js"
+import * as import43 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js"
+import * as import44 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js"
+import * as import45 from "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js"
+import * as import46 from "./snippets/rune-text-8688267f55e3e01c/src/raster/browser_platform.js"
 import * as import47 from "./snippets/rune-image-18bec0469d1cd449/src/from_url.js"
+import * as import48 from "./snippets/rune-image-18bec0469d1cd449/src/from_url.js"
 
 
 export function start() {
@@ -1576,13 +1577,6 @@ function __wbg_get_imports() {
             const ret = arg1.label;
             const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
-            getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-            getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-        },
-        __wbg_language_2efc316af90b406f: function(arg0, arg1) {
-            const ret = arg1.language;
-            var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            var len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
             getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
         },
@@ -3938,14 +3932,15 @@ function __wbg_get_imports() {
         "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js": import37,
         "./snippets/rune-9d01efab3f8e4d70/src/platform/web/platform.js": import38,
         "./snippets/rune-9d01efab3f8e4d70/src/platform/web/platform.js": import39,
-        "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js": import40,
+        "./snippets/rune-9d01efab3f8e4d70/src/platform/web/platform.js": import40,
         "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js": import41,
-        "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js": import42,
-        "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js": import43,
-        "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js": import44,
-        "./snippets/rune-text-8688267f55e3e01c/src/raster/browser_platform.js": import45,
-        "./snippets/rune-image-18bec0469d1cd449/src/from_url.js": import46,
+        "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js": import42,
+        "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js": import43,
+        "./snippets/rune-9d01efab3f8e4d70/src/platform/web/health.js": import44,
+        "./snippets/rune-9d01efab3f8e4d70/src/platform/web/bridge.js": import45,
+        "./snippets/rune-text-8688267f55e3e01c/src/raster/browser_platform.js": import46,
         "./snippets/rune-image-18bec0469d1cd449/src/from_url.js": import47,
+        "./snippets/rune-image-18bec0469d1cd449/src/from_url.js": import48,
     };
 }
 
