@@ -518,6 +518,8 @@ pub struct State {
     /// The deployment sets the TMDB key in its environment: the settings page must not offer
     /// to replace it.
     pub tmdb_read_only: bool,
+    /// The same for TVDB.
+    pub tvdb_read_only: bool,
     pub subdl_key: TextEdit,
     pub opensubtitles_key: TextEdit,
     /// A subtitle provider key is saved: the panel will search that provider.
@@ -737,6 +739,7 @@ impl Default for State {
             tmdb_key: TextEdit::new(""),
             tvdb_key: TextEdit::new(""),
             tmdb_read_only: false,
+            tvdb_read_only: false,
             subdl_key: TextEdit::new(""),
             opensubtitles_key: TextEdit::new(""),
             subdl_configured: false,

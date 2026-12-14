@@ -1101,7 +1101,7 @@ pub(crate) async fn tvdb_search(
     Ok(Json(results))
 }
 
-/// Settings > General > Metadata: whether TMDB and TVDB are connected, where TMDB's key
+/// Settings > General > Metadata: whether TMDB and TVDB are connected, where each key
 /// comes from, and which one matches anime. The keys themselves never leave the server.
 pub(crate) async fn get_metadata_settings(
     State(s): State<AppState>,
@@ -1122,6 +1122,17 @@ pub(crate) async fn get_metadata_settings(
         (false, None, Some(_)) => "env",
         (false, None, None) => "none",
     };
+    let tvdb_saved =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'tvdb_api_key'")
+            .fetch_optional(db_pool(&s)?)
+            .await
+            .map_err(|error| ApiError::from(db_error(error)))?
+            .is_some();
+    let tvdb_source = match (tvdb_saved, env_tvdb_key()) {
+        (true, _) => "settings",
+        (false, Some(_)) => "env",
+        (false, None) => "none",
+    };
     let subtitle_keys: Vec<String> = sqlx::query_scalar(
         "SELECT key FROM settings
          WHERE key IN ('subtitles_subdl_api_key', 'subtitles_opensubtitles_api_key')
@@ -1134,6 +1145,7 @@ pub(crate) async fn get_metadata_settings(
         "tmdb_configured": s.tmdb_configured(),
         "source": source,
         "tvdb_configured": s.tvdb_configured(),
+        "tvdb_source": tvdb_source,
         "anime_metadata_source": anime_metadata_source(&s).await,
         "subdl_configured": subtitle_keys.iter().any(|k| k == "subtitles_subdl_api_key"),
         "opensubtitles_configured": subtitle_keys.iter().any(|k| k == "subtitles_opensubtitles_api_key"),
@@ -1175,7 +1187,8 @@ async fn anime_metadata_source(state: &AppState) -> String {
 }
 
 /// Connect TMDB and/or TVDB with a key, each checked with its own provider first, or
-/// forget a saved key (back to config.toml or the environment). Applies at once.
+/// forget a saved key (back to config.toml or the environment). A key the environment sets
+/// is read-only: this refuses to replace or drop it. Applies at once.
 pub(crate) async fn save_metadata_settings(
     State(s): State<AppState>,
     Json(body): Json<MetadataSettingsReq>,
@@ -1185,6 +1198,13 @@ pub(crate) async fn save_metadata_settings(
     if body.tmdb_api_key.is_some() && env_tmdb_key().is_some() {
         return Err(ApiError::conflict(
             "This deployment sets the TMDB key in its environment: change ONERARRT_TMDB_API_KEY \
+             instead of saving one here.",
+        ));
+    }
+
+    if body.tvdb_api_key.is_some() && env_tvdb_key().is_some() {
+        return Err(ApiError::conflict(
+            "This deployment sets the TVDB key in its environment: change ONERARRT_TVDB_API_KEY \
              instead of saving one here.",
         ));
     }

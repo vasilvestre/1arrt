@@ -22,6 +22,17 @@ fn save(key: &str) -> Request<Body> {
         .unwrap()
 }
 
+fn save_tvdb(key: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/settings/metadata")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "tvdb_api_key": key }).to_string(),
+        ))
+        .unwrap()
+}
+
 fn metadata_settings() -> Request<Body> {
     Request::builder()
         .uri("/api/v1/settings/metadata")
@@ -124,4 +135,60 @@ async fn a_key_is_checked_with_tmdb_then_used_without_a_restart() {
 
     let after = json(app.clone().oneshot(metadata_settings()).await.unwrap()).await;
     assert_eq!(after["source"], "none", "the guard is the env var alone");
+}
+
+/// TVDB follows the same rule. This test reads only `ONERARRT_TVDB_API_KEY`, so it can run
+/// beside the TMDB test that reads `ONERARRT_TMDB_API_KEY`.
+#[tokio::test]
+async fn the_tvdb_key_from_the_environment_is_read_only() {
+    let directory = TempDir::new().unwrap();
+    let config = Config {
+        bind: "127.0.0.1:0".into(),
+        roots: Roots::default(),
+        database: Database {
+            path: directory.path().join("tvdb.db"),
+        },
+        downloads: Downloads::default(),
+        tmdb_api_key: None,
+        access: None,
+        url_base: String::new(),
+        completed_downloads: None,
+    };
+    db::migrate(&config).await.unwrap();
+    let pool = db::connect(&config).await.unwrap();
+    let app = router_with_state(AppState::from_pool(pool.clone()).await.unwrap());
+
+    let before = json(app.clone().oneshot(metadata_settings()).await.unwrap()).await;
+    assert_eq!(before["tvdb_source"], "none");
+
+    // SAFETY: this test reads only ONERARRT_TVDB_API_KEY, and sets it before its own
+    // requests read it.
+    unsafe { std::env::set_var("ONERARRT_TVDB_API_KEY", "demo-tvdb") };
+    let refused = app.clone().oneshot(save_tvdb("other-key")).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = app.clone().oneshot(save_tvdb("")).await.unwrap();
+    assert_eq!(
+        refused.status(),
+        StatusCode::CONFLICT,
+        "it cannot be cleared either"
+    );
+    let source = json(app.clone().oneshot(metadata_settings()).await.unwrap()).await;
+    assert_eq!(source["tvdb_source"], "env");
+    assert!(
+        !source.to_string().contains("demo-tvdb"),
+        "the key never comes back"
+    );
+    unsafe { std::env::remove_var("ONERARRT_TVDB_API_KEY") };
+
+    let saved: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'tvdb_api_key'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(saved, None, "a refused key is not kept");
+    let after = json(app.clone().oneshot(metadata_settings()).await.unwrap()).await;
+    assert_eq!(
+        after["tvdb_source"], "none",
+        "the guard is the env var alone"
+    );
 }

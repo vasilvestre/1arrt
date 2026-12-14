@@ -369,7 +369,7 @@ impl AppState {
             .await
             .ok()
             .flatten()
-            .or_else(|| std::env::var("ONERARRT_TVDB_API_KEY").ok());
+            .or_else(env_tvdb_key);
             state.set_tvdb(tvdb_from_key(saved_tvdb));
             let saved = sqlx::query_scalar::<_, String>(
                 "SELECT value FROM settings WHERE key = 'transcode'",
@@ -429,6 +429,15 @@ pub(crate) fn config_file_tmdb_key(cfg: Option<&crate::config::Config>) -> Optio
 #[cfg(feature = "media")]
 pub(crate) fn env_tmdb_key() -> Option<String> {
     std::env::var("ONERARRT_TMDB_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())
+}
+
+/// The TVDB key from `ONERARRT_TVDB_API_KEY`, under the same rule as TMDB: a deployment
+/// keeps its own key, so the settings page refuses to replace it.
+#[cfg(feature = "media")]
+pub(crate) fn env_tvdb_key() -> Option<String> {
+    std::env::var("ONERARRT_TVDB_API_KEY")
         .ok()
         .filter(|k| !k.trim().is_empty())
 }

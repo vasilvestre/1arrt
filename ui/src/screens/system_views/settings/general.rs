@@ -254,7 +254,7 @@ pub fn metadata(state: &State, kit: &Kit) -> El {
         state.caps.tvdb,
         &state.tvdb_key,
         |s: &mut State| &mut s.tvdb_key,
-        false,
+        state.tvdb_read_only,
         "Optional: a second provider, picked per kind below (anime, say) instead of TMDB. \
          Get a free v4 API key at thetvdb.com/api-information.",
         |s: &mut State, key: String| save_key(s, "tvdb_api_key", key),
