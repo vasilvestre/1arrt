@@ -3,6 +3,9 @@
 Rules for agents working in this repository.
 
 - Run `./check.sh` before reporting completion.
+- Testing uses tear in two places, and both run from `./check.sh`.
+    - Pure domain logic (parsers, naming templates, quality scoring, sanitizing) gets a property test in `tests/tear_*_props.rs` with `tear-pbt`; `cargo test` runs it. Model the rule the caller depends on, not a restatement of the code.
+    - Changes that add or alter concurrency, background jobs, webhooks, or multi-step state (imports, scans, download queue, SyncPlay) add or extend a tear host model in `tests/tear_host/`. The host drives the real router or functions in-process, and its `check` states an invariant that holds under any interleaving. Run `tear test tests/tear_host --concurrency 2` (install with `cargo install --locked --git https://github.com/anomalyco/tear tear-cli`). Keep the tear git rev identical in `Cargo.toml` and `tests/tear_host/Cargo.toml`.
 - Keep changes small and testable.
 - Any new parameter worth being in the debug tools must be added there.
 - Prefer JSON output for CLI commands used by agents.
