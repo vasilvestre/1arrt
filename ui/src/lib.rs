@@ -1847,6 +1847,11 @@ pub fn start() {
         setup: Some(|_, waker| crate::catalog::backdrop::setup(waker)),
         ..rune::AppSpec::new("onerarrt", (1200.0, 800.0), State::default, view)
     });
+    // Accept software/fallback web adapters too: the CPU 2D canvas misses the
+    // Home shelf tiles in RDP and VM browsers that only expose a Basic Render
+    // Driver, while software WebGL2 draws them.
+    #[cfg(target_arch = "wasm32")]
+    let app = app.cpu_first(rune::CpuFirst::Gpu);
     set_handle(app.handle());
     #[cfg(target_arch = "wasm32")]
     {
