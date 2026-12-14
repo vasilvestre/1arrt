@@ -257,7 +257,7 @@ pub fn allows(method: &Method, path: &str) -> bool {
     if method == Method::GET && matches!(rest, "items" | "items/latest") {
         return true;
     }
-    if method == Method::GET && rest.starts_with("player-settings") {
+    if method == Method::GET && rest == "player-settings" {
         return true;
     }
 
@@ -323,7 +323,7 @@ pub fn allows(method: &Method, path: &str) -> bool {
     {
         let suffix = parts[2..].join("/");
         if method == Method::GET
-            && (suffix == "master.m3u8" || suffix == "status" || parts.len() >= 3)
+            && (matches!(suffix.as_str(), "master.m3u8" | "status") || parts.len() == 3)
         {
             return true;
         }

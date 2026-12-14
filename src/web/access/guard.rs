@@ -115,11 +115,16 @@ pub async fn middleware(State(a): State<Arc<Access>>, mut req: Request, next: Ne
         trusted_proxy: trusted,
     });
     let local = ip.is_none_or(|i| i.is_loopback());
-    // A guest link (or the cookie it sets) is its own credential and is
-    // validated in proxy_auth. Exempt it from the shared allow-list and basic
-    // auth so an invited guest can reach the link from outside.
-    let guest_request = req.uri().path().starts_with("/g/")
-        || crate::guest::cookie(req.headers(), "onr_guest").is_some();
+    // A guest link (or a live session cookie) is its own credential. Exempt
+    // only the redeem path and a cookie that resolves to a live session from
+    // the shared allow-list and basic auth; a garbage cookie does not bypass.
+    let guest_request = if req.uri().path().starts_with("/g/") {
+        true
+    } else if let Some(token) = crate::guest::cookie(req.headers(), "onr_guest") {
+        crate::guest::resolve_session(&a.pool, &token).await.is_ok()
+    } else {
+        false
+    };
     if !local && !guest_request {
         let ip = ip.expect("non-local has an ip");
         if !p.allow.is_empty() && !p.allow.iter().any(|n| n.contains(&ip)) {

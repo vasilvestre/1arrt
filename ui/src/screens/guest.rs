@@ -25,6 +25,10 @@ fn error_copy(code: &str) -> (&'static str, &'static str) {
             "Too many viewers from your network.",
             "Wait for someone to finish watching, then try again.",
         ),
+        "unreachable" => (
+            "The server did not answer.",
+            "Reload the page to try again.",
+        ),
         _ => (
             "This link is not valid.",
             "Check that you copied the whole address.",

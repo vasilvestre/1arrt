@@ -1291,8 +1291,7 @@ pub fn apply_client_saved(state: &mut State, body: &str) {
 /// Decide whether this page is a guest shell or the normal app.
 pub fn apply_guest(state: &mut State, body: &str) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
-        crate::client::subscribe_events(apply_event);
-        crate::load_all();
+        state.guest_error = "unreachable".to_string();
         return;
     };
     if let Some(error) = v["error"].as_str() {

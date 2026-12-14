@@ -871,7 +871,6 @@ fn carousel<S: 'static>(key: &str, gutter: f32, cards: Vec<El>) -> El {
     let watched = key.clone();
     let scroller = col()
         .key(key.clone())
-        .w_full()
         .h_fit()
         .scroll_x()
         .scroll_edge_fade(32.0)
@@ -884,7 +883,7 @@ fn carousel<S: 'static>(key: &str, gutter: f32, cards: Vec<El>) -> El {
         .child(row().gap(12.0).py(12.0).px(6.0).children(cards));
     // A padded page has no margin to hold arrows; the edge fade says there is more.
     if gutter <= 0.0 {
-        return scroller;
+        return scroller.w_full();
     }
     let [offset, max, _] =
         SCROLLED
@@ -894,7 +893,7 @@ fn carousel<S: 'static>(key: &str, gutter: f32, cards: Vec<El>) -> El {
         .w_full()
         .hover_group()
         .child(carousel_arrow::<S>(&key, gutter, -1.0, offset > 1.0))
-        .child(scroller)
+        .child(scroller.grow(1.0).min_w(0.0))
         .child(carousel_arrow::<S>(&key, gutter, 1.0, offset < max - 1.0))
 }
 

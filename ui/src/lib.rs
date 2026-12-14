@@ -1795,8 +1795,8 @@ pub fn start() {
     const info = ext
       ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL))
       : String(gl.getParameter(gl.RENDERER));
-    if (/swiftshader|llvmpipe|lavapipe|microsoft basic render driver|software/i.test(info)) {
-      Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
+    if (/swiftshader|llvmpipe|lavapipe|mesa offscreen|microsoft basic render driver|software/i.test(info)) {
+      globalThis.__runeForceWebGL = true;
     }
   } catch (e) {}
 })()"#,
