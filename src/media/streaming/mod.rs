@@ -926,19 +926,57 @@ pub fn transcode_base() -> PathBuf {
 }
 
 /// Remove every leftover work dir under `base`, leaving the base itself and the
-/// `subtitles` dir. Converted WebVTT files survive a restart; they re-check the
-/// source mtime when read.
+/// `subtitles` and `previews` dirs. Converted WebVTT files and preview clips survive a
+/// restart; subtitles re-check the source mtime when read.
 pub fn cleanup_stale_dirs(base: PathBuf) {
     let Ok(entries) = std::fs::read_dir(&base) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let keep = path.file_name().is_some_and(|name| name == "subtitles");
+        let keep = path
+            .file_name()
+            .is_some_and(|name| name == "subtitles" || name == "previews");
         if path.is_dir() && !keep {
             let _ = std::fs::remove_dir_all(&path);
         }
     }
+}
+
+/// Length of a hover preview clip, in seconds.
+pub const PREVIEW_SECONDS: f64 = 20.0;
+
+/// Where `input`'s preview clip starts: a third of the way in, past the opening credits.
+pub fn preview_start(duration: Option<f64>) -> f64 {
+    duration.map_or(0.0, |d| (d / 3.0).max(0.0))
+}
+
+/// Cut `input`'s hover preview into `out`: [`PREVIEW_SECONDS`] from `start`, 360p H.264
+/// with the detected encoder, no audio, `faststart` so a browser plays it while it loads.
+/// Writes a sibling temp file and renames it, so a reader never sees half a clip.
+pub fn cut_preview(input: &str, out: &Path, start: f64) -> Result<(), Error> {
+    let encoder = detect_encoder();
+    let tmp = out.with_extension("part.mp4");
+    let status = Command::new(ffmpeg::program())
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(["-ss", &format!("{start:.3}")])
+        .args(encoder.decode_args())
+        .args(["-i", input, "-t", &PREVIEW_SECONDS.to_string()])
+        .args(["-map", "0:v:0", "-an", "-sn", "-c:v"])
+        .arg(&encoder.name)
+        .args(encoder.video_args(Quality::P360, Speed::Fast))
+        .args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| Error::Other(format!("failed to start ffmpeg for a preview: {e}")))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Other(format!("preview cut failed: {status}")));
+    }
+    std::fs::rename(&tmp, out).map_err(|e| Error::Other(format!("preview save failed: {e}")))
 }
 
 /// Kill and remove every session in the registry. Call on server startup.
@@ -1896,5 +1934,16 @@ mod strategy_tests {
         hdr.hdr = true;
         let (_, strategy) = choose_strategy(&hdr, Quality::Auto, &ClientProfile::default());
         assert!(!strategy.copy_video);
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::preview_start;
+
+    #[test]
+    fn a_preview_starts_a_third_in_or_at_zero_without_a_length() {
+        assert_eq!(preview_start(Some(5400.0)), 1800.0);
+        assert_eq!(preview_start(None), 0.0);
     }
 }

@@ -176,6 +176,51 @@ pub(crate) async fn playback_stream(
     Ok(crate::media::streaming::serve_file(std::path::Path::new(&path), range.as_deref()).await)
 }
 
+/// `GET /api/v1/items/{id}/preview`: a short silent clip of the item, for the tile the
+/// pointer rests on. Cut once on first request (a third of the way in) and kept beside
+/// the transcode dirs, then served with byte ranges like the file itself.
+pub(crate) async fn item_preview(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    // ponytail: one cut at a time server-wide, so a pointer sweeping across tiles queues
+    // clips instead of starting an ffmpeg per tile; raise it if previews feel slow to come.
+    static ONE_CUT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let pool = db_pool(&s)?;
+    // The id must name an item, which also keeps it a plain file name below.
+    let (path, _) = item_path(pool, &id).await?;
+    let out = crate::media::streaming::transcode_base()
+        .join("previews")
+        .join(format!("{id}.mp4"));
+    if !out.exists() {
+        let _turn = ONE_CUT
+            .acquire()
+            .await
+            .map_err(|e| ApiError::service_unavailable(e.to_string()))?;
+        if !out.exists() {
+            let clip = out.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Some(dir) = clip.parent() {
+                    std::fs::create_dir_all(dir)
+                        .map_err(|e| crate::domain::Error::Other(e.to_string()))?;
+                }
+                let start = crate::media::streaming::preview_start(
+                    crate::media::ffprobe::duration_seconds(&path),
+                );
+                crate::media::streaming::cut_preview(&path, &clip, start)
+            })
+            .await
+            .map_err(|e| ApiError::service_unavailable(e.to_string()))?
+            .map_err(|e| ApiError::service_unavailable(e.to_string()))?;
+        }
+    }
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    Ok(crate::media::streaming::range::serve_file(&out, range).await)
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct TranscodeStatusQuery {
     position: Option<f64>,
