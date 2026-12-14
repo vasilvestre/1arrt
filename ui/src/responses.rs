@@ -1321,10 +1321,10 @@ pub fn apply_guest(state: &mut State, body: &str) {
     ) {
         state.screen = Screen::Home;
     }
-    // Browser language first; the server preference fills in only when the
-    // browser named no supported language.
+    // OS/browser language first; the server preference fills in only when the
+    // system named no supported language.
     if !crate::lang_from_url()
-        && !crate::browser_lang()
+        && !crate::system_lang()
         && let Some(lang) = i18n::Lang::from_code(v["language"].as_str().unwrap_or_default())
     {
         state.lang = lang;

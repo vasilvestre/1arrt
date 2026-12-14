@@ -320,7 +320,7 @@ use std::sync::atomic::AtomicU8;
 static INITIAL_SCREEN: AtomicU8 = AtomicU8::new(0);
 static INITIAL_LANG: AtomicU8 = AtomicU8::new(0);
 static LANG_FROM_URL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static BROWSER_LANG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SYSTEM_LANG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the address pinned a language (`?lang=fr`), which then wins over the
 /// one the server stores.
@@ -328,9 +328,9 @@ pub(crate) fn lang_from_url() -> bool {
     LANG_FROM_URL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether the browser named a supported UI language.
-pub(crate) fn browser_lang() -> bool {
-    BROWSER_LANG.load(std::sync::atomic::Ordering::Relaxed)
+/// Whether the OS or browser named a supported UI language.
+pub(crate) fn system_lang() -> bool {
+    SYSTEM_LANG.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn lang_code(lang: i18n::Lang) -> u8 {
@@ -1870,15 +1870,17 @@ pub fn start() {
                 INITIAL_LANG.store(lang_code(lang), std::sync::atomic::Ordering::Relaxed);
             }
         }
-        // No explicit language in the address: start from the browser language.
-        // A saved server preference still wins when it loads.
-        if INITIAL_LANG.load(Ordering::Relaxed) == 0
-            && let Some(tag) = window.navigator().language()
-            && let Some(lang) = i18n::Lang::from_code(&tag)
-        {
-            BROWSER_LANG.store(true, std::sync::atomic::Ordering::Relaxed);
-            INITIAL_LANG.store(lang_code(lang), std::sync::atomic::Ordering::Relaxed);
-        }
+    }
+    // No explicit language in the address: start from the OS language list
+    // (Windows/macOS/Linux) or the browser's preferred languages on web. A
+    // saved server preference still wins when it loads.
+    if INITIAL_LANG.load(Ordering::Relaxed) == 0
+        && let Some(code) = rune::system_languages()
+            .iter()
+            .find_map(|tag| i18n::Lang::from_code(tag).map(lang_code))
+    {
+        SYSTEM_LANG.store(true, std::sync::atomic::Ordering::Relaxed);
+        INITIAL_LANG.store(code, std::sync::atomic::Ordering::Relaxed);
     }
     let app = rune::App::new(rune::AppSpec {
         poll: Some(poll),
