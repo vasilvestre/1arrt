@@ -544,11 +544,20 @@ pub fn apply_metadata_settings(state: &mut State, body: &str) {
 
 /// Fill the Detail and Seasons screens from `/api/v1/items/{id}/details`.
 pub fn apply_details(state: &mut State, body: &str) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
-        return;
-    };
+    state.details = parse_details(body);
+}
+
+/// Fill the streaming Home's synopsis and facts for item `id`, from the same endpoint.
+pub fn apply_preview(state: &mut State, id: String, body: &str) {
+    state
+        .previews
+        .insert(id, Some(parse_details(body).unwrap_or_default()));
+}
+
+fn parse_details(body: &str) -> Option<ItemDetails> {
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
     let has_tmdb = !value["tmdb_id"].is_null();
-    state.details = Some(ItemDetails {
+    Some(ItemDetails {
         has_tmdb,
         added_at: text_field(&value, "added_at"),
         quality_profile: text_field(&value, "quality_profile"),
@@ -563,7 +572,7 @@ pub fn apply_details(state: &mut State, body: &str) {
         status: text_field(&value, "status"),
         cast: credits(&value["cast"]),
         crew: credits(&value["crew"]),
-    });
+    })
 }
 
 /// Fill the Episode screen from `/api/v1/items/{id}/episode-details`.

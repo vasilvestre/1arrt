@@ -517,9 +517,10 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .child(story(
             &kit,
             "Media cards in a shelf",
-            components::shelf(
+            components::shelf::<State>(
                 &kit,
                 "Continue watching",
+                0.0,
                 vec![
                     components::media_card(
                         &kit,
@@ -554,6 +555,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             components::shelf_linked(
                 &kit,
                 "Movies",
+                "See all",
+                0.0,
                 vec![components::media_card(
                     &kit,
                     "Test Movie",
@@ -567,16 +570,80 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         ))
         .child(story(
             &kit,
+            "Wide cards in a full-bleed shelf, the first one open",
+            components::shelf::<State>(
+                &kit,
+                "Recently added",
+                tokens::PAGE_GUTTER,
+                vec![
+                    components::media_card_wide(
+                        &kit,
+                        "Test Movie",
+                        "Film · 2024 · 1080p",
+                        None,
+                        Some(components::Preview {
+                            facts: "2024 · 1 h 36 · Action",
+                            overview: "Open, as when the pointer rests on it: the facts and \
+                                       the synopsis slide out beside the picture.",
+                            clip: None,
+                            play: "Play",
+                        }),
+                        |_: &mut State| {},
+                        |_: &mut State| {},
+                        |_: &mut State, _, _: &mut rune::Tx| {},
+                    ),
+                    components::media_card_wide(
+                        &kit,
+                        "Test Show",
+                        "S1 E4 · Resume at 12:04",
+                        None,
+                        None,
+                        |_: &mut State| {},
+                        |_: &mut State| {},
+                        |_: &mut State, _, _: &mut rune::Tx| {},
+                    ),
+                ],
+            ),
+        ))
+        .child(story(
+            &kit,
             "Hero banner",
             components::hero_banner(
                 &kit,
-                "Test Movie",
-                "2024 · Action",
-                // A still from the film, which `scripts/gallery-web.sh` writes beside the page.
-                crate::catalog::backdrop::pixels("media/hero.jpg").as_ref(),
+                components::Hero {
+                    badge: "New",
+                    title: "Test Movie",
+                    logo: None,
+                    facts: "2024 · 1 h 36",
+                    genres: &["Action".to_string(), "Thriller".to_string()],
+                    overview: "A short synopsis, as TMDB writes it: two or three lines that say \
+                               what the film is about without giving the ending away.",
+                    // A still from the film, which `scripts/gallery-web.sh` writes beside the page.
+                    backdrop: crate::catalog::backdrop::pixels("media/hero.jpg").as_ref(),
+                    clip: None,
+                    at: 1,
+                    count: 5,
+                    play: "Play",
+                    info: "More info",
+                },
+                0.0,
                 |_: &mut State| {},
                 |_: &mut State| {},
+                |_: &mut State, _| {},
             ),
+        ))
+        .child(story(
+            &kit,
+            "Ambient wash behind Home (the hero's picture, shrunk and stretched)",
+            col()
+                .w_full()
+                .h(180.0)
+                .clip_rounded(12.0)
+                .child(components::ambient(
+                    &kit,
+                    crate::catalog::backdrop::pixels("media/hero.jpg").as_ref(),
+                    "media/hero.jpg",
+                )),
         ))
         .child(story(&kit, "Empty state", empty))
         .child(story(&kit, "Reload banner", banner))

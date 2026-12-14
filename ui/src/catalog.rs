@@ -34,53 +34,116 @@ impl Entry<'_> {
     }
 }
 
-/// The poster the server finds for `item`. Episodes of one series share it, so it is asked
-/// through the series' first episode and the series is looked up once.
-pub fn poster_of(items: &[LibraryItem], item: &LibraryItem) -> String {
-    let id = series_of(items, &item.id).map_or(&item.id, |series| &series.episodes[0].id);
-    format!("api/v1/items/{id}/poster")
+/// The pictures the server finds for a title through TMDB.
+#[derive(Clone, Copy)]
+pub enum Picture {
+    Poster,
+    /// The wide still behind a hero or on a landscape tile.
+    Backdrop,
+    /// The title treatment, a transparent PNG.
+    Logo,
 }
 
-/// The backdrop the server finds for `item`, for a hero banner. Same sharing rule as
-/// [`poster_of`].
-pub fn backdrop_of(items: &[LibraryItem], item: &LibraryItem) -> String {
+/// Where the server serves `item`'s `picture`. Episodes of one series share their series'
+/// pictures, so they are asked through its first episode and the series is looked up once.
+pub fn picture_of(items: &[LibraryItem], item: &LibraryItem, picture: Picture) -> String {
     let id = series_of(items, &item.id).map_or(&item.id, |series| &series.episodes[0].id);
-    format!("api/v1/items/{id}/backdrop")
+    let name = match picture {
+        Picture::Poster => "poster",
+        Picture::Backdrop => "backdrop",
+        Picture::Logo => "logo",
+    };
+    format!("api/v1/items/{id}/{name}")
+}
+
+/// Up to five titles for Home's rotating hero: what the viewer is watching, then what comes
+/// next, then the newest arrivals (`latest`, newest first), each title once. `pictured` keeps the ones that have a backdrop to show.
+pub fn heroes<'a>(
+    items: &'a [LibraryItem],
+    latest: &'a [LibraryItem],
+    pictured: impl Fn(&LibraryItem) -> bool,
+) -> Vec<&'a LibraryItem> {
+    let mut picked: Vec<&LibraryItem> = Vec::new();
+    let mut shows: Vec<String> = Vec::new();
+    let candidates = continue_watching(items)
+        .into_iter()
+        .chain(next_up(items))
+        .chain(latest)
+        .chain(items);
+    for item in candidates {
+        let show = item.series_name().unwrap_or_else(|| item.id.clone());
+        if picked.len() == 5 || shows.contains(&show) || !pictured(item) {
+            continue;
+        }
+        shows.push(show);
+        picked.push(item);
+    }
+    if picked.is_empty() {
+        picked.extend(items.first());
+    }
+    picked
 }
 
 pub mod backdrop {
-    //! Backdrops painted in the canvas, for the hero banner: text and a scrim sit on top of them,
-    //! which a `web_image` (a DOM layer above the canvas) cannot allow.
+    //! Pictures painted in the canvas, for the hero and the page behind it: text and a scrim
+    //! sit on them, which a `web_image` (a DOM layer above the canvas) cannot
+    //! allow.
     //!
-    //! A render cache, not app state: the view asks for a URL's pixels and this module keeps that
-    //! one picture loaded. Only one hero shows at a time, so only the last URL asked for is held.
+    //! A render cache, not app state: the view asks for a URL's pixels at a size and this module
+    //! keeps the last few loaded, enough for the heroes Home rotates through.
 
     use rune::{Image, ImageCache, Pixels, Waker};
     use std::cell::RefCell;
 
+    /// Pictures held at once: five heroes, each with its backdrop and logo, and some spare.
+    const HELD: usize = 16;
+
     thread_local! {
+        static WAKER: RefCell<Option<Waker>> = const { RefCell::new(None) };
         static IMAGES: RefCell<Option<ImageCache>> = const { RefCell::new(None) };
-        static SHOWN: RefCell<Option<(String, Image)>> = const { RefCell::new(None) };
+        static SHOWN: RefCell<Vec<(String, u32, Image)>> = const { RefCell::new(Vec::new()) };
     }
 
     /// Start the cache. Call from `AppSpec::setup`: the waker redraws when a picture arrives.
     pub fn setup(waker: Waker) {
+        WAKER.with(|w| *w.borrow_mut() = Some(waker.clone()));
         IMAGES.with(|images| *images.borrow_mut() = Some(ImageCache::new(waker)));
     }
 
-    /// The picture at `url`, pending (blank) until it arrives. `None` before [`setup`], as in
-    /// headless tests, where the hero keeps its placeholder.
+    /// The app's waker from [`setup`], for media that loads behind the view, such as a
+    /// tile's preview clip: handed to `Player::set_waker`, it redraws when the clip plays.
+    pub fn waker() -> Option<Waker> {
+        WAKER.with(|w| w.borrow().clone())
+    }
+
+    /// The picture at `url` decoded for a full-width hero, pending (blank) until it arrives.
+    /// `None` if it cannot load, and before [`setup`], as in headless tests, where the hero
+    /// keeps its placeholder.
     pub fn pixels(url: &str) -> Option<Pixels> {
+        // ponytail: 1280 pt at 2x covers a full-width hero on a large screen.
+        sized(url, 1280.0, 2.0)
+    }
+
+    fn sized(url: &str, width: f32, scale: f32) -> Option<Pixels> {
+        let size = (width * scale) as u32;
         IMAGES.with(|images| {
             let images = images.borrow();
             let images = images.as_ref()?;
             SHOWN.with(|shown| {
                 let mut shown = shown.borrow_mut();
-                if shown.as_ref().is_none_or(|(held, _)| held != url) {
-                    // ponytail: 1280 pt at 2x covers a full-width hero on a large screen.
-                    *shown = Some((url.to_string(), images.url(url, 1280.0, 2.0)));
+                let at = shown.iter().position(|(u, s, _)| u == url && *s == size);
+                let held = match at {
+                    Some(at) => shown.remove(at),
+                    None => (url.to_string(), size, images.url(url, width, scale)),
+                };
+                // A picture that cannot load is no picture: callers fall back to their own.
+                let pixels = held.2.error().is_none().then(|| held.2.pixels().clone());
+                // Most recent last; the oldest goes once more than `HELD` are asked for.
+                shown.push(held);
+                if shown.len() > HELD {
+                    shown.remove(0);
                 }
-                shown.as_ref().map(|(_, image)| image.pixels().clone())
+                pixels
             })
         })
     }
@@ -265,6 +328,32 @@ mod tests {
             resume_seconds: resume,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn heroes_lead_with_what_is_watched_then_show_each_title_once() {
+        let movie = |id: &str| LibraryItem {
+            id: id.into(),
+            kind: "Movie".into(),
+            title: id.into(),
+            path: format!("/movies/{id}.mkv"),
+            ..Default::default()
+        };
+        let library = vec![
+            episode("a1", 1, 1, false, 300.0),
+            movie("m1"),
+            movie("dark"),
+        ];
+        let latest = vec![episode("a2", 1, 2, false, 0.0), movie("dark"), movie("m1")];
+        let ids = |picked: Vec<&LibraryItem>| -> Vec<String> {
+            picked.iter().map(|i| i.id.clone()).collect()
+        };
+        // The show in progress leads; its newer episode does not repeat it; no backdrop, no hero.
+        assert_eq!(
+            ids(heroes(&library, &latest, |i| i.id != "dark")),
+            ["a1", "m1"]
+        );
+        assert_eq!(ids(heroes(&library, &latest, |_| false)), ["a1"]);
     }
 
     #[test]
