@@ -265,6 +265,18 @@ build_once() {
     local bindgen=(--target web --out-dir "$next" --out-name app)
     $dev || $names || bindgen+=(--remove-name-section)
     wasm-bindgen "${bindgen[@]}" "$artifact" || return 1
+    # Snippet modules keep the same path across builds (the crate hash does not move when the
+    # code does), so a browser or CDN that cached one under an older app.js keeps serving it and
+    # the import fails. A per-build query on each specifier makes every snippet URL change with
+    # the build. Snippets import nothing else, so one pass over app.js covers them all.
+    python3 - "$next/app.js" "$(date +%s)-$RANDOM" <<'PY' || return 1
+import re, sys
+path, v = sys.argv[1], sys.argv[2]
+src = open(path).read()
+out, n = re.subn(r"from '(\./snippets/[^']+)'", lambda m: f"from '{m.group(1)}?v={v}'", src)
+if n:
+    open(path, "w").write(out)
+PY
     if $opt; then
         local keep=()
         $names && keep=(-g)
