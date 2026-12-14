@@ -58,6 +58,11 @@ jobs:
       - name: Install ffmpeg
         # Media tests build fixtures with ffmpeg and skip when it is missing.
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install tear
+        # check.sh drives the tear host model. Pin the rev to the one in Cargo.toml.
+        env:
+          TEAR_REV: b318e38af33f6163912fbfc3d3c1602d575dc68f
+        run: cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_REV" tear-cli
       - run: ./check.sh
       - name: Save forge store
         # Same rule as the rust cache: branches restore, main and tags save. Skip the save
