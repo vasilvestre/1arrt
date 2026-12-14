@@ -177,7 +177,7 @@ pub(crate) async fn playback_stream(
 }
 
 /// `GET /api/v1/items/{id}/preview`: a short silent clip of the item, for the tile the
-/// pointer rests on. Cut once on first request (a third of the way in) and kept beside
+/// pointer rests on. Cut once on first request (early, so it spoils nothing) and kept beside
 /// the transcode dirs, then served with byte ranges like the file itself.
 pub(crate) async fn item_preview(
     State(s): State<AppState>,
@@ -191,7 +191,7 @@ pub(crate) async fn item_preview(
     // The id must name an item, which also keeps it a plain file name below.
     let (path, _) = item_path(pool, &id).await?;
     let out = crate::media::streaming::transcode_base()
-        .join("previews")
+        .join(crate::media::streaming::PREVIEW_DIR)
         .join(format!("{id}.mp4"));
     if !out.exists() {
         let _turn = ONE_CUT

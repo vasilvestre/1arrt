@@ -2,7 +2,9 @@
 //! whether a file is on disk.
 
 use crate::catalog::{self, Series};
-use crate::screens::detail::{back_button, mark_watched, play_buttons, poster};
+use crate::screens::detail::{back_button, banner, mark_watched, play_buttons, poster};
+use crate::screens::titles;
+use crate::theme::tokens;
 use crate::{EpisodeInfo, LibraryItem, SeasonInfo, State, components, format_time, i18n};
 use rune::{Cx, El, SurfaceFit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -58,7 +60,10 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             },
         ))
         .variant(ButtonVariant::Ghost)
-        .on_press(move |s: &mut State| mark_watched(s, &all, !all_watched))
+        .on_press({
+            let all = all.clone();
+            move |s: &mut State| mark_watched(s, &all, !all_watched)
+        })
         .build(kit),
     );
 
@@ -71,12 +76,16 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let mut header_col = col()
         .gap(4.0)
         .child(
-            text(series_title)
+            text(series_title.clone())
                 .font(TextStyle::new(28.0, 600.0).lh(36.0))
                 .color(kit.c.text_base)
                 .wrap(),
         )
-        .child(text(summary).font(kit.ty.body).color(kit.c.text_muted));
+        .child(
+            text(summary.clone())
+                .font(kit.ty.body)
+                .color(kit.c.text_muted),
+        );
     let mut labels: Vec<El> = state
         .details
         .as_ref()
@@ -107,18 +116,49 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .wrap(),
         );
     }
-    let header = col().grow(1.0).gap(20.0).child(header_col).child(actions);
-    let mut page = col()
-        .w_full()
-        .gap(24.0)
-        .child(back_button(state, kit))
-        .child(
-            row()
-                .w_full()
-                .gap(32.0)
-                .child(poster(kit, &series.name, state.poster(series.episodes[0])))
-                .child(header),
-        );
+    let streaming = titles::streaming(state);
+    let mut page = if streaming {
+        // The page's own episode, as opened: its pictures are the series', its clip its own.
+        let shown = state
+            .selected_item
+            .as_deref()
+            .and_then(|id| series.episodes.iter().find(|e| e.id == id))
+            .copied()
+            .unwrap_or(series.episodes[0]);
+        let play = series.next_up().unwrap_or(series.episodes[0]);
+        let facts = match series.next_up() {
+            Some(next) => format!("{summary} · {}", next.episode_label()),
+            None => summary,
+        };
+        col()
+            .w_full()
+            .gap(24.0)
+            .child(components::ambient(
+                kit,
+                state.wash(shown).as_ref(),
+                &shown.id,
+            ))
+            .child(
+                back_button(state, kit)
+                    .px(tokens::PAGE_GUTTER)
+                    .pt(tokens::SPACE_2),
+            )
+            .child(banner(state, kit, shown, &series_title, &facts, play, all))
+    } else {
+        let header = col().grow(1.0).gap(20.0).child(header_col).child(actions);
+        col()
+            .w_full()
+            .gap(24.0)
+            .child(back_button(state, kit))
+            .child(
+                row()
+                    .w_full()
+                    .gap(32.0)
+                    .child(poster(kit, &series.name, state.poster(series.episodes[0])))
+                    .child(header),
+            )
+    };
+    let gutter = if streaming { tokens::PAGE_GUTTER } else { 0.0 };
 
     let mut seasons = series.seasons();
     for season in &state.series_episodes {
@@ -128,11 +168,13 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     }
     seasons.sort_unstable();
     if state.series_episodes.is_empty() && state.caps.tmdb {
-        page = page.child(loading_seasons(kit));
-        return page;
+        return page.child(loading_seasons(kit).px(gutter));
     }
     for season in seasons {
-        page = page.child(season_block(state, kit, &series, season));
+        page = page.child(season_block(state, kit, &series, season).px(gutter));
+    }
+    if streaming {
+        page = page.child(el().h(tokens::SPACE_4 * 2.0));
     }
     page
 }
@@ -369,13 +411,13 @@ fn tmdb_episode_row(
                 .role("button")
                 .label(format!("Details for {title}"))
                 .on_press(move |s: &mut State| {
-                    crate::screens::home::open_episode(s, detail_id.clone())
+                    crate::screens::titles::open_episode(s, detail_id.clone())
                 })
                 .child(
                     Button::new(i18n::t(lang, "Details"))
                         .variant(ButtonVariant::Ghost)
                         .on_press(move |s: &mut State| {
-                            crate::screens::home::open_episode(s, details_id.clone())
+                            crate::screens::titles::open_episode(s, details_id.clone())
                         })
                         .build(kit),
                 )
@@ -431,7 +473,7 @@ fn disk_only_row(state: &State, kit: &Kit, episode: &LibraryItem) -> El {
         .items_center()
         .role("button")
         .label(format!("Details for {}", episode.episode_label()))
-        .on_press(move |s: &mut State| crate::screens::home::open_episode(s, detail_id.clone()))
+        .on_press(move |s: &mut State| crate::screens::titles::open_episode(s, detail_id.clone()))
         .child(
             text(
                 episode
@@ -467,7 +509,7 @@ fn disk_only_row(state: &State, kit: &Kit, episode: &LibraryItem) -> El {
             Button::new(i18n::t(lang, "Details"))
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |s: &mut State| {
-                    crate::screens::home::open_episode(s, details_id.clone())
+                    crate::screens::titles::open_episode(s, details_id.clone())
                 })
                 .build(kit),
         )

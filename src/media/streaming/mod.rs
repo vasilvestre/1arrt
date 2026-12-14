@@ -926,8 +926,9 @@ pub fn transcode_base() -> PathBuf {
 }
 
 /// Remove every leftover work dir under `base`, leaving the base itself and the
-/// `subtitles` and `previews` dirs. Converted WebVTT files and preview clips survive a
-/// restart; subtitles re-check the source mtime when read.
+/// `subtitles` and [`PREVIEW_DIR`] dirs. Converted WebVTT files and preview clips survive a
+/// restart; subtitles re-check the source mtime when read. Clips cut under an older
+/// [`PREVIEW_DIR`] name go, so a change of cut replaces them.
 pub fn cleanup_stale_dirs(base: PathBuf) {
     let Ok(entries) = std::fs::read_dir(&base) else {
         return;
@@ -936,7 +937,7 @@ pub fn cleanup_stale_dirs(base: PathBuf) {
         let path = entry.path();
         let keep = path
             .file_name()
-            .is_some_and(|name| name == "subtitles" || name == "previews");
+            .is_some_and(|name| name == "subtitles" || name == PREVIEW_DIR);
         if path.is_dir() && !keep {
             let _ = std::fs::remove_dir_all(&path);
         }
@@ -946,12 +947,17 @@ pub fn cleanup_stale_dirs(base: PathBuf) {
 /// Length of a hover preview clip, in seconds.
 pub const PREVIEW_SECONDS: f64 = 20.0;
 
-/// Where `input`'s preview clip starts: a third of the way in, past the opening credits.
+/// The dir under the transcode base that keeps preview clips. Name it after the cut, so a
+/// new cut ([`preview_start`], the quality) drops the old clips at the next start.
+pub const PREVIEW_DIR: &str = "previews-720p-early";
+
+/// Where `input`'s preview clip starts: a tenth of the way in, past most cold opens and
+/// opening credits but before the story turns, so a preview spoils nothing.
 pub fn preview_start(duration: Option<f64>) -> f64 {
-    duration.map_or(0.0, |d| (d / 3.0).max(0.0))
+    duration.map_or(0.0, |d| (d / 10.0).max(0.0))
 }
 
-/// Cut `input`'s hover preview into `out`: [`PREVIEW_SECONDS`] from `start`, 360p H.264
+/// Cut `input`'s hover preview into `out`: [`PREVIEW_SECONDS`] from `start`, 720p H.264
 /// with the detected encoder, no audio, `faststart` so a browser plays it while it loads.
 /// Writes a sibling temp file and renames it, so a reader never sees half a clip.
 pub fn cut_preview(input: &str, out: &Path, start: f64) -> Result<(), Error> {
@@ -964,7 +970,8 @@ pub fn cut_preview(input: &str, out: &Path, start: f64) -> Result<(), Error> {
         .args(["-i", input, "-t", &PREVIEW_SECONDS.to_string()])
         .args(["-map", "0:v:0", "-an", "-sn", "-c:v"])
         .arg(&encoder.name)
-        .args(encoder.video_args(Quality::P360, Speed::Fast))
+        // 720p: sharp across the hero, and the browser still holds 60 fps while it plays.
+        .args(encoder.video_args(Quality::P720, Speed::Fast))
         .args(["-movflags", "+faststart", "-f", "mp4"])
         .arg(&tmp)
         .stdin(Stdio::null())
@@ -1942,8 +1949,8 @@ mod preview_tests {
     use super::preview_start;
 
     #[test]
-    fn a_preview_starts_a_third_in_or_at_zero_without_a_length() {
-        assert_eq!(preview_start(Some(5400.0)), 1800.0);
+    fn a_preview_starts_a_tenth_in_or_at_zero_without_a_length() {
+        assert_eq!(preview_start(Some(5400.0)), 540.0);
         assert_eq!(preview_start(None), 0.0);
     }
 }

@@ -1,3 +1,5 @@
+use crate::screens::titles;
+use crate::theme::tokens;
 use crate::{Credit, LibraryItem, State, components, format_time, i18n};
 use rune::{Cx, El, SurfaceFit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -65,6 +67,69 @@ pub fn play_buttons(state: &State, kit: &Kit, item: &LibraryItem) -> El {
         );
     }
     buttons
+}
+
+/// A title's page head in the streaming layout: the hero banner of `item` (backdrop, then its
+/// clip; logo, genres and synopsis) playing `play`, its second pill marking `ids` watched, or
+/// unwatched once they all are.
+pub fn banner(
+    state: &State,
+    kit: &Kit,
+    item: &LibraryItem,
+    title: &str,
+    facts: &str,
+    play: &LibraryItem,
+    ids: Vec<String>,
+) -> El {
+    let lang = state.lang;
+    let details = state.details.as_ref();
+    let overview = details.and_then(|d| d.overview.clone()).unwrap_or_default();
+    let genres = details.map(|d| d.genres.clone()).unwrap_or_default();
+    let backdrop = state.backdrop(item);
+    let logo = state.logo(item);
+    let play_label = if play.in_progress() {
+        i18n::t(lang, "Resume at {t}").replace("{t}", &format_time(play.resume_seconds))
+    } else {
+        i18n::t(lang, "Play")
+    };
+    let watched = state
+        .library
+        .iter()
+        .filter(|item| ids.contains(&item.id))
+        .all(|item| item.watched);
+    let toggle = match (ids.len() > 1, watched) {
+        (true, true) => "Mark all unwatched",
+        (true, false) => "Mark all watched",
+        (false, true) => "Mark unwatched",
+        (false, false) => "Mark watched",
+    };
+    let info = format!(
+        "{}  {}",
+        if watched { "↺" } else { "✓" },
+        i18n::t(lang, toggle)
+    );
+    let play_id = play.id.clone();
+    components::hero_banner(
+        kit,
+        components::Hero {
+            badge: "",
+            title,
+            logo: logo.as_ref(),
+            facts,
+            genres: &genres,
+            overview: &overview,
+            backdrop: backdrop.as_ref(),
+            clip: titles::hero_clip(state, item),
+            at: 0,
+            count: 1,
+            play: &play_label,
+            info: &info,
+        },
+        tokens::PAGE_GUTTER,
+        move |s: &mut State| crate::screens::player::open(s, play_id.clone()),
+        move |s: &mut State| mark_watched(s, &ids, !watched),
+        |_: &mut State, _| {},
+    )
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
@@ -148,31 +213,10 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         ));
     }
 
-    let mut info = col().grow(1.0).gap(20.0).child(
-        text(
-            details
-                .and_then(|d| d.title.clone())
-                .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| item.title.clone()),
-        )
-        .font(TextStyle::new(28.0, 600.0).lh(36.0))
-        .color(kit.c.text_base)
-        .wrap(),
-    );
-    if let Some(tagline) = details
-        .and_then(|d| d.tagline.as_deref())
-        .filter(|tagline| !tagline.is_empty())
-    {
-        info = info.child(
-            text(tagline.to_string())
-                .font(kit.ty.body)
-                .color(kit.c.text_faint)
-                .wrap(),
-        );
-    }
-    info = info.child(facts);
-
+    let streaming = titles::streaming(state);
+    // The banner shows the genres itself.
     let mut labels: Vec<El> = details
+        .filter(|_| !streaming)
         .map(|d| {
             d.genres
                 .iter()
@@ -198,55 +242,138 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     if details.and_then(|d| d.monitored) == Some(false) {
         labels.push(components::chip(kit, i18n::t(lang, "Not monitored")));
     }
-    if !labels.is_empty() {
-        info = info.child(row().flex_wrap().gap(8.0).children(labels));
-    }
-
-    // The synopsis is the slowest thing on the page: hold its place instead of shifting.
-    if details.is_none() && state.caps.tmdb {
-        info = info.child(components::skeleton_lines(kit, 3));
-    }
-    if let Some(overview) = details
-        .and_then(|d| d.overview.as_deref())
-        .filter(|overview| !overview.is_empty())
-    {
-        info = info.child(
-            text(overview.to_string())
-                .font(kit.ty.body)
-                .color(kit.c.text_muted)
-                .wrap(),
+    let page = if streaming {
+        let title = details
+            .and_then(|d| d.title.clone())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| item.title.clone());
+        let tagline = details.and_then(|d| d.tagline.clone()).unwrap_or_default();
+        let mut under = col()
+            .w_full()
+            .gap(16.0)
+            .px(tokens::PAGE_GUTTER)
+            .child(facts);
+        if !labels.is_empty() {
+            under = under.child(row().flex_wrap().gap(8.0).children(labels));
+        }
+        // The banner plays or resumes; starting over stays a click away.
+        if item.in_progress() {
+            let id = item.id.clone();
+            under = under.child(
+                row().child(
+                    Button::new(crate::i18n::t(lang, "Play from start"))
+                        .variant(ButtonVariant::Outline)
+                        .on_press(move |s: &mut State| {
+                            crate::screens::player::open_from_start(s, id.clone())
+                        })
+                        .build(kit),
+                ),
+            );
+        }
+        col()
+            .w_full()
+            .gap(24.0)
+            .child(components::ambient(
+                kit,
+                state.wash(item).as_ref(),
+                &item.id,
+            ))
+            .child(
+                back_button(state, kit)
+                    .px(tokens::PAGE_GUTTER)
+                    .pt(tokens::SPACE_2),
+            )
+            .child(banner(
+                state,
+                kit,
+                item,
+                &title,
+                &tagline,
+                item,
+                vec![item.id.clone()],
+            ))
+            .child(under)
+    } else {
+        let mut info = col().grow(1.0).gap(20.0).child(
+            text(
+                details
+                    .and_then(|d| d.title.clone())
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| item.title.clone()),
+            )
+            .font(TextStyle::new(28.0, 600.0).lh(36.0))
+            .color(kit.c.text_base)
+            .wrap(),
         );
-    }
-    info = info.child(play_buttons(state, kit, item).child(toggle_watched));
+        if let Some(tagline) = details
+            .and_then(|d| d.tagline.as_deref())
+            .filter(|tagline| !tagline.is_empty())
+        {
+            info = info.child(
+                text(tagline.to_string())
+                    .font(kit.ty.body)
+                    .color(kit.c.text_faint)
+                    .wrap(),
+            );
+        }
+        info = info.child(facts);
 
-    let mut page = col()
-        .w_full()
-        .gap(24.0)
-        .child(back_button(state, kit))
-        .child(
-            row()
-                .w_full()
-                .gap(32.0)
-                .child(poster(kit, &item.title, state.poster(item)))
-                .child(info),
-        );
+        if !labels.is_empty() {
+            info = info.child(row().flex_wrap().gap(8.0).children(labels));
+        }
+
+        // The synopsis is the slowest thing on the page: hold its place instead of shifting.
+        if details.is_none() && state.caps.tmdb {
+            info = info.child(components::skeleton_lines(kit, 3));
+        }
+        if let Some(overview) = details
+            .and_then(|d| d.overview.as_deref())
+            .filter(|overview| !overview.is_empty())
+        {
+            info = info.child(
+                text(overview.to_string())
+                    .font(kit.ty.body)
+                    .color(kit.c.text_muted)
+                    .wrap(),
+            );
+        }
+        info = info.child(play_buttons(state, kit, item).child(toggle_watched));
+
+        col()
+            .w_full()
+            .gap(24.0)
+            .child(back_button(state, kit))
+            .child(
+                row()
+                    .w_full()
+                    .gap(32.0)
+                    .child(poster(kit, &item.title, state.poster(item)))
+                    .child(info),
+            )
+    };
+    let gutter = if streaming { tokens::PAGE_GUTTER } else { 0.0 };
+    let mut rest = col().w_full().gap(24.0).px(gutter);
 
     if let Some(credits) = details.filter(|d| !d.cast.is_empty()) {
-        page = page.child(people_section(kit, &i18n::t(lang, "Cast"), &credits.cast));
+        rest = rest.child(people_section(kit, &i18n::t(lang, "Cast"), &credits.cast));
     }
     if let Some(credits) = details.filter(|d| !d.crew.is_empty()) {
-        page = page.child(people_section(kit, &i18n::t(lang, "Crew"), &credits.crew));
+        rest = rest.child(people_section(kit, &i18n::t(lang, "Crew"), &credits.crew));
     }
-    page = page.child(super::subtitle_panel::panel(state, kit, &item.id));
+    rest = rest.child(super::subtitle_panel::panel(state, kit, &item.id));
     if state.caps.arr {
-        page = page.child(manage_section(kit, item, lang));
+        rest = rest.child(manage_section(kit, item, lang));
     }
-    page.child(
+    rest = rest.child(
         text(item.path.clone())
             .font(kit.ty.text_xsmall)
             .color(kit.c.text_faint)
             .truncate(),
-    )
+    );
+    if streaming {
+        rest = rest.pb(tokens::SPACE_4 * 2.0);
+    }
+    page.child(rest)
 }
 
 /// "1 h 52 min" for 112, "52 min" below an hour.

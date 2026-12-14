@@ -1,7 +1,8 @@
 use crate::catalog::{self, Entry};
-use crate::screens::home::entry_card;
+use crate::screens::titles::{self, entry_card};
+use crate::theme::tokens;
 use crate::{MetadataRow, State, components, i18n};
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Cx, El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 use std::time::Duration;
 
@@ -14,22 +15,6 @@ fn clear_query(state: &mut State) {
     state.library_query.anchor = 0;
     state.library_query.focus = 0;
     state.remote_dirty = true;
-}
-
-/// Add or remove an item from the bulk selection. Selecting a series card selects
-/// every episode of it.
-pub fn toggle_selection(state: &mut State, id: &str) {
-    let ids: Vec<String> = match catalog::series_of(&state.library, id) {
-        Some(series) => series.episodes.iter().map(|e| e.id.clone()).collect(),
-        None => vec![id.to_string()],
-    };
-    if state.selected_items.iter().any(|selected| selected == id) {
-        state
-            .selected_items
-            .retain(|selected| !ids.contains(selected));
-    } else {
-        state.selected_items.extend(ids);
-    }
 }
 
 /// The grid shape, drawn before the posters land, so the page keeps its proportions.
@@ -87,13 +72,11 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             .on_press(move |s: &mut State| s.library_filter = filter.clone())
             .build(kit)
     });
-    let mut toolbar = row()
-        .w_full()
-        .flex_wrap()
-        .gap(8.0)
-        .items_center()
-        .child(search)
-        .children(chips);
+    let mut toolbar = row().w_full().flex_wrap().gap(8.0).items_center();
+    // In the streaming layout the top bar holds the search and the kinds.
+    if !titles::streaming(state) {
+        toolbar = toolbar.child(search).children(chips);
+    }
     if !query.trim().is_empty() {
         toolbar = toolbar.child(
             Button::new(i18n::t(state.lang, "Clear"))
@@ -102,8 +85,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
                 .build(kit),
         );
     }
-    // Monitor modes belong to the *arr pipeline; a media-only build has nothing to bulk edit.
-    if state.caps.arr {
+    // Monitor modes belong to the *arr pipeline; a media-only build has nothing to bulk edit,
+    // and the streaming layout is for watching: bulk edits stay in Manage.
+    if state.caps.arr && !titles::streaming(state) {
         toolbar = toolbar.child(
             Button::new(i18n::t(
                 state.lang,
@@ -122,6 +106,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         );
     }
 
+    if titles::browsing(state) {
+        return browse(state, kit, &entries);
+    }
     let mut body = col().w_full().gap(24.0).child(toolbar);
     // Nothing is known yet on the first paint, so a count of zero would be a lie.
     if state.library_loaded {
@@ -176,6 +163,52 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         Some(remote) => body.child(remote),
         None => body,
     }
+}
+
+/// The streaming Library: the kind's rotating hero over its ambient wash (the kind and the
+/// search are picked in the top bar), then one row of wide tiles per decade, newest first, so
+/// every title has a place.
+fn browse(state: &State, kit: &Kit, entries: &[Entry]) -> El {
+    let gutter = tokens::PAGE_GUTTER;
+    let page = col().w_full().gap(24.0);
+    let page = match titles::showcase(state, kit) {
+        Some((ambient, hero)) => page.child(ambient).child(hero),
+        None => page,
+    };
+    if entries.is_empty() {
+        return page.child(col().w_full().px(gutter).child(components::empty_state(
+            kit,
+            i18n::t(state.lang, "Nothing found"),
+            i18n::t(state.lang, "No title matches this search and filter."),
+        )));
+    }
+    let mut decades: Vec<(Option<i32>, Vec<&Entry>)> = Vec::new();
+    for entry in entries {
+        let decade = entry.first().year.filter(|y| *y > 0).map(|y| y / 10 * 10);
+        match decades.iter_mut().find(|(d, _)| *d == decade) {
+            Some((_, row)) => row.push(entry),
+            None => decades.push((decade, vec![entry])),
+        }
+    }
+    // Newest decade first; titles without a year last.
+    decades.sort_by_key(|(decade, _)| std::cmp::Reverse(decade.unwrap_or(i32::MIN)));
+    let count = decades.len();
+    let stagger = rune::Stagger::new(0.06);
+    let rows = decades.into_iter().enumerate().map(|(i, (decade, row))| {
+        let title = match decade {
+            Some(decade) => i18n::t(state.lang, "The {n}s").replace("{n}", &decade.to_string()),
+            None => i18n::t(state.lang, "Other"),
+        };
+        let cards = row
+            .into_iter()
+            .map(|entry| titles::entry_tile(state, kit, &title, entry, false, true))
+            .collect();
+        components::shelf::<State>(kit, &title, gutter, cards)
+            .transition(rune::Transition::offset(0.0, 18.0).combined(rune::Transition::opacity()))
+            .enter_delay(stagger.delay(i, count))
+    });
+    // Room under the last row, which a full-bleed page has no padding to give.
+    page.children(rows).child(el().h(tokens::SPACE_4 * 2.0))
 }
 
 /// How long typing must pause before the Library search also asks TMDB.
