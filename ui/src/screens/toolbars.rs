@@ -88,8 +88,13 @@ pub fn watch(kit: &Kit, state: &State, layer: &mut Vec<El>) -> El {
         .label("Watch toolbar")
         .h(WATCH_BAR_H)
         .px(tokens::PAGE_GUTTER);
-    // No band, no shade: the page, and its wash, show through.
-    bar
+    // At the top of the page the bar has no band: the page, and its wash, show through. Once
+    // the page scrolls under it, a band keeps its words off the content.
+    if state.page_y > 0.0 {
+        bar.fill(kit.c.bg_base.alpha(0.92))
+    } else {
+        bar
+    }
 }
 
 /// Height of the Watch bar, which floats over the top of the page.

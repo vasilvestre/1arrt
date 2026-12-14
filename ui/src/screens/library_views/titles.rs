@@ -249,8 +249,10 @@ pub fn page_scrolled(at: rune::ScrollPos) {
 /// while the page redraws under a scroll, 20 to 50 ms a frame on an integrated GPU, so a
 /// scroll with a clip playing stutters. They play again once the page rests, the hero's only
 /// while it is mostly in view.
-pub fn poll_clips(state: &mut State, clock: f64, tx: &mut rune::Tx) {
+/// Whether the page left its top or came back to it, which the Watch bar shows.
+pub fn poll_clips(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     let y = PAGE_Y.get();
+    let crossed = (y > 0.0) != (state.page_y > 0.0);
     if y != state.page_y {
         state.page_y = y;
         state.page_moved_at = clock;
@@ -271,6 +273,7 @@ pub fn poll_clips(state: &mut State, clock: f64, tx: &mut rune::Tx) {
             _ => {}
         }
     }
+    crossed
 }
 
 /// Turn the hero `way` titles along, its clock and clip starting over.

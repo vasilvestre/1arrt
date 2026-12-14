@@ -160,18 +160,19 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     };
     let gutter = if streaming { tokens::PAGE_GUTTER } else { 0.0 };
 
-    let mut seasons = series.seasons();
-    for season in &state.series_episodes {
-        if !seasons.contains(&season.season_number) {
-            seasons.push(season.season_number);
-        }
-    }
-    seasons.sort_unstable();
+    let seasons = season_numbers(state, &series);
     if state.series_episodes.is_empty() && state.caps.tmdb {
         return page.child(loading_seasons(kit).px(gutter));
     }
-    for season in seasons {
-        page = page.child(season_block(state, kit, &series, season).px(gutter));
+    if seasons.len() > 1 {
+        // One season at a time: twenty seasons would otherwise be a long scroll, and every
+        // card of every season built on each frame.
+        let shown = shown_season(state, &series, &seasons);
+        page = page
+            .child(season_tabs(state, kit, &seasons, shown, gutter))
+            .child(season_block(state, kit, &series, shown, false).px(gutter));
+    } else if let Some(&season) = seasons.first() {
+        page = page.child(season_block(state, kit, &series, season, true).px(gutter));
     }
     if streaming {
         page = page.child(el().h(tokens::SPACE_4 * 2.0));
@@ -239,13 +240,132 @@ fn loading_seasons(kit: &Kit) -> El {
     list
 }
 
-fn season_block(state: &State, kit: &Kit, series: &Series, season: i64) -> El {
+/// Every season of the series: those on disk and those TMDB lists, in order.
+fn season_numbers(state: &State, series: &Series) -> Vec<i64> {
+    let mut seasons = series.seasons();
+    for season in &state.series_episodes {
+        if !seasons.contains(&season.season_number) {
+            seasons.push(season.season_number);
+        }
+    }
+    seasons.sort_unstable();
+    seasons
+}
+
+const SEASON_TABS: &str = "seasons";
+const SEASON_TABS_SCROLLER: &str = "carousel-seasons";
+
+/// Once the open series' seasons are known, slide its tab row to the season shown, which
+/// may be season 23 of 29. It runs once per series: the pick is then recorded.
+pub fn poll(state: &mut State, tx: &mut rune::Tx) -> bool {
+    if state.screen != crate::Screen::Seasons
+        || (state.series_episodes.is_empty() && state.caps.tmdb)
+    {
+        return false;
+    }
+    let Some(id) = state.selected_item.clone() else {
+        return false;
+    };
+    if state.season_tab.as_ref().is_some_and(|(at, _)| *at == id) {
+        return false;
+    }
+    let Some(series) = catalog::series_of(&state.library, &id) else {
+        return false;
+    };
+    let seasons = season_numbers(state, &series);
+    if seasons.len() < 2 {
+        return false;
+    }
+    let shown = shown_season(state, &series, &seasons);
+    state.season_tab = Some((id, shown));
+    // Reveal two tabs past it, so the shown one clears the row's faded edge.
+    let at = seasons.iter().position(|s| *s == shown).unwrap_or(0);
+    let past = seasons[(at + 2).min(seasons.len() - 1)];
+    tx.scroll_into_view_in(SEASON_TABS_SCROLLER, season_tab_key(past));
+    true
+}
+
+fn season_tab_key(season: i64) -> String {
+    format!("season-tab-{season}")
+}
+
+/// The season the open series shows: the one picked last, else the one holding the next
+/// episode to watch, else the first that is not specials.
+fn shown_season(state: &State, series: &Series, seasons: &[i64]) -> i64 {
+    let picked = state
+        .season_tab
+        .as_ref()
+        .filter(|(id, _)| state.selected_item.as_deref() == Some(id.as_str()))
+        .map(|(_, season)| *season);
+    picked
+        .or_else(|| series.next_up().map(LibraryItem::season_number))
+        .filter(|season| seasons.contains(season))
+        .or_else(|| seasons.iter().copied().find(|s| *s > 0))
+        .unwrap_or(seasons[0])
+}
+
+/// A season's name: TMDB's own when it has one, else "Season N".
+fn season_name(state: &State, season: i64) -> String {
+    match season_info(state, season).and_then(|i| i.name.as_deref()) {
+        Some(name) if !generic_season_name(name, season) => name.to_string(),
+        _ => i18n::t(state.lang, "Season {n}").replace("{n}", &season.to_string()),
+    }
+}
+
+/// The seasons as words in a row, like the links of the top bar: the shown one bright and
+/// underlined, the others dimmer.
+/// They slide sideways in one row, paged by the margin arrows, however many seasons there are.
+fn season_tabs(state: &State, kit: &Kit, seasons: &[i64], shown: i64, gutter: f32) -> El {
+    let mut tabs = Vec::with_capacity(seasons.len());
+    for &season in seasons {
+        let active = season == shown;
+        let id = state.selected_item.clone().unwrap_or_default();
+        let mut word = text(season_name(state, season)).font(if active {
+            kit.ty.body_medium
+        } else {
+            kit.ty.body
+        });
+        word = if active {
+            word.color(kit.c.text_base)
+        } else {
+            word.color(kit.c.text_base.alpha(0.6))
+        };
+        tabs.push(
+            col()
+                .key(season_tab_key(season))
+                .gap(6.0)
+                .px(6.0)
+                .role("tab")
+                .label(season_name(state, season))
+                .cursor(rune::Cursor::Pointer)
+                .hover_scale(1.04)
+                .on_press(move |s: &mut State| s.season_tab = Some((id.clone(), season)))
+                .child(word)
+                .child(el().w_full().h(2.0).radius(1.0).fill(if active {
+                    kit.c.bg_accent
+                } else {
+                    rune::Color::TRANSPARENT
+                })),
+        );
+    }
+    components::carousel::<State>(SEASON_TABS, gutter, tabs).role("tablist")
+}
+
+fn season_block(state: &State, kit: &Kit, series: &Series, season: i64, titled: bool) -> El {
     let info = season_info(state, season);
+    let cards = titles::streaming(state);
     let mut rows: Vec<El> = Vec::new();
 
     if let Some(info) = info {
         for episode in &info.episodes {
-            rows.push(tmdb_episode_row(state, kit, series, season, episode));
+            rows.push(if cards {
+                let file = series.episodes.iter().copied().find(|item| {
+                    item.season_number() == season && item.episode == Some(episode.episode_number)
+                });
+                episode_tile(state, kit, series, season, Some(episode), file)
+            } else {
+                tmdb_episode_row(state, kit, series, season, episode)
+            });
         }
     }
     // Episodes found on disk that TMDB did not list, so a file never disappears from the page.
@@ -260,31 +380,36 @@ fn season_block(state: &State, kit: &Kit, series: &Series, season: i64) -> El {
                 .any(|e| e.episode_number == episode.episode.unwrap_or(-1))
         });
         if !known {
-            rows.push(disk_only_row(state, kit, episode));
+            rows.push(if cards {
+                episode_tile(state, kit, series, season, None, Some(episode))
+            } else {
+                disk_only_row(state, kit, episode)
+            });
         }
     }
 
-    let mut list = col()
-        .w_full()
-        .radius(kit.radius.lg)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_muted);
-    for (index, row_el) in rows.into_iter().enumerate() {
-        if index > 0 {
-            list = list.child(components::divider(kit));
+    let list = if cards {
+        row().w_full().flex_wrap().gap(24.0).children(rows)
+    } else {
+        let mut list = col()
+            .w_full()
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_01)
+            .border(1.0, kit.c.border_muted);
+        for (index, row_el) in rows.into_iter().enumerate() {
+            if index > 0 {
+                list = list.child(components::divider(kit));
+            }
+            list = list.child(row_el);
         }
-        list = list.child(row_el);
-    }
+        list
+    };
 
     let lang = state.lang;
-    let title_text = match info.and_then(|i| i.name.as_deref()) {
-        Some(name) if !generic_season_name(name, season) => name.to_string(),
-        _ => i18n::t(lang, "Season {n}").replace("{n}", &season.to_string()),
-    };
-    let mut title = row()
-        .gap(8.0)
-        .items_center()
-        .child(components::section_title(kit, &title_text));
+    let mut title = row().gap(8.0).items_center();
+    if titled {
+        title = title.child(components::section_title(kit, season_name(state, season)));
+    }
     let missing = info
         .map(|i| i.episodes.iter().filter(|e| !e.on_disk).count())
         .unwrap_or(0);
@@ -314,24 +439,13 @@ fn season_block(state: &State, kit: &Kit, series: &Series, season: i64) -> El {
     block.child(list)
 }
 
-/// An episode as TMDB describes it, played when a file exists and requestable otherwise.
-fn tmdb_episode_row(
-    state: &State,
-    kit: &Kit,
-    series: &Series,
-    season: i64,
+/// One line of facts on an episode: when it aired, how long and how liked it is, its file's
+/// size, then where the viewer stands with it.
+fn episode_meta(
+    lang: i18n::Lang,
     episode: &EpisodeInfo,
-) -> El {
-    let file = series.episodes.iter().find(|item| {
-        item.season_number() == season && item.episode == Some(episode.episode_number)
-    });
-    let lang = state.lang;
-    let title = if episode.name.is_empty() {
-        i18n::t(lang, "Episode {n}").replace("{n}", &episode.episode_number.to_string())
-    } else {
-        episode.name.clone()
-    };
-
+    file: Option<&LibraryItem>,
+) -> Vec<String> {
     let mut meta: Vec<String> = Vec::new();
     if let Some(date) = &episode.air_date {
         meta.push(crate::date_label(date));
@@ -352,6 +466,122 @@ fn tmdb_episode_row(
         Some(_) => {}
         None => meta.push(i18n::t(lang, "No file yet")),
     }
+    meta
+}
+
+/// An episode as a large card, for the streaming layout: pressing it plays the file; under
+/// it, Details and the watched toggle, or Request when there is no file yet.
+fn episode_tile(
+    state: &State,
+    kit: &Kit,
+    series: &Series,
+    season: i64,
+    info: Option<&EpisodeInfo>,
+    file: Option<&LibraryItem>,
+) -> El {
+    let lang = state.lang;
+    let number = info
+        .map(|e| e.episode_number)
+        .or_else(|| file.and_then(|f| f.episode))
+        .unwrap_or(0);
+    let title = match (info, file) {
+        (Some(e), _) if !e.name.is_empty() => e.name.clone(),
+        (None, Some(f)) => f.episode_title().to_string(),
+        _ => i18n::t(lang, "Episode {n}").replace("{n}", &number.to_string()),
+    };
+    let meta = match info {
+        Some(e) => episode_meta(lang, e, file),
+        None => vec![file.map_or_else(String::new, |f| {
+            if f.watched {
+                i18n::t(lang, "Watched")
+            } else {
+                f.size_label()
+            }
+        })],
+    }
+    .join(" · ");
+    let overview = info.and_then(|e| e.overview.clone()).unwrap_or_default();
+    let runtime = info.and_then(|e| e.runtime_minutes).filter(|m| *m > 0);
+    let progress = file
+        .filter(|f| f.in_progress())
+        .zip(runtime)
+        .map(|(f, minutes)| (f.resume_seconds / (f64::from(minutes) * 60.0)) as f32);
+    let card = components::EpisodeCard {
+        number,
+        title: &title,
+        meta: &meta,
+        overview: &overview,
+        still: info.and_then(|e| e.still_url.as_deref()),
+        progress,
+        playable: file.is_some(),
+    };
+    let Some(file) = file else {
+        let request = request_button(
+            kit,
+            state,
+            &series.name,
+            season,
+            Some(number),
+            &i18n::t(lang, "Request"),
+        );
+        return components::episode_card(kit, card, |_: &mut State| {}, row().child(request));
+    };
+    let (play_id, details_id, ids, watched) = (
+        file.id.clone(),
+        file.id.clone(),
+        vec![file.id.clone()],
+        file.watched,
+    );
+    let actions = row()
+        .gap(4.0)
+        .child(
+            Button::new(i18n::t(lang, "Details"))
+                .variant(ButtonVariant::GhostMuted)
+                .on_press(move |s: &mut State| {
+                    crate::screens::titles::open_episode(s, details_id.clone())
+                })
+                .build(kit),
+        )
+        .child(
+            Button::new(i18n::t(
+                lang,
+                if watched {
+                    "Mark unwatched"
+                } else {
+                    "Mark watched"
+                },
+            ))
+            .variant(ButtonVariant::GhostMuted)
+            .on_press(move |s: &mut State| mark_watched(s, &ids, !watched))
+            .build(kit),
+        );
+    components::episode_card(
+        kit,
+        card,
+        move |s: &mut State| crate::screens::player::open(s, play_id.clone()),
+        actions,
+    )
+}
+
+/// An episode as TMDB describes it, played when a file exists and requestable otherwise.
+fn tmdb_episode_row(
+    state: &State,
+    kit: &Kit,
+    series: &Series,
+    season: i64,
+    episode: &EpisodeInfo,
+) -> El {
+    let file = series.episodes.iter().find(|item| {
+        item.season_number() == season && item.episode == Some(episode.episode_number)
+    });
+    let lang = state.lang;
+    let title = if episode.name.is_empty() {
+        i18n::t(lang, "Episode {n}").replace("{n}", &episode.episode_number.to_string())
+    } else {
+        episode.name.clone()
+    };
+
+    let meta = episode_meta(lang, episode, file.copied());
 
     let mut body = col().grow(1.0).min_w(0.0).gap(2.0).child(
         text(title.clone())
