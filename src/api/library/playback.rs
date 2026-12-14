@@ -84,10 +84,17 @@ async fn preferred_audio_language(pool: &SqlitePool) -> String {
     .unwrap_or_default()
 }
 
-async fn resume_state(state: &AppState, id: &str) -> (f64, bool) {
+async fn resume_state(
+    state: &AppState,
+    id: &str,
+    guest: Option<&crate::guest::GuestContext>,
+) -> (f64, bool) {
     let Some(db) = &state.db else {
         return (0.0, false);
     };
+    if let Some(guest) = guest {
+        return crate::guest::progress(db, &guest.session_id, id).await;
+    }
     let row = sqlx::query("SELECT position_seconds, watched FROM playback_state WHERE item_id = ?")
         .bind(id)
         .fetch_optional(db)
@@ -107,6 +114,7 @@ pub(crate) async fn playback_info(
     State(s): State<AppState>,
     Path(id): Path<String>,
     Query(options): Query<PlaybackOptions>,
+    guest: Option<Extension<crate::guest::GuestContext>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
     let (path, title) = item_path(pool, &id).await?;
@@ -125,7 +133,8 @@ pub(crate) async fn playback_info(
     })
     .await
     .map_err(|e| ApiError::service_unavailable(e.to_string()))?;
-    let (resume_seconds, watched) = resume_state(&s, &id).await;
+    let (resume_seconds, watched) =
+        resume_state(&s, &id, guest.as_ref().map(|Extension(guest)| guest)).await;
     let base_seconds = if plan.mode == PlaybackMode::Direct {
         0.0
     } else {
@@ -404,6 +413,7 @@ pub(crate) async fn item_subtitles(
 pub(crate) async fn play_queue(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    guest: Option<Extension<crate::guest::GuestContext>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
     let current = sqlx::query(
@@ -437,7 +447,7 @@ pub(crate) async fn play_queue(
     .fetch_all(pool)
     .await
     .map_err(|error| ApiError::from(Error::Db(error.to_string())))?;
-    let episodes: Vec<serde_json::Value> = rows
+    let mut episodes: Vec<serde_json::Value> = rows
         .iter()
         .map(|row| {
             json!({
@@ -451,6 +461,16 @@ pub(crate) async fn play_queue(
             })
         })
         .collect();
+    if let Some(Extension(guest)) = guest.as_ref() {
+        for episode in &mut episodes {
+            if let Some(item_id) = episode.get("id").and_then(|id| id.as_str()) {
+                let (position, watched) =
+                    crate::guest::progress(pool, &guest.session_id, item_id).await;
+                episode["resume_seconds"] = json!(position);
+                episode["watched"] = json!(watched);
+            }
+        }
+    }
     let index = episodes
         .iter()
         .position(|episode| episode["id"].as_str() == Some(id.as_str()));
@@ -544,6 +564,7 @@ pub(crate) struct SessionRequest {
 pub(crate) async fn create_playback_session(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    guest: Option<Extension<crate::guest::GuestContext>>,
     Json(request): Json<SessionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = db_pool(&s)?;
@@ -582,7 +603,8 @@ pub(crate) async fn create_playback_session(
     })
     .await
     .map_err(|e| ApiError::service_unavailable(e.to_string()))?;
-    let (resume_seconds, watched) = resume_state(&s, &id).await;
+    let (resume_seconds, watched) =
+        resume_state(&s, &id, guest.as_ref().map(|Extension(guest)| guest)).await;
     let duration = plan.summary.duration_seconds;
     let direct = plan.mode == PlaybackMode::Direct;
     let mut strategy = plan.strategy;

@@ -1,5 +1,6 @@
 pub mod activity_views;
 pub mod discover_views;
+pub mod guest;
 pub mod library_views;
 pub mod system_views;
 pub mod toolbars;

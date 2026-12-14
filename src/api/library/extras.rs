@@ -155,10 +155,33 @@ pub(crate) struct PlaybackReq {
 pub(crate) async fn get_playback(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    guest: Option<Extension<crate::guest::GuestContext>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let Some(db) = &s.db else {
         return Err(ApiError::not_found("no database"));
     };
+    if let Some(Extension(guest)) = guest {
+        let row = sqlx::query(
+            "SELECT position_seconds, watched, updated_at FROM guest_progress
+             WHERE session_id = ? AND item_id = ?",
+        )
+        .bind(&guest.session_id)
+        .bind(&id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+        return match row {
+            Some(r) => Ok(Json(json!({
+                "item_id": id,
+                "position_seconds": r.get::<f64,_>("position_seconds"),
+                "watched": r.get::<i64,_>("watched") != 0,
+                "updated_at": r.get::<String,_>("updated_at"),
+            }))),
+            None => Ok(Json(
+                json!({"item_id": id, "position_seconds": 0.0, "watched": false}),
+            )),
+        };
+    }
     let row = sqlx::query(
         "SELECT position_seconds, watched, updated_at FROM playback_state WHERE item_id = ?",
     )
@@ -182,11 +205,24 @@ pub(crate) async fn get_playback(
 pub(crate) async fn set_playback(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    guest: Option<Extension<crate::guest::GuestContext>>,
     Json(req): Json<PlaybackReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let Some(db) = &s.db else {
         return Err(ApiError::not_found("no database"));
     };
+    if let Some(Extension(guest)) = guest {
+        crate::guest::set_progress(
+            db,
+            &guest.session_id,
+            &id,
+            req.position_seconds,
+            req.watched,
+        )
+        .await
+        .map_err(|e| ApiError::from(Error::Db(e.to_string())))?;
+        return Ok(Json(json!({"ok": true, "item_id": id})));
+    }
     sqlx::query(
         "INSERT INTO playback_state (item_id, position_seconds, watched, updated_at) VALUES (?, ?, ?, datetime('now'))
          ON CONFLICT(item_id) DO UPDATE SET position_seconds=excluded.position_seconds, watched=excluded.watched, updated_at=datetime('now')",

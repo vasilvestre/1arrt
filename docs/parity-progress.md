@@ -165,6 +165,7 @@ Last updated: 2026-12-09 (SyncPlay protocol parity: group wait, latency compensa
 | Password reset/Quick Connect | Done | reset + Quick Connect + test |
 | API keys | Done | api_keys table + CRUD + X-Api-Key middleware + test |
 | Reverse proxy/OIDC | Done | middleware + user persistence + test |
+| Guest links | Done | `/g/<token>` creates a view-only guest session limited by opens, viewers per IP and expiry (`guest_links`, `guest_sessions`); the `guest` role is allowlisted to read/playback routes and the invited item or library, writes are 403 except the guest's own `guest_progress`; admin CRUD at `/api/v1/guest-links` + Settings > Guest links + test |
 
 ## 8. Jellyfin/Emby protocol
 

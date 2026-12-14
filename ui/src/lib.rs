@@ -328,6 +328,7 @@ pub(crate) fn lang_from_url() -> bool {
 static INITIAL_QUERY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static INITIAL_ITEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static INITIAL_SECTION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static INITIAL_GUEST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// The address named a screen, so the first-run setup does not take over.
 static URL_SCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -615,6 +616,17 @@ pub struct State {
     pub rule_run_summary: String,
     // admin: sessions
     pub sessions: Vec<SessionRow>,
+    // guest watching
+    pub guest: Option<GuestInfo>,
+    pub guest_error: String,
+    pub guest_links: Vec<GuestLinkRow>,
+    pub guest_label: TextEdit,
+    pub guest_scope: String,
+    pub guest_item_id: String,
+    pub guest_hours: TextEdit,
+    pub guest_max_uses: TextEdit,
+    pub guest_max_per_ip: TextEdit,
+    pub guest_created_url: String,
     // admin: editable inputs
     pub new_user: TextEdit,
     pub new_user_password: TextEdit,
@@ -835,6 +847,20 @@ impl Default for State {
             torrent_rules: Vec::new(),
             rule_run_summary: String::new(),
             sessions: Vec::new(),
+            guest: None,
+            guest_error: INITIAL_GUEST_ERROR
+                .lock()
+                .ok()
+                .and_then(|e| e.clone())
+                .unwrap_or_default(),
+            guest_links: Vec::new(),
+            guest_label: TextEdit::new(""),
+            guest_scope: "library".to_string(),
+            guest_item_id: String::new(),
+            guest_hours: TextEdit::new("24"),
+            guest_max_uses: TextEdit::new("1"),
+            guest_max_per_ip: TextEdit::new("1"),
+            guest_created_url: String::new(),
             new_user: TextEdit::new(""),
             new_user_password: TextEdit::new(""),
             new_user_role: "user".to_string(),
@@ -938,6 +964,13 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             .padding(tokens::SPACE_4)
             .fill(kit.c.bg_base)
             .child(login::view(state, cx, &kit));
+    }
+
+    if !state.guest_error.is_empty() {
+        return crate::screens::guest::error_view(state, cx, &kit);
+    }
+    if state.guest.is_some() {
+        return crate::screens::guest::shell(state, cx, &kit);
     }
 
     let area = state.screen.area();
@@ -1301,7 +1334,7 @@ fn attention_strip(state: &State, kit: &Kit) -> Option<El> {
     None
 }
 
-fn page_title(s: Screen) -> &'static str {
+pub(crate) fn page_title(s: Screen) -> &'static str {
     match s {
         Screen::Login => "Login",
         Screen::Home => "Home",
@@ -1326,7 +1359,7 @@ fn page_title(s: Screen) -> &'static str {
     }
 }
 
-fn page_subtitle(s: Screen) -> &'static str {
+pub(crate) fn page_subtitle(s: Screen) -> &'static str {
     match s {
         Screen::Login => "Sign in to your library",
         Screen::Home => "Continue watching and recently added",
@@ -1624,6 +1657,20 @@ fn replace_query(ours: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn replace_query(_: &str) {}
 
+/// Fetch only what a guest shell needs, then the scoped catalog.
+pub fn load_guest_data() {
+    crate::client::spawn_get("capabilities", |s, body| {
+        crate::responses::apply_capabilities(s, &body);
+    });
+    crate::client::spawn_get("player-settings?user=default", |s, body| {
+        crate::responses::apply_player_settings(s, &body);
+    });
+    reload_library();
+    crate::client::spawn_get("items/latest", |s, body| {
+        crate::responses::apply_latest(s, &body);
+    });
+}
+
 /// Everything the app shows, fetched once at start (web) or once connected (native).
 pub fn load_all() {
     crate::client::spawn_get("player-settings?user=default", |s, body| {
@@ -1776,6 +1823,12 @@ pub fn start() {
                 *slot = Some(v.to_string());
             }
             if let Some((k, v)) = pair.split_once('=')
+                && k == "guest_error"
+                && let Ok(mut slot) = INITIAL_GUEST_ERROR.lock()
+            {
+                *slot = Some(v.replace('+', " ").replace("%20", " "));
+            }
+            if let Some((k, v)) = pair.split_once('=')
                 && k == "lang"
                 && matches!(v, "fr" | "es" | "de")
             {
@@ -1797,8 +1850,9 @@ pub fn start() {
     set_handle(app.handle());
     #[cfg(target_arch = "wasm32")]
     {
-        crate::client::subscribe_events(responses::apply_event);
-        load_all();
+        crate::client::spawn_get("guest", |s, body| {
+            crate::responses::apply_guest(s, &body);
+        });
     }
     #[cfg(not(target_arch = "wasm32"))]
     with_handle(|s| {

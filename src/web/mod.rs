@@ -6,7 +6,7 @@ use axum::routing::{any, post};
 use axum::{
     Router,
     extract::{ConnectInfo, MatchedPath, Request, State},
-    http::{StatusCode, header},
+    http::{Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -235,7 +235,158 @@ async fn api_key_identity(
     })
 }
 
+fn guest_item_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/api/v1/items/")?;
+    let id = rest.split('/').next()?;
+    if id.is_empty() || id == "latest" {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+async fn guest_redeem(
+    pool: SqlitePool,
+    token: String,
+    headers: axum::http::HeaderMap,
+    client: Option<axum::Extension<access::Client>>,
+    base: String,
+) -> Response {
+    let existing = crate::guest::cookie(&headers, "onr_guest");
+    let ip = client
+        .and_then(|axum::Extension(client)| client.ip)
+        .map(|ip| ip.to_string());
+    let outcome = crate::guest::redeem(&pool, &token, ip.as_deref(), existing.as_deref()).await;
+    let root = if base.is_empty() {
+        "/".to_string()
+    } else {
+        format!("{base}/")
+    };
+    let (session_token, max_age, status, location) = match outcome {
+        Ok(crate::guest::Redeem::New {
+            session_token,
+            max_age,
+            ..
+        })
+        | Ok(crate::guest::Redeem::Reused {
+            session_token,
+            max_age,
+            ..
+        }) => (
+            Some(session_token),
+            max_age,
+            StatusCode::FOUND,
+            root.clone(),
+        ),
+        Err(error) => (
+            None,
+            -1,
+            StatusCode::FOUND,
+            format!("{root}?guest_error={}", error.code()),
+        ),
+    };
+    let mut response = Response::new(axum::body::Body::empty());
+    *response.status_mut() = status;
+    let headers_out = response.headers_mut();
+    if let Ok(location) = axum::http::HeaderValue::from_str(&location) {
+        headers_out.insert(header::LOCATION, location);
+    }
+    headers_out.insert(
+        "referrer-policy",
+        axum::http::HeaderValue::from_static("no-referrer"),
+    );
+    headers_out.insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    if let Some(token) = session_token {
+        let cookie_path = if base.is_empty() {
+            "/".to_string()
+        } else {
+            base.clone()
+        };
+        let cookie = format!(
+            "onr_guest={token}; Path={cookie_path}; HttpOnly; SameSite=Lax; Max-Age={}",
+            max_age.max(0)
+        );
+        if let Ok(cookie) = axum::http::HeaderValue::from_str(&cookie) {
+            headers_out.append(header::SET_COOKIE, cookie);
+        }
+    }
+    response
+}
+
 async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_string();
+    if path.starts_with("/g/") {
+        return next.run(request).await;
+    }
+    // A guest cookie is its own credential. An invalid one is refused rather
+    // than falling through to the permissive local-admin identity.
+    if let Some(token) = crate::guest::cookie(request.headers(), "onr_guest") {
+        match crate::guest::resolve_session(&auth.pool, &token).await {
+            Ok(ctx) => {
+                let method = request.method().clone();
+                // The app shell and its assets stay reachable so the guest
+                // page renders; the API goes through its own allowlist.
+                let allowed = if path.starts_with("/api/v1") {
+                    crate::guest::allows(&method, &path)
+                } else {
+                    method == Method::GET && crate::guest::static_allowed(&path)
+                };
+                if !allowed {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        axum::Json(serde_json::json!({"error": "guest access is view-only"})),
+                    )
+                        .into_response();
+                }
+                if path.starts_with("/api/v1")
+                    && let Some(item_id) = guest_item_id(&path)
+                    && !crate::guest::item_allowed(&auth.pool, &ctx, &item_id).await
+                {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(serde_json::json!({
+                            "error": "item is not available to this guest"
+                        })),
+                    )
+                        .into_response();
+                }
+                let session_id = ctx.session_id.clone();
+                let label = if ctx.label.is_empty() {
+                    "guest".to_string()
+                } else {
+                    ctx.label.clone()
+                };
+                request.extensions_mut().insert(crate::auth::CurrentUser {
+                    id: Some(format!("guest:{session_id}")),
+                    name: format!("guest:{label}"),
+                    role: "guest".to_string(),
+                });
+                request.extensions_mut().insert(ctx);
+                return next.run(request).await;
+            }
+            Err(error) => {
+                if path.starts_with("/api/v1") && path != "/api/v1/guest" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(serde_json::json!({
+                            "error": "guest access ended",
+                            "guest_error": error.code(),
+                        })),
+                    )
+                        .into_response();
+                }
+                request.extensions_mut().insert(crate::auth::CurrentUser {
+                    id: None,
+                    name: "guest".to_string(),
+                    role: "guest".to_string(),
+                });
+                request.extensions_mut().insert(error);
+                return next.run(request).await;
+            }
+        }
+    }
     // Forwarded identity headers are only believed from a trusted proxy;
     // otherwise any remote client could claim to be an admin.
     let trusted = request
@@ -250,7 +401,6 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: N
     if identity.is_none() {
         identity = api_key_identity(&auth.pool, request.headers()).await;
     }
-    let path = request.uri().path().to_string();
     let protected = path.starts_with("/api/v1");
     match identity {
         Some(identity) => {
@@ -318,6 +468,11 @@ pub fn router_with_access(
 ) -> Router {
     let readiness_pool = pool.clone();
     let metrics_state = metrics.clone();
+    let guest_base = state
+        .config
+        .as_ref()
+        .map(|config| config.url_base.clone())
+        .unwrap_or_default();
     #[cfg(all(feature = "media", feature = "platform"))]
     let scan_progress = state.scan_progress.clone();
     #[cfg_attr(not(any(feature = "media", feature = "platform")), allow(unused_mut))]
@@ -383,6 +538,19 @@ pub fn router_with_access(
             jellyfin_events,
         ));
     }
+    let guest_pool = pool.clone();
+    app = app.route(
+        "/g/{token}",
+        get(
+            move |axum::extract::Path(token): axum::extract::Path<String>,
+                  headers: axum::http::HeaderMap,
+                  client: Option<axum::Extension<access::Client>>| {
+                let pool = guest_pool.clone();
+                let base = guest_base.clone();
+                async move { guest_redeem(pool, token, headers, client, base).await }
+            },
+        ),
+    );
     app.fallback(get(static_handler))
         .layer(middleware::from_fn(request_id))
         .layer(middleware::from_fn_with_state(metrics, track_metrics))

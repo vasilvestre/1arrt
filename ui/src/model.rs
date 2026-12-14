@@ -568,6 +568,32 @@ pub struct SessionRow {
     pub is_paused: bool,
 }
 
+/// The guest session that owns this page, from `GET /guest`.
+#[derive(Default, Clone)]
+pub struct GuestInfo {
+    pub label: String,
+    pub scope: String,
+    pub item_id: Option<String>,
+    pub expires_at: String,
+    pub session_id: String,
+}
+
+/// One invitation shown on Settings > Guest links.
+#[derive(Default, Clone)]
+pub struct GuestLinkRow {
+    pub id: String,
+    pub label: String,
+    pub scope: String,
+    pub item_title: String,
+    pub expires_at: String,
+    pub max_uses: Option<i64>,
+    pub max_per_ip: Option<i64>,
+    pub uses: i64,
+    pub active: bool,
+    pub revoked: bool,
+    pub expired: bool,
+}
+
 /// One cast or crew member of the item or series currently open.
 #[derive(Default, Clone)]
 pub struct Credit {

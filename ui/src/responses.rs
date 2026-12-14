@@ -1287,3 +1287,85 @@ pub fn apply_client_saved(state: &mut State, body: &str) {
     state.client_proxy_url = v["proxy_url"].as_str().unwrap_or_default().to_string();
     state.client_proxy_token = v["proxy_token"].as_str().unwrap_or_default().to_string();
 }
+
+/// Decide whether this page is a guest shell or the normal app.
+pub fn apply_guest(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        crate::client::subscribe_events(apply_event);
+        crate::load_all();
+        return;
+    };
+    if let Some(error) = v["error"].as_str() {
+        state.guest_error = error.to_string();
+        return;
+    }
+    if v["guest"].as_bool() != Some(true) {
+        crate::client::subscribe_events(apply_event);
+        crate::load_all();
+        return;
+    }
+    let info = GuestInfo {
+        label: v["label"].as_str().unwrap_or_default().to_string(),
+        scope: v["scope"].as_str().unwrap_or("library").to_string(),
+        item_id: v["item_id"].as_str().map(str::to_string),
+        expires_at: v["expires_at"].as_str().unwrap_or_default().to_string(),
+        session_id: v["session_id"].as_str().unwrap_or_default().to_string(),
+    };
+    if info.scope == "item"
+        && let Some(item_id) = info.item_id.clone()
+    {
+        state.screen = Screen::ItemDetail;
+        state.selected_item = Some(item_id);
+    } else if !matches!(
+        state.screen,
+        Screen::Home | Screen::Library | Screen::ItemDetail | Screen::Seasons | Screen::Episode
+    ) {
+        state.screen = Screen::Home;
+    }
+    state.guest = Some(info);
+    crate::load_guest_data();
+}
+
+/// Fill the guest links list from `GET /guest-links`.
+pub fn apply_guest_links(state: &mut State, body: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    state.guest_links = items
+        .iter()
+        .map(|l| GuestLinkRow {
+            id: l["id"].as_str().unwrap_or_default().to_string(),
+            label: l["label"].as_str().unwrap_or_default().to_string(),
+            scope: l["scope"].as_str().unwrap_or_default().to_string(),
+            item_title: l["item_title"].as_str().unwrap_or_default().to_string(),
+            expires_at: l["expires_at"].as_str().unwrap_or_default().to_string(),
+            max_uses: l["max_uses"].as_i64(),
+            max_per_ip: l["max_per_ip"].as_i64(),
+            uses: l["uses"].as_i64().unwrap_or(0),
+            active: l["active"].as_bool().unwrap_or(false),
+            revoked: l["revoked_at"].is_string(),
+            expired: l["expired"].as_bool().unwrap_or(false),
+        })
+        .collect();
+}
+
+/// Remember the link returned once by `POST /guest-links`.
+pub fn apply_guest_created(state: &mut State, body: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    if let Some(error) = v["error"].as_str() {
+        state.status = error.to_string();
+        return;
+    }
+    let url = v["url"].as_str().unwrap_or_default();
+    if !url.is_empty() {
+        state.guest_created_url = crate::client::absolute_url(url);
+        state.status = "Guest link created.".to_string();
+    }
+    state.guest_label = TextEdit::new("");
+    crate::screens::settings::guests::load();
+}

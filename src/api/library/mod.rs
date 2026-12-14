@@ -54,13 +54,41 @@ pub(crate) async fn list_items(
     State(s): State<AppState>,
     Query(q): Query<ItemQuery>,
     current: Option<Extension<CurrentUser>>,
+    guest: Option<Extension<crate::guest::GuestContext>>,
 ) -> Json<serde_json::Value> {
     let Some(db) = &s.db else {
         return Json(json!([]));
     };
     let language = display_language(db, current.as_deref()).await;
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
-    let rows = if let Some(kind) = q.kind {
+    let scope_item = guest
+        .as_ref()
+        .filter(|Extension(ctx)| ctx.scope == "item")
+        .and_then(|Extension(ctx)| ctx.item_id.clone());
+    let rows = if let Some(scope_item) = &scope_item {
+        if let Some(kind) = q.kind {
+            sqlx::query(item_select!(
+                "WHERE lower(m.kind)=lower(?) AND (m.id = ? OR EXISTS (SELECT 1 FROM episodes e WHERE e.path = m.path AND e.series_id = ?)) ORDER BY m.title COLLATE NOCASE LIMIT ?"
+            ))
+            .bind(kind)
+            .bind(scope_item)
+            .bind(scope_item)
+            .bind(limit)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default()
+        } else {
+            sqlx::query(item_select!(
+                "WHERE (m.id = ? OR EXISTS (SELECT 1 FROM episodes e WHERE e.path = m.path AND e.series_id = ?)) ORDER BY m.title COLLATE NOCASE LIMIT ?"
+            ))
+            .bind(scope_item)
+            .bind(scope_item)
+            .bind(limit)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default()
+        }
+    } else if let Some(kind) = q.kind {
         sqlx::query(item_select!(
             "WHERE lower(m.kind)=lower(?) ORDER BY m.title COLLATE NOCASE LIMIT ?"
         ))
@@ -76,22 +104,46 @@ pub(crate) async fn list_items(
             .await
             .unwrap_or_default()
     };
-    Json(items_json(&rows, &language))
+    let mut json = items_json(&rows, &language);
+    if let Some(Extension(ctx)) = guest.as_ref() {
+        crate::guest::overlay_progress(db, &ctx.session_id, &mut json).await;
+    }
+    Json(json)
 }
 
 pub(crate) async fn list_latest(
     State(s): State<AppState>,
     current: Option<Extension<CurrentUser>>,
+    guest: Option<Extension<crate::guest::GuestContext>>,
 ) -> Json<serde_json::Value> {
     let Some(db) = &s.db else {
         return Json(json!([]));
     };
     let language = display_language(db, current.as_deref()).await;
-    let rows = sqlx::query(item_select!("ORDER BY m.updated_at DESC LIMIT 12"))
+    let scope_item = guest
+        .as_ref()
+        .filter(|Extension(ctx)| ctx.scope == "item")
+        .and_then(|Extension(ctx)| ctx.item_id.clone());
+    let rows = if let Some(scope_item) = &scope_item {
+        sqlx::query(item_select!(
+            "WHERE (m.id = ? OR EXISTS (SELECT 1 FROM episodes e WHERE e.path = m.path AND e.series_id = ?)) ORDER BY m.updated_at DESC LIMIT 12"
+        ))
+        .bind(scope_item)
+        .bind(scope_item)
         .fetch_all(db)
         .await
-        .unwrap_or_default();
-    Json(items_json(&rows, &language))
+        .unwrap_or_default()
+    } else {
+        sqlx::query(item_select!("ORDER BY m.updated_at DESC LIMIT 12"))
+            .fetch_all(db)
+            .await
+            .unwrap_or_default()
+    };
+    let mut json = items_json(&rows, &language);
+    if let Some(Extension(ctx)) = guest.as_ref() {
+        crate::guest::overlay_progress(db, &ctx.session_id, &mut json).await;
+    }
+    Json(json)
 }
 
 pub(crate) async fn get_item(

@@ -130,6 +130,20 @@ pub fn copy_text(text: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn copy_text(_text: &str) {}
 
+/// Turn a server-relative link into the address a guest can open.
+#[cfg(target_arch = "wasm32")]
+pub fn absolute_url(path: &str) -> String {
+    web_sys::window()
+        .and_then(|w| w.location().origin().ok())
+        .map(|origin| format!("{origin}{path}"))
+        .unwrap_or_else(|| path.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn absolute_url(path: &str) -> String {
+    path.to_string()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_get(path: &str, done: impl FnOnce(&mut crate::State, String) + Send + 'static) {
     crate::remote::spawn(path, None, done);
