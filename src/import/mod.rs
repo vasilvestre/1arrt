@@ -5,8 +5,9 @@
 
 use crate::domain::Error;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -45,39 +46,83 @@ pub fn atomic_transfer(
         );
         return Ok(dst.to_path_buf());
     }
-    let dst = unique_destination(dst)?;
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(Error::Io)?;
+    }
+    for n in 1..=1000 {
+        let candidate = numbered_destination(dst, n);
+        match claim_destination(src, &candidate, mode)? {
+            Claim::Written(path) => return Ok(path),
+            Claim::Occupied => {}
+        }
+    }
+    Err(Error::Other("too many collisions".into()))
+}
+
+/// Result of claiming one destination path for a transfer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claim {
+    /// The file now exists at this path.
+    Written(PathBuf),
+    /// Another file already occupies this exact path; nothing was written.
+    Occupied,
+}
+
+/// Write `src` to `dst` only when `dst` is free, atomically.
+///
+/// Concurrent callers racing for the same `dst` cannot overwrite each other:
+/// exactly one gets [`Claim::Written`] and the others get [`Claim::Occupied`],
+/// so the caller can re-check whether the existing file is the same content.
+pub fn claim_destination(src: &Path, dst: &Path, mode: Mode) -> Result<Claim, Error> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(Error::Io)?;
     }
     match mode {
-        Mode::HardlinkPreferred => {
-            if fs::hard_link(src, &dst).is_ok() {
-                return Ok(dst);
+        Mode::HardlinkPreferred => claim_hardlink_or_copy(src, dst),
+        Mode::Copy => copy_no_clobber(src, dst),
+        Mode::Move => match claim_hardlink_or_copy(src, dst)? {
+            Claim::Occupied => Ok(Claim::Occupied),
+            Claim::Written(path) => {
+                let _ = fs::remove_file(src);
+                Ok(Claim::Written(path))
             }
+        },
+    }
+}
+
+fn claim_hardlink_or_copy(src: &Path, dst: &Path) -> Result<Claim, Error> {
+    match fs::hard_link(src, dst) {
+        Ok(()) => Ok(Claim::Written(dst.to_path_buf())),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(Claim::Occupied),
+        Err(error) => {
             tracing::warn!(
-                "hardlink failed (different filesystem?); falling back to copy for {} -> {}",
+                "hardlink failed ({error}); falling back to copy for {} -> {}",
                 src.display(),
                 dst.display()
             );
-            copy_atomic(src, &dst)?;
-        }
-        Mode::Copy => {
-            copy_atomic(src, &dst)?;
-        }
-        Mode::Move => {
-            if fs::rename(src, &dst).is_err() {
-                copy_atomic(src, &dst)?;
-                let _ = fs::remove_file(src);
-            }
+            copy_no_clobber(src, dst)
         }
     }
-    Ok(dst)
 }
 
 /// Return `dst` if free, otherwise the first free ` - N` variant.
 pub fn unique_destination(dst: &Path) -> Result<PathBuf, Error> {
     if !dst.exists() {
         return Ok(dst.to_path_buf());
+    }
+    for n in 2..=1000 {
+        let candidate = numbered_destination(dst, n);
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(Error::Other("too many collisions".into()))
+}
+
+/// `dst` for n = 1, then `stem - 2.ext`, `stem - 3.ext`, ...
+fn numbered_destination(dst: &Path, n: u32) -> PathBuf {
+    if n <= 1 {
+        return dst.to_path_buf();
     }
     let parent = dst.parent().unwrap_or(Path::new("."));
     let stem = dst
@@ -88,17 +133,7 @@ pub fn unique_destination(dst: &Path) -> Result<PathBuf, Error> {
         .extension()
         .map(|s| format!(".{}", s.to_string_lossy()))
         .unwrap_or_default();
-    let mut n = 2;
-    loop {
-        let candidate = parent.join(format!("{stem} - {n}{ext}"));
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
-        n += 1;
-        if n > 1000 {
-            return Err(Error::Other("too many collisions".into()));
-        }
-    }
+    parent.join(format!("{stem} - {n}{ext}"))
 }
 
 /// Compare two files byte for byte. Used to detect duplicates before import.
@@ -138,15 +173,25 @@ pub fn files_identical(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn copy_atomic(src: &Path, dst: &Path) -> Result<(), Error> {
-    let ext = dst
-        .extension()
-        .map(|s| s.to_string_lossy().to_string())
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn copy_no_clobber(src: &Path, dst: &Path) -> Result<Claim, Error> {
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dst.with_extension(format!("{ext}.partial"));
-    let outcome = (|| -> Result<(), Error> {
+    let tmp = dst.with_file_name(format!(
+        ".{name}.{}.{}.partial",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let write = (|| -> Result<(), Error> {
         let mut fsrc = fs::File::open(src).map_err(Error::Io)?;
-        let mut fdst = fs::File::create(&tmp).map_err(Error::Io)?;
+        let mut fdst = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(Error::Io)?;
         let mut buf = [0u8; 65536];
         loop {
             let n = fsrc.read(&mut buf).map_err(Error::Io)?;
@@ -156,14 +201,29 @@ fn copy_atomic(src: &Path, dst: &Path) -> Result<(), Error> {
             fdst.write_all(&buf[..n]).map_err(Error::Io)?;
         }
         fdst.sync_all().map_err(Error::Io)?;
-        drop(fdst);
-        fs::rename(&tmp, dst).map_err(Error::Io)?;
         Ok(())
     })();
-    if outcome.is_err() {
+    if let Err(error) = write {
         let _ = fs::remove_file(&tmp);
+        return Err(error);
     }
-    outcome
+    let claim = match fs::hard_link(&tmp, dst) {
+        Ok(()) => Ok(Claim::Written(dst.to_path_buf())),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(Claim::Occupied),
+        Err(_) => {
+            // shortcut: a filesystem without hardlinks falls back to a checked
+            // rename; the check-then-rename race remains there, upgrade to a
+            // renameat2(RENAME_NOREPLACE)-style call if such a target appears.
+            if dst.exists() {
+                Ok(Claim::Occupied)
+            } else {
+                fs::rename(&tmp, dst).map_err(Error::Io)?;
+                Ok(Claim::Written(dst.to_path_buf()))
+            }
+        }
+    };
+    let _ = fs::remove_file(&tmp);
+    claim
 }
 
 /// Move a file into the dated trash folder, returning its new path.

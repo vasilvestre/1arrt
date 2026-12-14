@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::domain::{Error, MediaKind};
-use crate::import::{ImportHistoryEntry, Mode, atomic_transfer, files_identical, trash};
+use crate::import::{
+    Claim, ImportHistoryEntry, Mode, atomic_transfer, claim_destination, files_identical, trash,
+};
 use crate::naming::{
     NamingContext, SERIES_DATED_TEMPLATE, episode_var, format_medium, format_season,
     sanitize_relaxed,
@@ -221,28 +223,50 @@ pub fn import(request: &ImportRequest<'_>) -> ImportReport {
     // A byte-identical file already at the target path is a duplicate, not a
     // collision to rename.
     if destination.exists() && files_identical(request.source, &destination) {
-        let mut report = ImportReport::new(request.source, request.mode, ImportStatus::Duplicate)
-            .with_destination(destination.clone())
-            .with_reason("destination already contains an identical file");
-        if let Some(trash_root) = request.trash_root {
-            match trash(request.source, trash_root) {
-                Ok(trashed) => {
-                    report.reason = Some(format!("moved duplicate to {}", trashed.display()));
-                }
-                Err(error) => {
-                    report.status = ImportStatus::Failed;
-                    report.reason = Some(format!("duplicate but trash failed: {error}"));
-                }
-            }
-        }
-        return report;
+        return duplicate_report(request, &destination);
     }
 
-    match atomic_transfer(request.source, &destination, request.mode, false) {
-        Ok(written) => ImportReport::new(request.source, request.mode, ImportStatus::Imported)
-            .with_destination(written),
+    // Claim the exact target path atomically: when a concurrent import wins
+    // the race, the loser re-checks the file now there instead of suffixing
+    // a second copy or overwriting the winner.
+    match claim_destination(request.source, &destination, request.mode) {
+        Ok(Claim::Written(written)) => {
+            ImportReport::new(request.source, request.mode, ImportStatus::Imported)
+                .with_destination(written)
+        }
+        Ok(Claim::Occupied) if files_identical(request.source, &destination) => {
+            duplicate_report(request, &destination)
+        }
+        Ok(Claim::Occupied) => {
+            match atomic_transfer(request.source, &destination, request.mode, false) {
+                Ok(written) => {
+                    ImportReport::new(request.source, request.mode, ImportStatus::Imported)
+                        .with_destination(written)
+                }
+                Err(error) => failure_report(request, &error),
+            }
+        }
         Err(error) => failure_report(request, &error),
     }
+}
+
+/// Report a duplicate and move the source to the trash when configured.
+fn duplicate_report(request: &ImportRequest<'_>, destination: &Path) -> ImportReport {
+    let mut report = ImportReport::new(request.source, request.mode, ImportStatus::Duplicate)
+        .with_destination(destination.to_path_buf())
+        .with_reason("destination already contains an identical file");
+    if let Some(trash_root) = request.trash_root {
+        match trash(request.source, trash_root) {
+            Ok(trashed) => {
+                report.reason = Some(format!("moved duplicate to {}", trashed.display()));
+            }
+            Err(error) => {
+                report.status = ImportStatus::Failed;
+                report.reason = Some(format!("duplicate but trash failed: {error}"));
+            }
+        }
+    }
+    report
 }
 
 fn failure_report(request: &ImportRequest<'_>, error: &Error) -> ImportReport {
