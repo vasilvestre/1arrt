@@ -15,7 +15,7 @@ export const BreadCrumbs = ({
   navigationDocsData: any;
 }) => {
   // Helper function to extract a clean URL path from a slug object
-  const getUrlFromSlug = (slug: any): string => {
+  const parseSlug = (slug: any): string => {
     if (typeof slug === "string") {
       // Handle special case for docs homepage
       if (slug === "content/docs/index.mdx") {
@@ -38,6 +38,14 @@ export const BreadCrumbs = ({
       return slug.id.replace(/^content\//, "/").replace(/\.mdx$/, "");
     }
     return "";
+  };
+
+  // next.config sets trailingSlash, so the export writes name/index.html and
+  // name/index.txt. A link without the slash asks the router for a payload
+  // that does not exist.
+  const getUrlFromSlug = (slug: any): string => {
+    const url = parseSlug(slug);
+    return url && !url.endsWith("/") ? `${url}/` : url;
   };
 
   // Find the first page URL in a list of items (recursively)

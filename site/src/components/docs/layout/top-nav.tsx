@@ -63,6 +63,7 @@ export const TopNav = ({
                   <Link
                     href={ctaButtons.button1.link}
                     target="_blank"
+                    prefetch={false}
                     className={`px-4 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${getButtonClasses(
                       ctaButtons.button1.variant
                     )}`}
@@ -74,6 +75,7 @@ export const TopNav = ({
                   <Link
                     href={ctaButtons.button2.link}
                     target="_blank"
+                    prefetch={false}
                     className={`px-4 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${getButtonClasses(
                       ctaButtons.button2.variant
                     )}`}
@@ -97,6 +99,7 @@ export const TopNav = ({
                         ctaButtons.button1?.link && (
                           <Link
                             href={ctaButtons.button1.link}
+                            prefetch={false}
                             className="block px-4 py-2 text-sm text-neutral-text hover:bg-neutral-background-secondary"
                             onClick={() => setIsDropdownOpen(false)}
                           >
@@ -107,6 +110,7 @@ export const TopNav = ({
                         ctaButtons.button2?.link && (
                           <Link
                             href={ctaButtons.button2.link}
+                            prefetch={false}
                             className="block px-4 py-2 text-sm text-neutral-text hover:bg-neutral-background-secondary"
                             onClick={() => setIsDropdownOpen(false)}
                           >

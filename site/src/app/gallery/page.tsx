@@ -18,9 +18,9 @@ export default function GalleryPage() {
             <Link href="/docs/" className="hover:text-brand-primary-text">
               Docs
             </Link>
-            <Link href="/demo/" className="hover:text-brand-primary-text">
+            <a href="/demo/" className="hover:text-brand-primary-text">
               Live demo
-            </Link>
+            </a>
             <a
               href="https://github.com/vasilvestre/1arrt"
               className="hover:text-brand-primary-text"
