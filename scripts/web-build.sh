@@ -248,6 +248,75 @@ sys.stdout.write(next(iter(dirs)))
     fi
 }
 
+# Renames each `snippets/<crate>-<id>/` folder to the SHA-256 of its contents and rewrites the
+# imports in the generated glue. wasm-bindgen's id follows the crate, not the code, so without
+# this a browser or CDN that cached a snippet under an older app.js keeps serving it and the
+# import fails. Taken from rune's scripts/web-build.sh.
+content_address_snippets() {
+    local dir=$1
+    [[ -d "$dir/snippets" ]] || return 0
+    python3 - "$dir" app <<'PY' || return 1
+import hashlib, pathlib, re, shutil, sys
+
+dir = pathlib.Path(sys.argv[1])
+out_name = sys.argv[2]
+snippets = dir / "snippets"
+
+def hash_tree(root):
+    h = hashlib.sha256()
+    for p in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root).as_posix()
+        data = p.read_bytes()
+        h.update(f"{len(rel)}:{rel}\0".encode())
+        h.update(len(data).to_bytes(8, "little"))
+        h.update(data)
+    return h.hexdigest()[:16]
+
+renames = {}
+for d in sorted(snippets.iterdir(), key=lambda d: d.name):
+    if not d.is_dir():
+        continue
+    new = f"{re.sub(r'-[0-9a-f]{16}$', '', d.name)}-{hash_tree(d)}"
+    if new == d.name:
+        continue
+    target = snippets / new
+    if target.exists():
+        shutil.rmtree(d)
+    else:
+        d.rename(target)
+    renames[d.name] = new
+
+if renames:
+    pattern = re.compile(
+        r"(['\"])\./snippets/(" + "|".join(re.escape(o) for o in sorted(renames, key=len, reverse=True)) + r")/"
+    )
+    for name in (f"{out_name}.js", f"{out_name}.d.ts"):
+        path = dir / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        updated = pattern.sub(lambda m: f"{m.group(1)}./snippets/{renames[m.group(2)]}/", text)
+        if updated != text:
+            path.write_text(updated, encoding="utf-8", newline="\n")
+
+    # The wasm imports our own `module = "/src/x.js"` snippets by the same path, so the folder
+    # rename has to reach the binary too. Both ids are 16 hex, so the string keeps its length
+    # and the import section stays valid.
+    wasm = dir / f"{out_name}_bg.wasm"
+    if wasm.is_file():
+        data = wasm.read_bytes()
+        for old, new in renames.items():
+            old_b = f"./snippets/{old}/".encode()
+            new_b = f"./snippets/{new}/".encode()
+            if len(old_b) != len(new_b):
+                sys.exit(f"snippet rename changes length: {old} -> {new}")
+            data = data.replace(old_b, new_b)
+        wasm.write_bytes(data)
+PY
+}
+
 build_once() {
     local start=$SECONDS
     "$cargo" build -p "$package" --target wasm32-unknown-unknown "${build[@]}" ${features[@]+"${features[@]}"} "${args[@]}" || return 1
@@ -265,18 +334,7 @@ build_once() {
     local bindgen=(--target web --out-dir "$next" --out-name app)
     $dev || $names || bindgen+=(--remove-name-section)
     wasm-bindgen "${bindgen[@]}" "$artifact" || return 1
-    # Snippet modules keep the same path across builds (the crate hash does not move when the
-    # code does), so a browser or CDN that cached one under an older app.js keeps serving it and
-    # the import fails. A per-build query on each specifier makes every snippet URL change with
-    # the build. Snippets import nothing else, so one pass over app.js covers them all.
-    python3 - "$next/app.js" "$(date +%s)-$RANDOM" <<'PY' || return 1
-import re, sys
-path, v = sys.argv[1], sys.argv[2]
-src = open(path).read()
-out, n = re.subn(r"from '(\./snippets/[^']+)'", lambda m: f"from '{m.group(1)}?v={v}'", src)
-if n:
-    open(path, "w").write(out)
-PY
+    content_address_snippets "$next" app || return 1
     if $opt; then
         local keep=()
         $names && keep=(-g)
