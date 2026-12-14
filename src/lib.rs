@@ -11,6 +11,7 @@ pub mod db;
 pub mod domain;
 #[cfg(feature = "arr")]
 pub mod download;
+pub mod guest;
 #[cfg(feature = "media")]
 pub mod import;
 #[cfg(feature = "arr")]

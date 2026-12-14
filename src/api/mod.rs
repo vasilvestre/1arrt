@@ -7,9 +7,11 @@ use system::*;
 pub mod downloads;
 
 pub mod branding;
+pub mod guests;
 pub mod library;
 pub mod users;
 use branding::*;
+use guests::*;
 use users::*;
 
 #[cfg(feature = "arr")]
@@ -565,6 +567,20 @@ pub fn router_with_state(state: AppState) -> Router {
         .route("/api/v1/users", get(list_users).post(create_user))
         .route("/api/v1/users/{id}/role", post(set_user_role))
         .route("/api/v1/users/{id}", delete(delete_user))
+        .route("/api/v1/guest", get(guest_status))
+        .route(
+            "/api/v1/guest-links",
+            get(list_guest_links).post(create_guest_link),
+        )
+        .route("/api/v1/guest-links/{id}", delete(revoke_guest_link))
+        .route(
+            "/api/v1/guest-links/{id}/sessions",
+            get(list_guest_sessions),
+        )
+        .route(
+            "/api/v1/guest-links/{id}/sessions/{session}",
+            delete(stop_guest_session),
+        )
         .route("/api/v1/api-keys/{id}", delete(delete_api_key))
         .route(
             "/api/v1/users/{user}/libraries",

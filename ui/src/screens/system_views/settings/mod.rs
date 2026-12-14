@@ -5,6 +5,7 @@
 mod access;
 mod downloads;
 mod general;
+pub mod guests;
 mod indexers;
 pub mod libraries;
 mod logs;
@@ -37,6 +38,7 @@ pub enum Section {
     Access,
     Operations,
     Users,
+    GuestLinks,
     RequestRules,
     Profiles,
     Torrents,
@@ -45,7 +47,7 @@ pub enum Section {
 }
 
 /// Every area in list order: URL name, title and what it covers.
-const SECTIONS: [(Section, &str, &str, &str); 16] = [
+const SECTIONS: [(Section, &str, &str, &str); 17] = [
     (
         Section::General,
         "general",
@@ -111,6 +113,12 @@ const SECTIONS: [(Section, &str, &str, &str); 16] = [
         "users",
         "Users",
         "Accounts allowed to sign in, their roles and what each one may do.",
+    ),
+    (
+        Section::GuestLinks,
+        "guest-links",
+        "Guest links",
+        "Temporary view-only invitations with an expiry and an open limit.",
     ),
     (
         Section::RequestRules,
@@ -193,6 +201,7 @@ pub fn open(state: &mut State, section: Section) {
         Section::Transcoding => transcoding::load(),
         Section::Operations => logs::load(&state.logs_level),
         Section::Users => users::load(state),
+        Section::GuestLinks => guests::load(),
         Section::RequestRules => request_rules::load(state),
         Section::Profiles => profiles::load(state),
         Section::Torrents => downloads::torrents::load(state),
@@ -256,6 +265,7 @@ pub fn body(state: &State, kit: &Kit, section: Section) -> El {
         Section::Access => access::view(state, kit),
         Section::Operations => logs::view(state, kit),
         Section::Users => users::view(state, kit),
+        Section::GuestLinks => guests::view(state, kit),
         Section::RequestRules => request_rules::view(state, kit),
         Section::Profiles => profiles::view(state, kit),
         Section::Torrents => downloads::torrents::view(state, kit),

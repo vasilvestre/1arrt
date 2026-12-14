@@ -269,7 +269,10 @@ fn remote_search(state: &mut State) {
 /// TMDB titles matching the search that the library does not have, Seerr style: poster,
 /// year, and a Request button that asks the download pipeline for it.
 fn remote_section(state: &State, kit: &Kit, found: &[Entry]) -> Option<El> {
-    if !state.caps.tmdb || !matches!(state.library_filter.as_str(), "All" | "Movies" | "Series") {
+    if state.guest.is_some()
+        || !state.caps.tmdb
+        || !matches!(state.library_filter.as_str(), "All" | "Movies" | "Series")
+    {
         return None;
     }
     let owned = |row: &MetadataRow| {

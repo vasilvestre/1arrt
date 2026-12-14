@@ -360,16 +360,18 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     if let Some(credits) = details.filter(|d| !d.crew.is_empty()) {
         rest = rest.child(people_section(kit, &i18n::t(lang, "Crew"), &credits.crew));
     }
-    rest = rest.child(super::subtitle_panel::panel(state, kit, &item.id));
-    if state.caps.arr {
-        rest = rest.child(manage_section(kit, item, lang));
+    if state.guest.is_none() {
+        rest = rest.child(super::subtitle_panel::panel(state, kit, &item.id));
+        if state.caps.arr {
+            rest = rest.child(manage_section(kit, item, lang));
+        }
+        rest = rest.child(
+            text(item.path.clone())
+                .font(kit.ty.text_xsmall)
+                .color(kit.c.text_faint)
+                .truncate(),
+        );
     }
-    rest = rest.child(
-        text(item.path.clone())
-            .font(kit.ty.text_xsmall)
-            .color(kit.c.text_faint)
-            .truncate(),
-    );
     if streaming {
         rest = rest.pb(tokens::SPACE_4 * 2.0);
     }
