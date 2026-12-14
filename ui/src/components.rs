@@ -734,43 +734,76 @@ fn hero_arrow<S: 'static>(
 /// Pin it as a page's first child so everything else draws over it. `key` names the picture
 /// (its URL or title), so it is shrunk once.
 pub fn ambient(kit: &Kit, picture: Option<&Pixels>, key: &str) -> El {
-    let page = kit.c.bg_base;
     // It reaches up past the page's top padding, so a bar floating there sits on the wash too.
-    let mut wash = el()
+    let wash = el()
         .pin(Some(0.0), Some(-AMBIENT_REACH), Some(0.0), None)
-        .h(AMBIENT_H + AMBIENT_REACH)
-        .fill(page);
-    if let Some(small) = picture.and_then(|picture| wash_of(picture, key)) {
-        wash = wash.pixels_fit(&small, SurfaceFit::Fill);
+        .h(AMBIENT_H + AMBIENT_REACH);
+    // One opaque picture with the fade to the page baked in. A fill, the picture and a gradient
+    // on top cost three passes over the top of the screen on every frame a clip plays; until
+    // the picture arrives, the page's own colour shows and nothing is drawn.
+    match picture.and_then(|picture| wash_of(picture, key, kit.c.bg_base)) {
+        Some(wash_pixels) => wash.pixels_fit(&wash_pixels, SurfaceFit::Fill),
+        None => wash,
     }
-    wash.child(el().w_full().h_full().linear_gradient(
-        0.0,
-        [
-            (0.0, page),
-            (0.55, page.alpha(0.7)),
-            (1.0, page.alpha(0.45)),
-        ],
-    ))
 }
 
-/// `picture` averaged down to 16 x 9 once it has arrived, kept under `key` for the last
-/// picture asked: the wash is the hero's, and one hero shows at a time.
-fn wash_of(picture: &Pixels, key: &str) -> Option<Pixels> {
+/// Columns and rows of [`ambient`]'s picture; the GPU's smoothing between rows makes the fade.
+/// Keep it 16 x 9: a 16 x 18 picture drew only the left three quarters of the page in WebGL2.
+const WASH_SIZE: (u32, u32) = (16, 9);
+
+/// `picture` averaged down to [`WASH_SIZE`] and faded into `page` ([`fade_to`]) once it has
+/// arrived, kept under `key` for the last picture asked: the wash is the hero's, and one hero
+/// shows at a time.
+fn wash_of(picture: &Pixels, key: &str, page: Color) -> Option<Pixels> {
     thread_local! {
         static HELD: std::cell::RefCell<Option<(String, Pixels)>> = const { std::cell::RefCell::new(None) };
     }
-    let source = key.to_string();
+    // The page colour is part of the key: a theme change bakes the fade again.
+    let source = format!("{key} {}", page.hex());
     HELD.with(|held| {
         let mut held = held.borrow_mut();
         if held.as_ref().is_none_or(|(url, _)| *url != source) {
             let (w, h, rgba) = picture.to_rgba()?;
+            let (nw, nh) = WASH_SIZE;
+            let small = shrink(w, h, &rgba, nw, nh)?;
             *held = Some((
                 source,
-                Pixels::from_rgba(16, 9, shrink(w, h, &rgba, 16, 9)?),
+                Pixels::from_rgba(nw, nh, fade_to(&small, nw, nh, page)),
             ));
         }
         held.as_ref().map(|(_, small)| small.clone())
     })
+}
+
+/// RGBA `rgba` (`w` x `h`) blended row by row into the opaque `page` colour: 45% of it at the
+/// top, 70% just above the middle, all of it on the bottom row, so the wash ends in the page.
+fn fade_to(rgba: &[u8], w: u32, h: u32, page: Color) -> Vec<u8> {
+    let encode = |linear: f32| {
+        let v = if linear <= 0.003_130_8 {
+            linear * 12.92
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        };
+        v.clamp(0.0, 1.0) * 255.0
+    };
+    let ink = [encode(page.r), encode(page.g), encode(page.b)];
+    let mut out = Vec::with_capacity(rgba.len());
+    for (y, row) in rgba.chunks_exact(w as usize * 4).enumerate() {
+        // 0 on the bottom row, 1 on the top one.
+        let up = 1.0 - y as f32 / (h.max(2) - 1) as f32;
+        let cover = if up < 0.55 {
+            1.0 - 0.3 * up / 0.55
+        } else {
+            0.7 - 0.25 * (up - 0.55) / 0.45
+        };
+        for px in row.as_chunks::<4>().0 {
+            for (value, ink) in px[..3].iter().zip(ink) {
+                out.push((f32::from(*value) * (1.0 - cover) + ink * cover).round() as u8);
+            }
+            out.push(u8::MAX);
+        }
+    }
+    out
 }
 
 /// RGBA `rgba` (`w` x `h`) averaged down to `nw` x `nh`, each output pixel the mean of the
@@ -942,7 +975,8 @@ pub fn shelf_linked<S: 'static>(
 
 #[cfg(test)]
 mod wash_tests {
-    use super::shrink;
+    use super::{fade_to, shrink};
+    use rune::Color;
 
     #[test]
     fn shrink_averages_each_block() {
@@ -950,5 +984,15 @@ mod wash_tests {
         let rgba = [0, 0, 0, 255, 255, 255, 255, 255];
         assert_eq!(shrink(2, 1, &rgba, 1, 1), Some(vec![127, 127, 127, 255]));
         assert_eq!(shrink(1, 1, &rgba[..4], 2, 1), None);
+    }
+
+    #[test]
+    fn the_wash_ends_in_the_page_colour() {
+        // One white column, three rows, over a black page.
+        let white = [255u8; 12];
+        let faded = fade_to(&white, 1, 3, Color::BLACK);
+        // Top: 45% page; bottom: all page, so the wash meets the page without a seam.
+        assert_eq!(&faded[..4], &[140, 140, 140, 255]);
+        assert_eq!(&faded[8..], &[0, 0, 0, 255]);
     }
 }

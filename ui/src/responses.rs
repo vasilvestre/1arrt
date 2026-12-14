@@ -347,6 +347,7 @@ fn parse_items(body: &str) -> Vec<LibraryItem> {
 /// Fill the library grid from `/api/v1/items`.
 pub fn apply_items(state: &mut State, body: &str) {
     state.library = parse_items(body);
+    state.pictures = state.library[..].into();
     state.library_loaded = true;
 }
 

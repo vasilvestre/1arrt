@@ -135,7 +135,7 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             .gap(24.0)
             .child(components::ambient(
                 kit,
-                state.backdrop(shown).as_ref(),
+                state.wash(shown).as_ref(),
                 &shown.id,
             ))
             .child(

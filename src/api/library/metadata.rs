@@ -573,12 +573,13 @@ pub(crate) async fn item_backdrop(
     }
 }
 
-/// `url` (a stored TMDB `w780` backdrop) at `size`, when `size` is the one larger size
-/// this server serves.
+/// `url` (a stored TMDB `w780` backdrop) at `size`, when `size` is one of the others this
+/// server serves: `w1280` for a full-width hero, `w300` for a picture only averaged, such as
+/// the ambient wash behind a page.
 #[cfg(feature = "media")]
 fn backdrop_at(url: &str, size: Option<&str>) -> String {
     match size {
-        Some("w1280") => url.replacen("/w780/", "/w1280/", 1),
+        Some(size @ ("w300" | "w1280")) => url.replacen("/w780/", &format!("/{size}/"), 1),
         _ => url.to_string(),
     }
 }
@@ -1363,11 +1364,15 @@ mod backdrop_size_tests {
     use super::backdrop_at;
 
     #[test]
-    fn only_w1280_is_served_larger() {
+    fn only_w300_and_w1280_are_served_besides_the_stored_size() {
         let url = "https://image.tmdb.org/t/p/w780/abc.jpg";
         assert_eq!(
             backdrop_at(url, Some("w1280")),
             "https://image.tmdb.org/t/p/w1280/abc.jpg"
+        );
+        assert_eq!(
+            backdrop_at(url, Some("w300")),
+            "https://image.tmdb.org/t/p/w300/abc.jpg"
         );
         assert_eq!(backdrop_at(url, Some("original")), url);
         assert_eq!(backdrop_at(url, None), url);

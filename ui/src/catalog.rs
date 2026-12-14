@@ -1,6 +1,8 @@
 //! What a viewer browses: the flat file list from `/api/v1/items` grouped into
 //! movies and series, plus the Continue watching and Next up shelves.
 
+use std::collections::HashMap;
+
 use crate::LibraryItem;
 
 /// Library categories, matching [`matches_kind`]'s filter names.
@@ -42,44 +44,92 @@ pub enum Picture {
     Backdrop,
     /// The title treatment, a transparent PNG.
     Logo,
+    /// The silent clip a hovered tile or the hero plays. A series' comes from its first
+    /// episode, so it never shows past where the viewer is.
+    Preview,
 }
 
-/// Where the server serves `item`'s `picture`. Episodes of one series share their series'
-/// pictures, so they are asked through its first episode and the series is looked up once.
-pub fn picture_of(items: &[LibraryItem], item: &LibraryItem, picture: Picture) -> String {
-    let id = series_of(items, &item.id).map_or(&item.id, |series| &series.episodes[0].id);
-    let name = match picture {
-        Picture::Poster => "poster",
-        Picture::Backdrop => "backdrop",
-        Picture::Logo => "logo",
-    };
-    format!("api/v1/items/{id}/{name}")
+/// Where the server serves each library title's pictures. Episodes of one series share
+/// their series' pictures, asked through its first episode. Build it when the library loads:
+/// grouping the library is too slow to redo for every tile on every frame.
+#[derive(Default)]
+pub struct Pictures {
+    /// Each episode's series' first episode, by id.
+    heads: HashMap<String, String>,
 }
+
+impl From<&[LibraryItem]> for Pictures {
+    fn from(items: &[LibraryItem]) -> Self {
+        let mut heads = HashMap::new();
+        for entry in entries(items) {
+            if let Entry::Series(series) = entry {
+                let head = &series.episodes[0].id;
+                for episode in &series.episodes {
+                    heads.insert(episode.id.clone(), head.clone());
+                }
+            }
+        }
+        Pictures { heads }
+    }
+}
+
+impl Pictures {
+    /// Where the server serves `picture` for the title `id`.
+    pub fn url(&self, id: &str, picture: Picture) -> String {
+        let id = self.heads.get(id).map_or(id, String::as_str);
+        let name = match picture {
+            Picture::Poster => "poster",
+            Picture::Backdrop => "backdrop",
+            Picture::Logo => "logo",
+            Picture::Preview => "preview",
+        };
+        format!("api/v1/items/{id}/{name}")
+    }
+}
+
+/// How many titles the hero considers before asking which have a backdrop. Asking loads the
+/// backdrop, so asking the whole library would download every one of them.
+const HERO_CANDIDATES: usize = 10;
 
 /// Up to five titles for Home's rotating hero: what the viewer is watching, then what comes
-/// next, then the newest arrivals (`latest`, newest first), each title once. `pictured` keeps the ones that have a backdrop to show.
+/// next, then the newest arrivals (`latest`, newest first), then the rest, each title once.
+/// Only titles `wanted` takes (a page's kind) are candidates. `pictured` keeps the ones that
+/// have a backdrop to show; only the first [`HERO_CANDIDATES`] candidates are asked. With
+/// none pictured, the first candidate shows alone.
 pub fn heroes<'a>(
     items: &'a [LibraryItem],
     latest: &'a [LibraryItem],
+    wanted: impl Fn(&LibraryItem) -> bool,
     pictured: impl Fn(&LibraryItem) -> bool,
 ) -> Vec<&'a LibraryItem> {
-    let mut picked: Vec<&LibraryItem> = Vec::new();
+    let mut candidates: Vec<&LibraryItem> = Vec::new();
     let mut shows: Vec<String> = Vec::new();
-    let candidates = continue_watching(items)
+    let order = continue_watching(items)
         .into_iter()
         .chain(next_up(items))
         .chain(latest)
         .chain(items);
-    for item in candidates {
-        let show = item.series_name().unwrap_or_else(|| item.id.clone());
-        if picked.len() == 5 || shows.contains(&show) || !pictured(item) {
+    for item in order {
+        if candidates.len() == HERO_CANDIDATES {
+            break;
+        }
+        if !wanted(item) {
             continue;
         }
-        shows.push(show);
-        picked.push(item);
+        let show = item.series_name().unwrap_or_else(|| item.id.clone());
+        if !shows.contains(&show) {
+            shows.push(show);
+            candidates.push(item);
+        }
     }
+    let picked: Vec<&LibraryItem> = candidates
+        .iter()
+        .copied()
+        .filter(|item| pictured(item))
+        .take(5)
+        .collect();
     if picked.is_empty() {
-        picked.extend(items.first());
+        return candidates.into_iter().take(1).collect();
     }
     picked
 }
@@ -350,10 +400,67 @@ mod tests {
         };
         // The show in progress leads; its newer episode does not repeat it; no backdrop, no hero.
         assert_eq!(
-            ids(heroes(&library, &latest, |i| i.id != "dark")),
+            ids(heroes(&library, &latest, |_| true, |i| i.id != "dark")),
             ["a1", "m1"]
         );
-        assert_eq!(ids(heroes(&library, &latest, |_| false)), ["a1"]);
+        assert_eq!(ids(heroes(&library, &latest, |_| true, |_| false)), ["a1"]);
+    }
+
+    #[test]
+    fn heroes_only_count_wanted_titles_towards_the_few_asked() {
+        let mut library: Vec<LibraryItem> = (0..20)
+            .map(|i| LibraryItem {
+                id: format!("m{i}"),
+                kind: "Movie".into(),
+                ..Default::default()
+            })
+            .collect();
+        library.push(LibraryItem {
+            id: "anime".into(),
+            kind: "Anime".into(),
+            ..Default::default()
+        });
+        let anime = |i: &LibraryItem| i.kind == "Anime";
+        let picked: Vec<&str> = heroes(&library, &[], anime, |_| true)
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(picked, ["anime"]);
+    }
+
+    #[test]
+    fn heroes_ask_for_a_few_backdrops_not_the_whole_library() {
+        let library: Vec<LibraryItem> = (0..400)
+            .map(|i| LibraryItem {
+                id: format!("m{i}"),
+                kind: "Movie".into(),
+                path: format!("/movies/m{i}.mkv"),
+                ..Default::default()
+            })
+            .collect();
+        let asked = std::cell::Cell::new(0);
+        heroes(
+            &library,
+            &[],
+            |_| true,
+            |_| {
+                asked.set(asked.get() + 1);
+                false
+            },
+        );
+        assert_eq!(asked.get(), HERO_CANDIDATES);
+    }
+
+    #[test]
+    fn episodes_show_their_series_first_episode_so_nothing_is_spoiled() {
+        let library = vec![
+            episode("b", 1, 2, false, 0.0),
+            episode("a", 1, 1, false, 0.0),
+        ];
+        assert_eq!(
+            Pictures::from(&library[..]).url(&library[0].id, Picture::Preview),
+            "api/v1/items/a/preview"
+        );
     }
 
     #[test]

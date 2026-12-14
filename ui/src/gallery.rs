@@ -659,7 +659,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         ))
         .child(story(
             &kit,
-            "Ambient wash behind Home (the hero's picture, shrunk and stretched)",
+            "Ambient wash behind Home (the hero's picture, shrunk, faded into the page and stretched)",
             col()
                 .w_full()
                 .h(180.0)

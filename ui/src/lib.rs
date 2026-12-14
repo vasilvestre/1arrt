@@ -470,6 +470,17 @@ pub struct State {
     pub hero_since: f64,
     /// The silent clip playing in the hero, by item id.
     pub hero_clip: Option<(String, rune::Player)>,
+    /// Clock time `poll` next looks at the hero; it runs on every animated frame otherwise.
+    pub hero_next: f64,
+    /// Preview clips stopped for this visit: they kept the page below its frame rate.
+    pub clips_off: bool,
+    /// The page's scroll offset `poll` last saw, the clock time it last changed, and whether
+    /// it has rested since ([`screens::titles::poll_clips`]): clips play only on a still page.
+    pub page_y: f32,
+    pub page_moved_at: f64,
+    pub page_resting: bool,
+    /// Where `library`'s pictures are served, built when it loads.
+    pub pictures: crate::catalog::Pictures,
     /// Every episode TMDB lists for the series currently open, by season.
     pub series_episodes: Vec<SeasonInfo>,
     /// The series title the provider knows, in the viewer's language.
@@ -685,6 +696,12 @@ impl Default for State {
             hero_at: 0,
             hero_since: 0.0,
             hero_clip: None,
+            hero_next: 0.0,
+            clips_off: false,
+            page_y: 0.0,
+            page_moved_at: 0.0,
+            page_resting: true,
+            pictures: Default::default(),
             series_episodes: Vec::new(),
             series_title: None,
             episode_details: None,
@@ -852,6 +869,14 @@ impl State {
         crate::catalog::backdrop::pixels(&format!("{url}?size=w1280"))
     }
 
+    /// A small copy of `item`'s backdrop, for the ambient wash that only averages it: reading
+    /// back and averaging the hero's own picture took tens of milliseconds, a dropped frame on
+    /// every hero turn.
+    pub fn wash(&self, item: &LibraryItem) -> Option<rune::Pixels> {
+        let url = self.picture(item, Picture::Backdrop)?;
+        crate::catalog::backdrop::pixels(&format!("{url}?size=w300"))
+    }
+
     /// `item`'s TMDB logo, when TMDB can provide one; blank until it arrives or if it has none.
     pub fn logo(&self, item: &LibraryItem) -> Option<rune::Pixels> {
         crate::catalog::backdrop::pixels(&self.picture(item, Picture::Logo)?)
@@ -864,9 +889,7 @@ impl State {
 
     /// Where the server serves `item`'s `picture`, when TMDB can provide one.
     fn picture(&self, item: &LibraryItem, picture: Picture) -> Option<String> {
-        self.caps
-            .tmdb
-            .then(|| crate::catalog::picture_of(&self.library, item, picture))
+        self.caps.tmdb.then(|| self.pictures.url(&item.id, picture))
     }
 
     pub fn next(&self) -> u64 {
@@ -997,7 +1020,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .role("main")
         .label("Content")
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset(crate::screens::titles::page_scrolled);
     if state.server_changed {
         main = main.child(components::reload_banner(&kit, |_: &mut State| {
             crate::client::reload_page()
@@ -1347,8 +1371,11 @@ fn disable_async_pipeline_warm() {
     );
 }
 
-fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+/// The app's per-frame callback: it runs on every animated frame and every frame a clip plays,
+/// so its work must not grow with the library (`tests/frame_budget.rs` holds it to that).
+pub fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     let searched = crate::screens::library::poll_remote_search(state, clock, tx);
+    crate::screens::titles::poll_clips(state, clock, tx);
     let hero = crate::screens::titles::poll_hero(state, clock, tx);
     poll_player(state, clock, tx) || searched || hero
 }

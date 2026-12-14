@@ -104,13 +104,9 @@ fn heroes(state: &State) -> Vec<&LibraryItem> {
                 "All"
             };
             let of_kind = |item: &LibraryItem| catalog::matches_kind(&Entry::Item(item), kind);
-            catalog::heroes(&state.library, &state.latest, |item| {
-                of_kind(item) && state.backdrop(item).is_some()
+            catalog::heroes(&state.library, &state.latest, of_kind, |item| {
+                state.backdrop(item).is_some()
             })
-            .into_iter()
-            // `catalog::heroes` falls back to any title when none is pictured.
-            .filter(|item| of_kind(item))
-            .collect()
         }
         Screen::ItemDetail | Screen::Seasons => state
             .selected_item
@@ -140,7 +136,7 @@ pub fn showcase(state: &State, kit: &Kit) -> Option<(El, El)> {
     let heroes = heroes(state);
     let item = heroes.get(state.hero_at % heroes.len().max(1))?;
     Some((
-        components::ambient(kit, state.backdrop(item).as_ref(), &item.id),
+        components::ambient(kit, state.wash(item).as_ref(), &item.id),
         hero(state, kit, item, heroes.len()),
     ))
 }
@@ -165,8 +161,32 @@ const HERO_CLIP_AFTER: f64 = 3.0;
 pub fn poll_hero(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     if !shows_hero(state) {
         state.hero_since = 0.0;
+        state.hero_next = 0.0;
         return state.hero_clip.take().is_some();
     }
+    // Clips that keep the page below its frame rate go for the rest of the visit: the stills
+    // stay, and the page stays smooth.
+    let playing = [&state.hero_clip, &state.tile_clip]
+        .into_iter()
+        .flatten()
+        .any(|(_, clip)| clip.state() == rune::PlayerState::Playing);
+    if clip_pace::struggling(playing) {
+        state.clips_off = true;
+        clip_pace::announce();
+        state.tile_clip = None;
+        state.hero_clip = None;
+        return true;
+    }
+    // A card's clip plays alone: every playing clip costs a video upload and a full repaint
+    // per frame. The hero waits, its title included, until the card closes.
+    if state.tile_clip.is_some() {
+        return state.hero_clip.take().is_some();
+    }
+    // `poll` runs on every animated frame; the hero only needs a look twice a second.
+    if clock < state.hero_next {
+        return false;
+    }
+    state.hero_next = clock + 0.5;
     let Some((id, count)) = ({
         let heroes = heroes(state);
         heroes
@@ -203,11 +223,54 @@ pub fn poll_hero(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
         return true;
     }
     if age >= HERO_CLIP_AFTER && state.hero_clip.is_none() {
-        state.hero_clip = start_clip(&id, &id);
+        state.hero_clip = start_clip(state, &id, &id);
         return state.hero_clip.is_some();
     }
     // The clip's waker redraws when it starts playing.
     false
+}
+
+/// How long the page rests after a scroll before clips play again.
+const CLIP_REST: f64 = 0.3;
+/// How far the page may scroll before the hero, mostly out of view, stops its clip.
+const HERO_IN_VIEW: f32 = 300.0;
+
+thread_local! {
+    /// The page's scroll offset, as its scroll view last reported it.
+    static PAGE_Y: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Record the page's scroll offset. Give it to the page's scroll view's `on_scroll_offset`.
+pub fn page_scrolled(at: rune::ScrollPos) {
+    PAGE_Y.set(at.offset[1]);
+}
+
+/// Hold the clips still while the page scrolls. Uploading a clip's frame stalls on the GPU
+/// while the page redraws under a scroll, 20 to 50 ms a frame on an integrated GPU, so a
+/// scroll with a clip playing stutters. They play again once the page rests, the hero's only
+/// while it is mostly in view.
+pub fn poll_clips(state: &mut State, clock: f64, tx: &mut rune::Tx) {
+    let y = PAGE_Y.get();
+    if y != state.page_y {
+        state.page_y = y;
+        state.page_moved_at = clock;
+    }
+    state.page_resting = clock - state.page_moved_at >= CLIP_REST;
+    if !state.page_resting {
+        tx.wake_after(std::time::Duration::from_secs_f64(CLIP_REST));
+    }
+    let hero_shown = y < HERO_IN_VIEW;
+    for (clip, play) in [
+        (&state.hero_clip, state.page_resting && hero_shown),
+        (&state.tile_clip, state.page_resting),
+    ] {
+        let Some((_, clip)) = clip else { continue };
+        match clip.state() {
+            rune::PlayerState::Playing if !play => clip.pause(),
+            rune::PlayerState::Ready | rune::PlayerState::Loading if play => clip.play(),
+            _ => {}
+        }
+    }
 }
 
 /// Turn the hero `way` titles along, its clock and clip starting over.
@@ -330,7 +393,7 @@ pub(crate) fn tile(
             if over {
                 s.open_tile = Some(key.clone());
                 request_preview(s, &hover_id);
-                s.tile_clip = start_clip(&key, &hover_id);
+                s.tile_clip = start_clip(s, &key, &hover_id);
                 // A tile at the row's right edge opens past it: bring the whole of it in.
                 tx.scroll_into_view(hover_key.clone());
             } else if s.open_tile.as_deref() == Some(key.as_str()) {
@@ -342,11 +405,17 @@ pub(crate) fn tile(
     .key(tile_key)
 }
 
-/// Start `id`'s silent preview clip for the tile `key`. Browsers only: native builds have
+/// Start `id`'s silent preview clip ([`catalog::Picture::Preview`]) for the tile `key`.
+/// Browsers only: native builds have
 /// no video backend here. The server cuts the clip on first request, so the still stays
 /// until the clip plays.
 #[cfg(target_arch = "wasm32")]
-fn start_clip(key: &str, id: &str) -> Option<(String, rune::Player)> {
+fn start_clip(state: &State, key: &str, id: &str) -> Option<(String, rune::Player)> {
+    // Not mid-scroll either: opening a clip starts a video decoder, which stalls the GPU the
+    // scroll is drawing on. The hero asks again on its next look; a card, when hovered again.
+    if state.clips_off || !state.page_resting {
+        return None;
+    }
     // A clip runs as a pull-driven surface, which forces a full view rebuild on every one of its
     // frames. While the page paints on the CPU canvas that rebuild is what makes Home stutter, so
     // the clip waits for a GPU device, and a page that never gets one keeps its still.
@@ -356,7 +425,10 @@ fn start_clip(key: &str, id: &str) -> Option<(String, rune::Player)> {
     let page = location.pathname().ok()?;
     let dir = &page[..=page.rfind('/')?];
     let origin = location.origin().ok()?;
-    let clip = rune::Player::url(format!("{origin}{dir}api/v1/items/{id}/preview"));
+    let clip = rune::Player::url(format!(
+        "{origin}{dir}{}",
+        state.pictures.url(id, catalog::Picture::Preview)
+    ));
     if let Some(waker) = crate::catalog::backdrop::waker() {
         clip.set_waker(waker);
     }
@@ -368,7 +440,7 @@ fn start_clip(key: &str, id: &str) -> Option<(String, rune::Player)> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn start_clip(_: &str, _: &str) -> Option<(String, rune::Player)> {
+fn start_clip(_: &State, _: &str, _: &str) -> Option<(String, rune::Player)> {
     None
 }
 
@@ -478,4 +550,84 @@ pub fn open_episode(state: &mut State, id: String) {
             crate::responses::apply_episode_details(s, &body);
         });
     }
+}
+
+/// Whether the page keeps its frame rate while clips play. Every playing clip redraws the
+/// whole page for each of its frames, which a weak GPU on a large screen cannot do at 60 Hz;
+/// such a page drops its clips rather than stutter.
+#[cfg(target_arch = "wasm32")]
+mod clip_pace {
+    use std::cell::{Cell, OnceCell};
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    /// A frame further apart than this from the last one is late: at 60 Hz they come every
+    /// 16.7 ms.
+    const LATE_MS: f64 = 25.0;
+    /// Late frames, less the ones on time, before the clips are judged too costly: about two
+    /// seconds at the frame rate a struggling page keeps.
+    const GIVE_UP: i32 = 24;
+
+    thread_local! {
+        static WATCHING: Cell<bool> = const { Cell::new(false) };
+        static RUNNING: Cell<bool> = const { Cell::new(false) };
+        static LAST: Cell<f64> = const { Cell::new(f64::NAN) };
+        static LATE: Cell<i32> = const { Cell::new(0) };
+        /// Made once and kept: a callback cannot be dropped while it runs.
+        static TICK: OnceCell<Closure<dyn FnMut(f64)>> = const { OnceCell::new() };
+    }
+
+    /// Times the page's frames while `playing`; whether they keep coming late.
+    pub fn struggling(playing: bool) -> bool {
+        WATCHING.set(playing);
+        if !playing {
+            LATE.set(0);
+            return false;
+        }
+        if !RUNNING.replace(true) {
+            LAST.set(f64::NAN);
+            request();
+        }
+        LATE.get() >= GIVE_UP
+    }
+
+    pub fn announce() {
+        web_sys::console::warn_1(
+            &"onerarrt: preview clips stopped: this screen cannot draw them at 60 fps".into(),
+        );
+    }
+
+    fn request() {
+        TICK.with(|tick| {
+            let tick = tick.get_or_init(|| Closure::new(frame));
+            if let Some(window) = web_sys::window() {
+                let _ = window.request_animation_frame(tick.as_ref().unchecked_ref());
+            }
+        });
+    }
+
+    fn frame(now: f64) {
+        if !WATCHING.get() {
+            RUNNING.set(false);
+            return;
+        }
+        let gap = now - LAST.replace(now);
+        if gap.is_finite() {
+            LATE.set(if gap > LATE_MS {
+                LATE.get() + 1
+            } else {
+                (LATE.get() - 1).max(0)
+            });
+        }
+        request();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod clip_pace {
+    pub fn struggling(_: bool) -> bool {
+        false
+    }
+
+    pub fn announce() {}
 }
