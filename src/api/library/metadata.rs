@@ -551,16 +551,56 @@ pub(crate) async fn item_poster(
     }
 }
 
-/// `GET /api/v1/items/{id}/backdrop`: the item's TMDB backdrop, for a hero banner.
+#[cfg(feature = "media")]
+#[derive(Debug, Deserialize)]
+pub(crate) struct BackdropQuery {
+    /// `w1280` for a full-width hero; anything else keeps the stored `w780`.
+    size: Option<String>,
+}
+
+/// `GET /api/v1/items/{id}/backdrop[?size=w1280]`: the item's TMDB backdrop, for a
+/// landscape card, or at `w1280` for the full-width hero.
 #[cfg(feature = "media")]
 pub(crate) async fn item_backdrop(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<BackdropQuery>,
 ) -> Result<Response, ApiError> {
     let meta = tmdb_match(&state, &id).await?;
     match meta["backdrop_url"].as_str() {
-        Some(url) => fetch_image(url).await,
+        Some(url) => fetch_image(&backdrop_at(url, q.size.as_deref())).await,
         None => Err(ApiError::not_found("no backdrop for this item")),
+    }
+}
+
+/// `url` (a stored TMDB `w780` backdrop) at `size`, when `size` is the one larger size
+/// this server serves.
+#[cfg(feature = "media")]
+fn backdrop_at(url: &str, size: Option<&str>) -> String {
+    match size {
+        Some("w1280") => url.replacen("/w780/", "/w1280/", 1),
+        _ => url.to_string(),
+    }
+}
+
+/// `GET /api/v1/items/{id}/logo`: the title's TMDB logo in the viewer's language, a
+/// transparent PNG the streaming hero shows in place of its title text.
+#[cfg(feature = "media")]
+pub(crate) async fn item_logo(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    current: Option<Extension<CurrentUser>>,
+) -> Result<Response, ApiError> {
+    let series = item_facts(&state, &id).await?.series;
+    let meta = tmdb_match(&state, &id).await?;
+    let Some(tmdb_id) = meta["tmdb_id"].as_i64() else {
+        return Err(ApiError::not_found("no logo for this item"));
+    };
+    let language = view_language(&state, current.as_deref()).await;
+    let language = Some(language.as_str()).filter(|language| !language.is_empty());
+    match tmdb(&state)?.get_logo(series, tmdb_id, language).await {
+        Ok(Some(url)) => fetch_image(&url).await,
+        _ => Err(ApiError::not_found("no logo for this item")),
     }
 }
 
@@ -1316,4 +1356,20 @@ pub(crate) async fn save_metadata_settings(
     }
 
     get_metadata_settings(State(s)).await
+}
+
+#[cfg(all(test, feature = "media"))]
+mod backdrop_size_tests {
+    use super::backdrop_at;
+
+    #[test]
+    fn only_w1280_is_served_larger() {
+        let url = "https://image.tmdb.org/t/p/w780/abc.jpg";
+        assert_eq!(
+            backdrop_at(url, Some("w1280")),
+            "https://image.tmdb.org/t/p/w1280/abc.jpg"
+        );
+        assert_eq!(backdrop_at(url, Some("original")), url);
+        assert_eq!(backdrop_at(url, None), url);
+    }
 }

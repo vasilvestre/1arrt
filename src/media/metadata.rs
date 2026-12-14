@@ -23,6 +23,55 @@ const POSTER_SIZE: &str = "w342";
 const BACKDROP_SIZE: &str = "w780";
 const STILL_SIZE: &str = "w300";
 const PROFILE_SIZE: &str = "w185";
+const LOGO_SIZE: &str = "w500";
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct TmdbTitleImages {
+    #[serde(default)]
+    logos: Vec<TmdbLogo>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct TmdbLogo {
+    file_path: String,
+    iso_639_1: Option<String>,
+}
+
+/// The logo to show for a viewer reading `lang`: theirs, else English, else one without
+/// words. TMDB lists each language's logos best first.
+fn pick_logo<'a>(logos: &'a [TmdbLogo], lang: &str) -> Option<&'a str> {
+    [Some(lang), Some("en"), None].into_iter().find_map(|want| {
+        logos
+            .iter()
+            .find(|logo| logo.iso_639_1.as_deref() == want)
+            .map(|logo| logo.file_path.as_str())
+    })
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use super::{TmdbLogo, pick_logo};
+
+    fn logo(path: &str, lang: Option<&str>) -> TmdbLogo {
+        TmdbLogo {
+            file_path: path.into(),
+            iso_639_1: lang.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn the_viewers_language_wins_then_english_then_wordless() {
+        let all = [
+            logo("/en.png", Some("en")),
+            logo("/x.png", None),
+            logo("/fr.png", Some("fr")),
+        ];
+        assert_eq!(pick_logo(&all, "fr"), Some("/fr.png"));
+        assert_eq!(pick_logo(&all, "de"), Some("/en.png"));
+        assert_eq!(pick_logo(&all[1..2], "de"), Some("/x.png"));
+        assert_eq!(pick_logo(&[], "fr"), None);
+    }
+}
 
 /// How many cast members a detail page names.
 const CAST_LIMIT: usize = 12;
@@ -702,6 +751,32 @@ impl TmdbProvider {
                 })
                 .collect(),
         })
+    }
+
+    /// The title's logo (its title treatment, a transparent PNG) from `/movie/{id}/images` or
+    /// `/tv/{id}/images`, in `language` when TMDB has one, else English, else a wordless one.
+    pub async fn get_logo(
+        &self,
+        series: bool,
+        id: i64,
+        language: Option<&str>,
+    ) -> Result<Option<String>, MetadataError> {
+        let kind = if series { "tv" } else { "movie" };
+        let lang = language.and_then(|l| l.get(..2)).unwrap_or("en");
+        let url = self.build_url(
+            &format!("/{kind}/{id}/images"),
+            &[("include_image_language", format!("{lang},en,null"))],
+        )?;
+        let body = self
+            .get_text_cached(
+                &format!("tmdb:logos:{kind}:{id}:{lang}"),
+                DETAIL_TTL_SECONDS,
+                &url,
+            )
+            .await?;
+        let images: TmdbTitleImages = decode(&url, &body)?;
+        let path = pick_logo(&images.logos, lang).map(str::to_string);
+        Ok(self.image_ref(path, LOGO_SIZE).and_then(|image| image.url))
     }
 
     /// Cast and key crew from `/movie/{id}/credits` or `/tv/{id}/credits`.

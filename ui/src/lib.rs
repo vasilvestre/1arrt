@@ -17,6 +17,7 @@ pub mod screens;
 pub mod theme;
 pub use model::*;
 
+use catalog::Picture;
 use client::Client;
 use rune::{Cx, El, ScrollSpec, TextEdit, col, icon, row, text};
 use rune_kit::{
@@ -456,6 +457,20 @@ pub struct State {
     pub wanted: Vec<LibraryItem>,
     /// What TMDB knows about the item or series currently open, if it matched one.
     pub details: Option<ItemDetails>,
+    /// The same facts for the streaming Home's hero and open tiles, by item id; `None`
+    /// while the answer is on its way, so each title is asked for once.
+    pub previews: std::collections::HashMap<String, Option<ItemDetails>>,
+    /// The Home tile the pointer rests on, as `row:item id` (one title can sit in two rows).
+    pub open_tile: Option<String>,
+    /// The silent clip playing in the open tile, by the same key. Dropped when it closes.
+    pub tile_clip: Option<(String, rune::Player)>,
+    /// Which of Home's rotating hero titles shows, counted up without bound (the view takes
+    /// it modulo how many there are).
+    pub hero_at: usize,
+    /// Clock time the current hero title appeared, 0 until `poll` first sees it.
+    pub hero_since: f64,
+    /// The silent clip playing in the hero, by item id.
+    pub hero_clip: Option<(String, rune::Player)>,
     /// Every episode TMDB lists for the series currently open, by season.
     pub series_episodes: Vec<SeasonInfo>,
     /// The series title the provider knows, in the viewer's language.
@@ -664,6 +679,12 @@ impl Default for State {
             latest: Vec::new(),
             wanted: Vec::new(),
             details: None,
+            previews: Default::default(),
+            open_tile: None,
+            tile_clip: None,
+            hero_at: 0,
+            hero_since: 0.0,
+            hero_clip: None,
             series_episodes: Vec::new(),
             series_title: None,
             episode_details: None,
@@ -821,18 +842,31 @@ impl State {
     /// Open a movie's page, or its series page for an episode.
     /// The poster for a library item, when TMDB can provide one.
     pub fn poster(&self, item: &LibraryItem) -> Option<String> {
-        self.caps
-            .tmdb
-            .then(|| crate::catalog::poster_of(&self.library, item))
+        self.picture(item, Picture::Poster)
     }
 
     /// The backdrop for a library item as canvas pixels, for the hero banner, when TMDB can
     /// provide one.
     pub fn backdrop(&self, item: &LibraryItem) -> Option<rune::Pixels> {
+        let url = self.picture(item, Picture::Backdrop)?;
+        crate::catalog::backdrop::pixels(&format!("{url}?size=w1280"))
+    }
+
+    /// `item`'s TMDB logo, when TMDB can provide one; blank until it arrives or if it has none.
+    pub fn logo(&self, item: &LibraryItem) -> Option<rune::Pixels> {
+        crate::catalog::backdrop::pixels(&self.picture(item, Picture::Logo)?)
+    }
+
+    /// The landscape still for a library item's wide tile, when TMDB can provide one.
+    pub fn still(&self, item: &LibraryItem) -> Option<String> {
+        self.picture(item, Picture::Backdrop)
+    }
+
+    /// Where the server serves `item`'s `picture`, when TMDB can provide one.
+    fn picture(&self, item: &LibraryItem, picture: Picture) -> Option<String> {
         self.caps
             .tmdb
-            .then(|| crate::catalog::backdrop_of(&self.library, item))
-            .and_then(|url| crate::catalog::backdrop::pixels(&url))
+            .then(|| crate::catalog::picture_of(&self.library, item, picture))
     }
 
     pub fn next(&self) -> u64 {
@@ -912,7 +946,13 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         Screen::History => history::view(state, cx, &kit),
     };
 
-    let mut content = col().w_full().max_w(tokens::CONTENT_MAX_W).gap(20.0);
+    // The streaming Home runs edge to edge: no width cap, no padding, no page title; its
+    // hero and rows set their own gutter.
+    let full_bleed = screen == Screen::Home && home::streaming(state);
+    let mut content = col().w_full().gap(20.0);
+    if !full_bleed {
+        content = content.max_w(tokens::CONTENT_MAX_W);
+    }
     // Every screen writes its last answer or failure to `status`; show it rather than
     // letting the message vanish behind the next one.
     if !state.status.trim().is_empty() {
@@ -929,10 +969,12 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         content = content.child(attention);
     }
     // A movie or series page is titled by the item itself.
-    if !matches!(
-        screen,
-        Screen::ItemDetail | Screen::Seasons | Screen::Episode
-    ) {
+    if !full_bleed
+        && !matches!(
+            screen,
+            Screen::ItemDetail | Screen::Seasons | Screen::Episode
+        )
+    {
         content = content.child(components::page_header(
             &kit,
             i18n::t(state.lang, page_title(screen)),
@@ -945,7 +987,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .grow(1.0)
-        .padding(tokens::SPACE_4)
+        .padding(if full_bleed { 0.0 } else { tokens::SPACE_4 })
         .fill(kit.c.bg_base)
         .items_center()
         .role("main")
@@ -1421,7 +1463,8 @@ fn disable_async_pipeline_warm() {
 
 fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     let searched = crate::screens::library::poll_remote_search(state, clock, tx);
-    poll_player(state, clock, tx) || searched
+    let hero = crate::screens::home::poll_hero(state, clock, tx);
+    poll_player(state, clock, tx) || searched || hero
 }
 
 /// Sample the web player's clock while it plays. The `<video>` element advances on its own, so

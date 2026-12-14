@@ -34,6 +34,9 @@ pub mod tokens {
     pub const SIDEBAR_W: f32 = 240.0;
     /// Widest the page content grows on large windows.
     pub const CONTENT_MAX_W: f32 = 1100.0;
+    /// Side margin of a full-bleed page (the streaming Home), where rows and the hero's
+    /// text start while the pictures run to the window's edges.
+    pub const PAGE_GUTTER: f32 = 48.0;
 
     /// Small radius for chips and inputs inside cards.
     pub const RADIUS_SM: f32 = 4.0;
