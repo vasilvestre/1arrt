@@ -1331,7 +1331,7 @@ fn attention_strip(state: &State, kit: &Kit) -> Option<El> {
     None
 }
 
-fn page_title(s: Screen) -> &'static str {
+pub(crate) fn page_title(s: Screen) -> &'static str {
     match s {
         Screen::Login => "Login",
         Screen::Home => "Home",
@@ -1356,7 +1356,7 @@ fn page_title(s: Screen) -> &'static str {
     }
 }
 
-fn page_subtitle(s: Screen) -> &'static str {
+pub(crate) fn page_subtitle(s: Screen) -> &'static str {
     match s {
         Screen::Login => "Sign in to your library",
         Screen::Home => "Continue watching and recently added",

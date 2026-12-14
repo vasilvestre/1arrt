@@ -221,6 +221,24 @@ pub async fn redeem(
     })
 }
 
+/// The app shell and its embedded assets a guest page needs to render.
+pub fn static_allowed(path: &str) -> bool {
+    path == "/"
+        || matches!(
+            path,
+            "/index.html"
+                | "/app.js"
+                | "/app_bg.wasm"
+                | "/app.d.ts"
+                | "/app_bg.wasm.d.ts"
+                | "/Inter-Regular.ttf"
+                | "/Inter-Medium.ttf"
+                | "/Inter-SemiBold.ttf"
+                | "/favicon.ico"
+        )
+        || path.starts_with("/snippets/")
+}
+
 /// Whether a guest request may reach this method and path. Deliberately an
 /// allowlist: anything new in the API is refused until it is added here.
 pub fn allows(method: &Method, path: &str) -> bool {

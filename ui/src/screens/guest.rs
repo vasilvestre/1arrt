@@ -1,11 +1,11 @@
 //! The view-only shell a guest link opens: no Manage navigation, no admin
 //! chrome, just the invited title or the library and the player.
 
-use crate::screens::{detail, episode, home, library, seasons, titles};
+use crate::screens::{detail, episode, home, library, seasons, titles, toolbars};
 use crate::theme::tokens;
-use crate::{State, components};
+use crate::{State, components, i18n};
 use rune::{Cx, El, ScrollSpec, col, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, Toolbar, root};
 
 fn error_copy(code: &str) -> (&'static str, &'static str) {
     match code {
@@ -95,6 +95,7 @@ fn js_now_seconds() -> f64 {
 }
 
 fn bar(state: &State, kit: &Kit) -> El {
+    let ink = kit.c.text_base;
     let label = state
         .guest
         .as_ref()
@@ -110,34 +111,32 @@ fn bar(state: &State, kit: &Kit) -> El {
     } else {
         format!("Guest access ends in {left}")
     };
-    row()
-        .w_full()
-        .items_center()
-        .gap(12.0)
-        .px(tokens::SPACE_4)
-        .py(12.0)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_base)
-        .child(
-            text("onerarrt".to_string())
-                .font(kit.ty.body_medium)
-                .color(kit.c.text_base),
+    let name = text("onerarrt")
+        .font(rune::TextStyle::new(22.0, 800.0))
+        .color(ink)
+        .role("link")
+        .label(i18n::t(state.lang, "Home"))
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|s: &mut State| s.screen = crate::Screen::Home)
+        .pr(20.0);
+    let badge = if label.is_empty() {
+        "Guest".to_string()
+    } else {
+        format!("Guest · {label}")
+    };
+    Toolbar::new()
+        .leading(
+            row()
+                .gap(12.0)
+                .items_center()
+                .child(name)
+                .child(text(badge).font(kit.ty.body_medium).color(kit.c.text_muted)),
         )
-        .child(
-            text(if label.is_empty() {
-                "Guest".to_string()
-            } else {
-                label
-            })
-            .font(kit.ty.small)
-            .color(kit.c.text_muted),
-        )
-        .child(
-            text(left_text)
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
-                .grow(1.0),
-        )
+        .trailing(text(left_text).font(kit.ty.small).color(kit.c.text_muted))
+        .build(kit)
+        .label("Guest toolbar")
+        .h(toolbars::WATCH_BAR_H)
+        .px(tokens::PAGE_GUTTER)
 }
 
 pub fn shell(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
@@ -167,6 +166,18 @@ pub fn shell(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
             |s: &mut State| s.status.clear(),
         ));
     }
+    if !full_bleed
+        && !matches!(
+            screen,
+            crate::Screen::ItemDetail | crate::Screen::Seasons | crate::Screen::Episode
+        )
+    {
+        content = content.child(components::page_header(
+            kit,
+            i18n::t(state.lang, crate::page_title(screen)),
+            i18n::t(state.lang, crate::page_subtitle(screen)),
+        ));
+    }
     content = content.child(body);
     let main = col()
         .w_full()
@@ -180,10 +191,13 @@ pub fn shell(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
         .scroll(ScrollSpec::default())
         .on_scroll_offset(crate::screens::titles::page_scrolled)
         .child(content);
-    col()
-        .w_full()
-        .h_full()
-        .fill(kit.c.bg_base)
-        .child(bar(state, kit))
-        .child(main)
+    let bar = bar(state, kit);
+    root(
+        col()
+            .w_full()
+            .h_full()
+            .child(main.pt(toolbars::WATCH_BAR_H))
+            .child(bar.pin(Some(0.0), Some(0.0), Some(0.0), None)),
+        Vec::new(),
+    )
 }

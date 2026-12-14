@@ -1316,7 +1316,10 @@ pub fn apply_guest(state: &mut State, body: &str) {
     {
         state.screen = Screen::ItemDetail;
         state.selected_item = Some(item_id);
-    } else {
+    } else if !matches!(
+        state.screen,
+        Screen::Home | Screen::Library | Screen::ItemDetail | Screen::Seasons | Screen::Episode
+    ) {
         state.screen = Screen::Home;
     }
     state.guest = Some(info);

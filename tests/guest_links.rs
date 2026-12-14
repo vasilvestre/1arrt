@@ -125,6 +125,28 @@ async fn item_link_is_scoped_and_progress_stays_separate() {
     assert_eq!(res.headers().get(header::LOCATION).unwrap(), "/");
     let cookie = set_cookie_token(&res).expect("guest cookie");
 
+    // The app shell and its assets stay reachable so the guest page can render.
+    let shell = call(
+        &app,
+        Request::builder()
+            .uri("/")
+            .header(header::COOKIE, format!("onr_guest={cookie}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_ne!(shell.status(), StatusCode::FORBIDDEN);
+    let metrics = call(
+        &app,
+        Request::builder()
+            .uri("/metrics")
+            .header(header::COOKIE, format!("onr_guest={cookie}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(metrics.status(), StatusCode::FORBIDDEN);
+
     let status = json(call(&app, as_guest("/api/v1/guest", &cookie, "GET", None)).await).await;
     assert_eq!(status["guest"], true);
     assert_eq!(status["scope"], "item");

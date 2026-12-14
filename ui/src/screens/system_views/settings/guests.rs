@@ -92,7 +92,7 @@ fn link_row(kit: &Kit, link: &crate::GuestLinkRow) -> El {
                     text(format!(
                         "{} · ends {} · {} · {}",
                         status_label(link),
-                        link.expires_at,
+                        crate::stamp_label(&link.expires_at),
                         uses,
                         per_ip
                     ))

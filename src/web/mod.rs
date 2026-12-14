@@ -6,7 +6,7 @@ use axum::routing::{any, post};
 use axum::{
     Router,
     extract::{ConnectInfo, MatchedPath, Request, State},
-    http::{StatusCode, header},
+    http::{Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -326,14 +326,22 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: N
         match crate::guest::resolve_session(&auth.pool, &token).await {
             Ok(ctx) => {
                 let method = request.method().clone();
-                if !crate::guest::allows(&method, &path) {
+                // The app shell and its assets stay reachable so the guest
+                // page renders; the API goes through its own allowlist.
+                let allowed = if path.starts_with("/api/v1") {
+                    crate::guest::allows(&method, &path)
+                } else {
+                    method == Method::GET && crate::guest::static_allowed(&path)
+                };
+                if !allowed {
                     return (
                         StatusCode::FORBIDDEN,
                         axum::Json(serde_json::json!({"error": "guest access is view-only"})),
                     )
                         .into_response();
                 }
-                if let Some(item_id) = guest_item_id(&path)
+                if path.starts_with("/api/v1")
+                    && let Some(item_id) = guest_item_id(&path)
                     && !crate::guest::item_allowed(&auth.pool, &ctx, &item_id).await
                 {
                     return (
