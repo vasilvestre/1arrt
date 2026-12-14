@@ -303,16 +303,20 @@ if renames:
 
     # The wasm imports our own `module = "/src/x.js"` snippets by the same path, so the folder
     # rename has to reach the binary too. Both ids are 16 hex, so the string keeps its length
-    # and the import section stays valid.
+    # and the import section stays valid. The match has no leading `./`, so it covers both
+    # forms wasm-bindgen writes.
     wasm = dir / f"{out_name}_bg.wasm"
     if wasm.is_file():
         data = wasm.read_bytes()
         for old, new in renames.items():
-            old_b = f"./snippets/{old}/".encode()
-            new_b = f"./snippets/{new}/".encode()
+            old_b = f"snippets/{old}/".encode()
+            new_b = f"snippets/{new}/".encode()
             if len(old_b) != len(new_b):
                 sys.exit(f"snippet rename changes length: {old} -> {new}")
             data = data.replace(old_b, new_b)
+        for old in renames:
+            if f"snippets/{old}/".encode() in data:
+                sys.exit(f"snippet import still names {old} after the rewrite")
         wasm.write_bytes(data)
 PY
 }
