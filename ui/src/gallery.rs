@@ -26,9 +26,6 @@ pub struct State {
     /// The public-domain film behind the watch story. Browsers only: native builds here have
     /// no video backend, and the golden tests need a still frame.
     film: Option<rune::Player>,
-    /// A still from that film behind the hero story, which `scripts/gallery-web.sh` writes
-    /// beside the page. Set in `setup`; the cache stays alive with it.
-    hero: Option<(rune::ImageCache, rune::Image)>,
     pub theme: &'static str,
     pub dark: bool,
 }
@@ -42,7 +39,6 @@ impl Default for State {
             submenu_open: false,
             shell_nav_open: true,
             film: None,
-            hero: None,
             theme: theme::GLASS_THEME,
             dark: true,
         }
@@ -576,7 +572,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 &kit,
                 "Test Movie",
                 "2024 · Action",
-                state.hero.as_ref().map(|(_, image)| image.pixels()),
+                // A still from the film, which `scripts/gallery-web.sh` writes beside the page.
+                crate::catalog::backdrop::pixels("media/hero.jpg").as_ref(),
                 |_: &mut State| {},
                 |_: &mut State| {},
             ),
@@ -600,11 +597,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
 /// The gallery application, ready to run natively or in the browser.
 pub fn app() -> rune::App<State> {
     rune::App::new(rune::AppSpec {
-        setup: Some(|state, waker| {
-            let images = rune::ImageCache::new(waker);
-            let still = images.url("media/hero.jpg", 1280.0, 2.0);
-            state.hero = Some((images, still));
-        }),
+        setup: Some(|_, waker| crate::catalog::backdrop::setup(waker)),
         ..rune::AppSpec::new("onerarrt gallery", (1200.0, 900.0), State::default, view)
     })
 }
