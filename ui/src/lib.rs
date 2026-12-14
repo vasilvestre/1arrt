@@ -1780,6 +1780,28 @@ pub fn connect(s: &mut State) {
 pub fn start() {
     #[cfg(target_arch = "wasm32")]
     disable_async_pipeline_warm();
+    // A software WebGL2 adapter (RDP, VM) has no WebGPU adapter, and asking
+    // WebGPU first only logs "No available adapters." before the WebGL2
+    // fallback. Skip the WebGPU probe when the GL renderer is software.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = js_sys::eval(
+            r#"(() => {
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2');
+    if (!gl) return;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const info = ext
+      ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL))
+      : String(gl.getParameter(gl.RENDERER));
+    if (/swiftshader|llvmpipe|lavapipe|microsoft basic render driver|software/i.test(info)) {
+      Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
+    }
+  } catch (e) {}
+})()"#,
+        );
+    }
     #[cfg(target_arch = "wasm32")]
     if let Some(window) = web_sys::window() {
         let search = window.location().search().unwrap_or_default();

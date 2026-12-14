@@ -465,115 +465,6 @@ pub fn media_card_wide<S: 'static>(
         )
 }
 
-/// Width of an [`episode_card`].
-pub const EPISODE_W: f32 = 300.0;
-
-/// What an [`episode_card`] shows of one episode. Labels come translated from the caller.
-pub struct EpisodeCard<'a> {
-    pub number: i64,
-    pub title: &'a str,
-    /// Air date and length, then where it stands: watched, where to resume, no file yet.
-    pub meta: &'a str,
-    pub overview: &'a str,
-    pub still: Option<&'a str>,
-    /// How far in the viewer is, 0 to 1, once started and not finished.
-    pub progress: Option<f32>,
-    /// Whether a file is here to play; a card without one reads dimmer.
-    pub playable: bool,
-}
-
-/// An episode as a large card for a series page: its 16:9 still over its number while it
-/// loads, a progress bar once started, then number and title, facts, two lines of synopsis
-/// and `actions` (such as Details, or Request when there is no file). The still is a
-/// `web_image`, which nothing can paint over, so everything else sits under it. Pressing the
-/// card calls `on_press`; it lifts under the pointer like the other cards.
-pub fn episode_card<S: 'static>(
-    kit: &Kit,
-    card: EpisodeCard,
-    on_press: impl Fn(&mut S) + 'static,
-    actions: El,
-) -> El {
-    let h = EPISODE_W * 9.0 / 16.0;
-    let mut still = el()
-        .w(EPISODE_W)
-        .h(h)
-        .radius(kit.radius.md)
-        .clip_rounded(kit.radius.md)
-        .fill(kit.c.layer_02)
-        .items_center()
-        .justify_center()
-        .child(
-            text(card.number.to_string())
-                .font(TextStyle::new(36.0, 700.0))
-                .color(kit.c.text_faint),
-        );
-    if let Some(url) = card.still {
-        still = still.web_image_fit(url, SurfaceFit::Fill);
-    }
-    let mut picture = col()
-        .w(EPISODE_W)
-        .gap(4.0)
-        .child(lift(still).radius(kit.radius.md));
-    if let Some(done) = card.progress {
-        picture = picture.child(
-            el().w(EPISODE_W)
-                .h(3.0)
-                .radius(2.0)
-                .fill(kit.c.layer_03)
-                .child(
-                    el().w(EPISODE_W * done.clamp(0.0, 1.0))
-                        .h_full()
-                        .radius(2.0)
-                        .fill(kit.c.bg_accent),
-                ),
-        );
-    }
-    let ink = if card.playable {
-        kit.c.text_base
-    } else {
-        kit.c.text_muted
-    };
-    let mut body = col().w(EPISODE_W).gap(2.0).child(
-        text(format!("{}. {}", card.number, card.title))
-            .font(kit.ty.body_medium)
-            .color(ink)
-            .truncate(),
-    );
-    if !card.meta.is_empty() {
-        body = body.child(
-            text(card.meta.to_string())
-                .font(kit.ty.text_xsmall)
-                .color(kit.c.text_muted)
-                .truncate(),
-        );
-    }
-    if !card.overview.is_empty() {
-        body = body.child(
-            text(card.overview.to_string())
-                .font(kit.ty.text_xsmall)
-                .color(kit.c.text_faint)
-                .wrap()
-                .max_lines(2),
-        );
-    }
-    col()
-        .w(EPISODE_W)
-        .gap(8.0)
-        .child(
-            col()
-                .gap(8.0)
-                .role("button")
-                .label(card.title.to_string())
-                .cursor(rune::Cursor::Pointer)
-                .hover_scale(1.03)
-                .press_scale(0.98)
-                .on_press(on_press)
-                .child(picture)
-                .child(body),
-        )
-        .child(actions)
-}
-
 /// Height of [`hero_banner`].
 pub const HERO_H: f32 = 540.0;
 
@@ -975,13 +866,13 @@ thread_local! {
 /// One horizontal carousel of cards: it scrolls sideways and fades at the edge that hides
 /// more. On a full-bleed page (`gutter` > 0) the page margins hold arrows that page it,
 /// shown while the pointer is on the row; the padding leaves room for a card's hover lift.
-pub fn carousel<S: 'static>(key: &str, gutter: f32, cards: Vec<El>) -> El {
+fn carousel<S: 'static>(key: &str, gutter: f32, cards: Vec<El>) -> El {
     let key = format!("carousel-{key}");
     let watched = key.clone();
     let scroller = col()
         .key(key.clone())
-        .grow(1.0)
-        .min_w(0.0)
+        .w_full()
+        .h_fit()
         .scroll_x()
         .scroll_edge_fade(32.0)
         .on_scroll_offset(move |at| {
