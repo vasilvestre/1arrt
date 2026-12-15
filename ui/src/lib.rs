@@ -500,6 +500,8 @@ pub struct State {
     pub pictures: crate::catalog::Pictures,
     /// Every episode TMDB lists for the series currently open, by season.
     pub series_episodes: Vec<SeasonInfo>,
+    /// The season tab last picked, with the series it was picked on.
+    pub season_tab: Option<(String, i64)>,
     /// The series title the provider knows, in the viewer's language.
     pub series_title: Option<String>,
     /// What TMDB knows about the episode file currently open on the Episode screen.
@@ -731,6 +733,7 @@ impl Default for State {
             page_resting: true,
             pictures: Default::default(),
             series_episodes: Vec::new(),
+            season_tab: None,
             series_title: None,
             episode_details: None,
             calendar_items: Vec::new(),
@@ -1424,9 +1427,10 @@ fn disable_async_pipeline_warm() {
 /// so its work must not grow with the library (`tests/frame_budget.rs` holds it to that).
 pub fn poll(state: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     let searched = crate::screens::library::poll_remote_search(state, clock, tx);
-    crate::screens::titles::poll_clips(state, clock, tx);
+    let scrolled = crate::screens::titles::poll_clips(state, clock, tx);
     let hero = crate::screens::titles::poll_hero(state, clock, tx);
-    poll_player(state, clock, tx) || searched || hero
+    let seasons = crate::screens::seasons::poll(state, tx);
+    poll_player(state, clock, tx) || searched || hero || scrolled || seasons
 }
 
 /// Sample the web player's clock while it plays. The `<video>` element advances on its own, so

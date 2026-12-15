@@ -769,10 +769,9 @@ pub fn view(state: &State, cx: &mut Cx<State>, kit: &Kit) -> El {
     let mut layer = Vec::new();
 
     let player = state.playback.player.as_ref();
-    // Hand the surface to the renderer as soon as the player exists: Rune only
-    // registers its video hook (and enables web playback) when a video element
-    // is built, and the player must load before `loading` can ever clear.
-    let showing = player;
+    // Do not hand the surface to the renderer until the browser has a decoded frame. Importing
+    // a video element before its first frame throws inside wgpu on WebGPU.
+    let showing = player.filter(|_| !state.playback.loading);
     let playing = player.is_some_and(Player::is_playing);
     let in_pip = player.is_some_and(Player::is_picture_in_picture);
     let mode_badge = match state.playback.mode.as_str() {
