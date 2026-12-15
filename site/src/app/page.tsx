@@ -149,6 +149,12 @@ export default function Home() {
             >
               Source
             </a>
+            <a
+              href="https://vasilvestre.dev/legal"
+              className="hover:text-brand-primary-text"
+            >
+              Privacy
+            </a>
           </div>
         </div>
       </footer>

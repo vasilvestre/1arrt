@@ -40,6 +40,8 @@ export default function RootLayout({
             defer
             src="https://stats.vasilvestre.dev/script.js"
             data-website-id="c05af38b-3f0b-4e19-a050-5b376198f058"
+            data-exclude-search="true"
+            data-do-not-track="true"
           />
         )}
       </head>
