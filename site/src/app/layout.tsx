@@ -9,6 +9,7 @@ import { Inter, Roboto_Flex } from "next/font/google";
 import type React from "react";
 
 const isDev = process.env.NODE_ENV === "development";
+const isProd = process.env.NODE_ENV === "production";
 
 const body = Inter({ subsets: ["latin"], variable: "--body-font" });
 const heading = Roboto_Flex({
@@ -34,6 +35,13 @@ export default function RootLayout({
       <head>
         <meta name="theme-color" content="#E6FAF8" />
         <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+        {isProd && (
+          <script
+            defer
+            src="https://stats.vasilvestre.dev/script.js"
+            data-website-id="c05af38b-3f0b-4e19-a050-5b376198f058"
+          />
+        )}
       </head>
       <body className={`${body.variable} ${heading.variable}`}>
         {!isDev && gtmId && (
