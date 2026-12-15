@@ -846,6 +846,7 @@ pub fn ambient(kit: &Kit, picture: Option<&Pixels>, key: &str) -> El {
     // It reaches up past the page's top padding, so a bar floating there sits on the wash too.
     let wash = el()
         .pin(Some(0.0), Some(-AMBIENT_REACH), Some(0.0), None)
+        .w_full()
         .h(AMBIENT_H + AMBIENT_REACH);
     // One opaque picture with the fade to the page baked in. A fill, the picture and a gradient
     // on top cost three passes over the top of the screen on every frame a clip plays; until
