@@ -248,8 +248,10 @@ jobs:
           tool: cross
       - uses: Swatinem/rust-cache@v2
         with:
-          # One entry per runner OS. The `full` variant saves it, `media` restores.
-          shared-key: ${{ matrix.target.os }}
+          # One entry per target. Sharing a cache with the host check job or across
+          # cross targets restored a corrupted zerofrom_derive artifact.
+          prefix-key: v1-rust-release
+          shared-key: ${{ matrix.target.target }}
           save-if: ${{ matrix.variant.label == 'full' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
       - uses: actions/download-artifact@v8
         with:
