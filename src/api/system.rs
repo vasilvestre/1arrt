@@ -345,6 +345,8 @@ pub(crate) async fn debug_routes() -> Json<serde_json::Value> {
         "GET /readyz",
         "GET /metrics",
         "GET /api/v1/version",
+        "GET /api/v1/update",
+        "POST /api/v1/update/install",
         "GET /api/v1/capabilities",
         "GET /api/v1/debug/config",
         "GET /api/v1/settings/access",

@@ -39,10 +39,11 @@ pub fn ssdp_response(base_url: &str, st: &str) -> String {
          CACHE-CONTROL: max-age=1800\r\n\
          EXT:\r\n\
          LOCATION: {base_url}/dlna/description.xml\r\n\
-         SERVER: onerarrt/0.1.0 UPnP/1.1 DLNADOC/1.50\r\n\
+         SERVER: onerarrt/{} UPnP/1.1 DLNADOC/1.50\r\n\
          ST: {st}\r\n\
          USN: uuid:{id}::{st}\r\n\
          \r\n",
+        env!("CARGO_PKG_VERSION"),
         id = server_id(),
     )
 }

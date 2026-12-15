@@ -117,7 +117,7 @@ pub async fn any_available(pool: Option<&SqlitePool>) -> bool {
     !providers(pool).await.is_empty()
 }
 
-const USER_AGENT: &str = "onerarrt/0.1.0";
+const USER_AGENT: &str = concat!("onerarrt/", env!("CARGO_PKG_VERSION"));
 
 /// A show name without its trailing year, lowercased, for comparing names.
 fn show_key(name: &str) -> String {

@@ -23,6 +23,7 @@ pub mod media;
 pub mod observability;
 #[cfg(feature = "plugins")]
 pub mod plugins;
+pub mod update;
 pub mod web;
 
 // Stable crate-level re-exports keep external paths working after the modules

@@ -53,6 +53,149 @@ pub fn view(state: &State, kit: &Kit) -> El {
                 .child(Badge::new(format!("workers: {workers}")).build(kit)),
         ),
     )
+    .child(
+        group(
+            kit,
+            "Updates",
+            "Check the published GitHub releases and install a newer build in place. \
+             The server restarts after installing.",
+        )
+        .child(updates(state, kit)),
+    )
+}
+
+/// Update channel and the last GitHub release check, with an in-place install button.
+fn updates(state: &State, kit: &Kit) -> El {
+    let mut column = col().w_full().gap(12.0).child(chips(
+        kit,
+        "Channel",
+        [("Stable", "stable"), ("Dev", "dev")].map(|(label, channel)| {
+            let action: ChipAction = Box::new(move |s: &mut State| {
+                s.update_channel = channel.to_string();
+                s.update_info = None;
+                s.status.clear();
+            });
+            (label.to_string(), state.update_channel == channel, action)
+        }),
+    ));
+    if let Some(info) = &state.update_info {
+        let available = info["available"].as_bool().unwrap_or(false);
+        let message = info["message"].as_str();
+        let tag = info["latest_tag"].as_str();
+        let published = info["published_at"]
+            .as_str()
+            .map(|date| date.get(..10).unwrap_or(date));
+        let variant = info["variant"].as_str().unwrap_or("media");
+        let current = info["current_version"].as_str().unwrap_or("?");
+        let commit = info["current_commit"]
+            .as_str()
+            .filter(|commit| !commit.is_empty())
+            .map(|commit| commit.get(..7).unwrap_or(commit));
+        let warning = available
+            || message.is_some_and(|message| {
+                message.starts_with("No ")
+                    || message.starts_with("Release ")
+                    || message.starts_with("A new release")
+            });
+        let title = if available {
+            format!("Update available: {}", tag.unwrap_or("new release"))
+        } else {
+            message
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("onerarrt {current} is up to date."))
+        };
+        let mut description = format!("{variant} build");
+        if available {
+            description.push_str(&format!(
+                " for {} published {}",
+                info["target"].as_str().unwrap_or("this platform"),
+                published.unwrap_or("at an unknown date")
+            ));
+        } else if let Some(commit) = commit {
+            description.push_str(&format!(" · current commit {commit}"));
+        }
+        let callout = if warning {
+            Callout::warning()
+        } else {
+            Callout::success()
+        };
+        column = column.child(callout.title(title).description(description).build(kit));
+        if available && info["install_supported"].as_bool().unwrap_or(false) {
+            let label = format!("Install {} and restart", tag.unwrap_or("update"));
+            column = column.child(
+                row().child(
+                    Button::new(label)
+                        .variant(ButtonVariant::Submit)
+                        .on_press(|s: &mut State| install_update(s))
+                        .build(kit),
+                ),
+            );
+        }
+    }
+    let check_label = if state.update_busy {
+        "Checking..."
+    } else {
+        "Check for updates"
+    };
+    column.child(
+        row().child(
+            Button::new(check_label)
+                .variant(if state.update_busy {
+                    ButtonVariant::Loading
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(|s: &mut State| check_update(s))
+                .build(kit),
+        ),
+    )
+}
+
+fn check_update(state: &mut State) {
+    if state.update_busy {
+        return;
+    }
+    let channel = state.update_channel.clone();
+    state.update_busy = true;
+    state.status = "Checking GitHub releases...".to_string();
+    crate::client::spawn_get(&format!("update?channel={channel}"), |s, resp| {
+        s.update_busy = false;
+        match serde_json::from_str::<serde_json::Value>(&resp) {
+            Ok(v) if v.get("current_version").is_some() => {
+                s.update_info = Some(v);
+                s.status.clear();
+            }
+            Ok(v) => s.status = v["error"].as_str().unwrap_or(&resp).to_string(),
+            Err(_) if resp.is_empty() => s.status = "No answer from the server.".to_string(),
+            Err(_) => s.status = resp,
+        }
+    });
+}
+
+fn install_update(state: &mut State) {
+    if state.update_busy {
+        return;
+    }
+    let channel = state.update_channel.clone();
+    state.update_busy = true;
+    state.status = "Downloading and installing the update...".to_string();
+    let body = serde_json::json!({ "channel": channel }).to_string();
+    crate::client::spawn_post_json("update/install", body, |s, resp| {
+        s.update_busy = false;
+        match serde_json::from_str::<serde_json::Value>(&resp) {
+            Ok(v) if v.get("ok").is_some() => {
+                s.update_info = None;
+                s.status =
+                    "Update installed. The server restarts now; reload when it answers again."
+                        .to_string();
+            }
+            Ok(v) => s.status = v["error"].as_str().unwrap_or(&resp).to_string(),
+            Err(_) if resp.is_empty() => {
+                s.status = "The server restarted. Reload when it answers again.".to_string();
+            }
+            Err(_) => s.status = resp,
+        }
+    });
 }
 
 pub fn language(state: &State, kit: &Kit) -> El {

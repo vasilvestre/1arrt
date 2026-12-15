@@ -588,6 +588,11 @@ pub struct State {
     /// the server restarted or was updated.
     pub server_instance: String,
     pub server_changed: bool,
+    /// Channel picked in Settings > General: "stable" or "dev".
+    pub update_channel: String,
+    /// Last `GET /update` answer, cleared when the channel changes.
+    pub update_info: Option<serde_json::Value>,
+    pub update_busy: bool,
     pub root_movies: TextEdit,
     pub root_tv: TextEdit,
     pub root_anime: TextEdit,
@@ -827,6 +832,9 @@ impl Default for State {
             access_info: String::new(),
             server_instance: String::new(),
             server_changed: false,
+            update_channel: "stable".to_string(),
+            update_info: None,
+            update_busy: false,
             root_movies: TextEdit::new(""),
             root_tv: TextEdit::new(""),
             root_anime: TextEdit::new(""),

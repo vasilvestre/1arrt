@@ -1,6 +1,7 @@
 pub mod mcp;
 
 pub mod system;
+pub mod update;
 use system::*;
 
 #[cfg(feature = "arr")]
@@ -625,6 +626,8 @@ pub fn router_with_state(state: AppState) -> Router {
         )
         .route("/api/v1/exclusions/{id}", delete(delete_exclusion))
         .route("/api/v1/version", get(version))
+        .route("/api/v1/update", get(update::check_update))
+        .route("/api/v1/update/install", post(update::install_update))
         .route("/api/v1/openapi.json", get(openapi))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/debug/routes", get(debug_routes))
@@ -1371,7 +1374,6 @@ impl ApiError {
         }
     }
 
-    #[cfg(feature = "arr")]
     fn bad_gateway(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_GATEWAY,
@@ -1399,7 +1401,6 @@ impl ApiError {
 /// headers, bearer token, or API key) passes, matching how installs that
 /// have not configured authentication already behave for every other
 /// endpoint.
-#[cfg(feature = "arr")]
 fn require_admin(user: Option<&crate::auth::CurrentUser>) -> Result<(), ApiError> {
     match user {
         Some(user) if !user.is_admin() => Err(ApiError::forbidden("admin role required")),
