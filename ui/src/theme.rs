@@ -87,13 +87,13 @@ const GLASS_BLUR: f32 = 18.0;
 /// Opacity of a [`GLASS_THEME`] tint over the blur, low enough for the picture to read through.
 const GLASS_TINT_ALPHA: f32 = 0.62;
 
-/// Home layout names a user can pick in Settings > General. `Classic` is the existing
+/// Home layout names a user can pick in Settings > General. `Classic` is the
 /// shelves-only Home; `Streaming` adds a hero banner above them (see
 /// `components::hero_banner` and `screens::library_views::home`).
 pub const LAYOUTS: [&str; 2] = ["Classic", "Streaming"];
 
 /// The layout used when no layout is stored, or a stored name is no longer valid.
-pub const DEFAULT_LAYOUT: &str = "Classic";
+pub const DEFAULT_LAYOUT: &str = "Streaming";
 
 /// UI mode names a user can pick in Settings > General. `full` shows both Watch and
 /// Manage with a toggle; `admin` hides Watch, for a server whose viewers play through a

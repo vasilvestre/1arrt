@@ -382,7 +382,7 @@ function __wbg_get_imports() {
         __wbg_clear_cb96796cc568b7c8: function(arg0, arg1) {
             arg0.clear(arg1 >>> 0);
         },
-        __wbg_clientCapabilities_cc27c8a095cdc694: function(arg0) {
+        __wbg_clientCapabilities_3f6ce5614e616899: function(arg0) {
             const ret = clientCapabilities();
             const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
@@ -562,7 +562,7 @@ function __wbg_get_imports() {
             const ret = arg0.createFramebuffer();
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
-        __wbg_createHlsSource_0f341fd3cb4f9e5b: function(arg0, arg1, arg2, arg3) {
+        __wbg_createHlsSource_233e23039ab7b5f6: function(arg0, arg1, arg2, arg3) {
             const ret = createHlsSource(getStringFromWasm0(arg1, arg2), arg3);
             const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
@@ -862,7 +862,7 @@ function __wbg_get_imports() {
             const ret = arg0.displayWidth;
             return ret;
         },
-        __wbg_disposeHlsSource_bcca0e882106b9f1: function(arg0, arg1) {
+        __wbg_disposeHlsSource_baec27e872246761: function(arg0, arg1) {
             disposeHlsSource(getStringFromWasm0(arg0, arg1));
         },
         __wbg_document_9854e03c05fc8834: function(arg0) {
@@ -1315,11 +1315,11 @@ function __wbg_get_imports() {
             const ret = arg0.history;
             return ret;
         }, arguments); },
-        __wbg_hlsBuffered_42e6b42acbb592ae: function(arg0, arg1) {
+        __wbg_hlsBuffered_3eec5b4ec3d339e9: function(arg0, arg1) {
             const ret = hlsBuffered(getStringFromWasm0(arg0, arg1));
             return ret;
         },
-        __wbg_hlsSourceError_64bd8bf413344846: function(arg0, arg1, arg2) {
+        __wbg_hlsSourceError_9f7a8fc411a1ed3e: function(arg0, arg1, arg2) {
             const ret = hlsSourceError(getStringFromWasm0(arg1, arg2));
             const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
@@ -2251,7 +2251,7 @@ function __wbg_get_imports() {
         __wbg_setFullScreen_8c62fe9bee48769e: function(arg0, arg1) {
             setFullScreen(arg0, arg1 !== 0);
         },
-        __wbg_setHlsPlayhead_e96bb9cf213f0b1b: function(arg0, arg1, arg2) {
+        __wbg_setHlsPlayhead_80b4c9b035a54302: function(arg0, arg1, arg2) {
             setHlsPlayhead(getStringFromWasm0(arg0, arg1), arg2);
         },
         __wbg_setLineDash_9fc0f9169c542b64: function() { return handleError(function (arg0, arg1) {
@@ -2260,7 +2260,7 @@ function __wbg_get_imports() {
         __wbg_setLineDash_b183bd71f3368661: function() { return handleError(function (arg0, arg1) {
             arg0.setLineDash(arg1);
         }, arguments); },
-        __wbg_setMediaSession_efa73f7dfcb01ff1: function(arg0, arg1) {
+        __wbg_setMediaSession_ad9aef10cc60839a: function(arg0, arg1) {
             setMediaSession(getStringFromWasm0(arg0, arg1));
         },
         __wbg_setPipeline_823fe7d48236b840: function(arg0, arg1) {
@@ -3140,7 +3140,7 @@ function __wbg_get_imports() {
         __wbg_sync_f07b6f1f76cd4b20: function(arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25) {
             sync(arg0, getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4), arg5 >>> 0, arg6 >>> 0, arg7 >>> 0, arg8 !== 0, arg9 !== 0, getStringFromWasm0(arg10, arg11), getStringFromWasm0(arg12, arg13), getStringFromWasm0(arg14, arg15), arg16 !== 0, getStringFromWasm0(arg17, arg18), getStringFromWasm0(arg19, arg20), getStringFromWasm0(arg21, arg22), arg23 !== 0, getStringFromWasm0(arg24, arg25));
         },
-        __wbg_takeMediaAction_fb7cb33af4891d7e: function(arg0) {
+        __wbg_takeMediaAction_3b9d6028aaadb1c6: function(arg0) {
             const ret = takeMediaAction();
             const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
