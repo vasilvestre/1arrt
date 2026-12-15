@@ -60,6 +60,37 @@ async fn system_info_and_public() {
 }
 
 #[tokio::test]
+async fn cors_allows_other_origins() {
+    let app = jellyfin::router();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/System/Info/Public")
+                .header("Origin", "http://localhost:1234")
+                .header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Headers", "x-emby-authorization")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let headers = res.headers();
+    assert_eq!(
+        headers["access-control-allow-origin"],
+        "http://localhost:1234"
+    );
+    assert_eq!(headers["access-control-allow-credentials"], "true");
+    assert!(
+        headers["access-control-allow-headers"]
+            .to_str()
+            .unwrap()
+            .contains("x-emby-authorization")
+    );
+}
+
+#[tokio::test]
 async fn auth_by_name() {
     let app = jellyfin::router();
     let res = app
@@ -81,6 +112,98 @@ async fn auth_by_name() {
     assert_eq!(v["User"]["Name"], "alice");
     assert!(v["AccessToken"].is_string());
     assert!(v["ServerId"].is_string());
+    assert_eq!(v["User"]["ServerId"], v["ServerId"]);
+}
+
+#[tokio::test]
+async fn display_preferences_returns_custom_prefs() {
+    let app = jellyfin::router();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/DisplayPreferences/usersettings?userId=u1&client=emby")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body["Id"], "usersettings");
+    assert_eq!(body["Client"], "emby");
+    assert!(body["CustomPrefs"].is_object());
+}
+
+#[tokio::test]
+async fn users_public_is_a_list() {
+    let app = jellyfin::router();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/Users/Public")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let users = body_json(res).await;
+    let users = users
+        .as_array()
+        .expect("Jellyfin /Users/Public returns a list");
+    assert_eq!(users[0]["Name"], "admin");
+    assert_eq!(users[0]["HasPassword"], false);
+}
+
+#[tokio::test]
+async fn routes_are_case_insensitive_for_jellyfin_media_player() {
+    let app = jellyfin::router();
+    for uri in [
+        "/users/public",
+        "/system/info/public",
+        "/system/ping",
+        "/QuickConnect/Enabled",
+        "/quickconnect/enabled",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "GET {uri}");
+        if uri.eq_ignore_ascii_case("/quickconnect/enabled") {
+            assert_eq!(body_json(res).await, json!(false));
+        }
+    }
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/Users/authenticatebyname")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({"Username": "alice", "Pw": "secret"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // A stale token on a public endpoint must not hide the login screen.
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/branding/configuration")
+                .header("X-Emby-Token", "stale")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -184,10 +307,10 @@ async fn items_flow() {
     let v = body_json(res).await;
     assert!(v["PlaySessionId"].is_string());
     assert!(
-        v["MediaSources"][0]["DirectStreamUrl"]
+        v["MediaSources"][0]["TranscodingUrl"]
             .as_str()
             .unwrap()
-            .contains("/stream")
+            .contains("master.m3u8")
     );
 
     // images
@@ -318,6 +441,72 @@ async fn shows_next_up() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn item_detail_images_and_user_item_aliases() {
+    let dir = TempDir::new().unwrap();
+    let cfg = test_config(&dir);
+    db::migrate(&cfg).await.unwrap();
+    let pool = db::connect(&cfg).await.unwrap();
+    let metadata = json!({
+        "poster_url": "https://image.tmdb.org/t/p/w780/poster.jpg",
+        "backdrop_url": "https://image.tmdb.org/t/p/w780/backdrop.jpg",
+        "overview": "A film",
+    })
+    .to_string();
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime, metadata_json) \
+         VALUES ('m1', 'Movie', 'Film', 2024, '/tmp/m1.mp4', 10, '2026-01-01T00:00:00Z', ?)",
+    )
+    .bind(metadata)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = jellyfin::router_with_pool(pool);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/Users/u1/Items/m1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let item = body_json(res).await;
+    assert_eq!(item["Id"], "m1");
+    assert_eq!(item["ImageTags"]["Primary"], "primary");
+    assert_eq!(item["BackdropImageTags"][0], "backdrop");
+    assert_eq!(item["Overview"], "A film");
+    assert_eq!(item["UserData"]["Key"], "m1");
+    assert_eq!(item["ServerId"], item["ServerId"].as_str().unwrap());
+    assert_eq!(item["Genres"].as_array().unwrap().len(), 0);
+    assert_eq!(item["LocationType"], "FileSystem");
+    assert_eq!(item["IsMovie"], true);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/users/u1/items/m1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    for uri in ["/UserItems/Resume", "/UserItems/m1/UserData"] {
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "GET {uri}");
+    }
 }
 
 #[tokio::test]

@@ -400,6 +400,7 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: N
     if identity.is_none() {
         identity = api_key_identity(&auth.pool, request.headers()).await;
     }
+    let method = request.method().as_str().to_owned();
     let protected = path.starts_with("/api/v1");
     match identity {
         Some(identity) => {
@@ -438,6 +439,10 @@ async fn proxy_auth(State(auth): State<ProxyAuth>, mut request: Request, next: N
         }
         None => {
             if auth.required && protected {
+                tracing::warn!(
+                    method = %method, path = %path,
+                    "access denied: proxy authentication required"
+                );
                 return (StatusCode::UNAUTHORIZED, "authentication required").into_response();
             }
             // A local install with no auth configured treats the caller as a
@@ -564,6 +569,7 @@ pub fn router_with_access(
         ))
         .layer(middleware::from_fn_with_state(access, access::middleware))
         .layer(compression())
+        .layer(middleware::from_fn(request_log))
 }
 
 /// Compress text the browser has to download, never media. A 13 MB wasm bundle is
@@ -763,6 +769,105 @@ pub fn mount(app: Router, base: &str) -> Router {
                 .into_response()
         }
     })
+}
+
+/// Log every request with its outcome. API and Jellyfin traffic stays at INFO
+/// so connection problems show in the server log; static assets stay at DEBUG.
+async fn request_log(request: Request, next: Next) -> Response {
+    let method = request.method().as_str().to_owned();
+    // Keep only the path: Jellyfin clients pass tokens and API keys in the query.
+    let path = request.uri().path().to_owned();
+    let client = log_client(&request);
+    let user_agent = request
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("-")
+        .to_owned();
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("-")
+        .to_owned();
+    let start = Instant::now();
+    let response = next.run(request).await;
+    let status = response.status().as_u16();
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    if status >= 500 {
+        tracing::error!(
+            method = %method, path = %path, status, elapsed_ms, client = %client,
+            origin = %origin, user_agent = %user_agent, "request failed"
+        );
+    } else if status >= 400 {
+        tracing::warn!(
+            method = %method, path = %path, status, elapsed_ms, client = %client,
+            origin = %origin, user_agent = %user_agent, "request rejected"
+        );
+    } else if is_api_path(&path) {
+        tracing::info!(
+            method = %method, path = %path, status, elapsed_ms, client = %client,
+            "request"
+        );
+    } else {
+        tracing::debug!(method = %method, path = %path, status, elapsed_ms, client = %client);
+    }
+    response
+}
+
+fn log_client(request: &Request) -> String {
+    if let Some(forwarded) = request
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return forwarded.to_owned();
+    }
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip().to_string())
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+/// Top-level Jellyfin route names, matched without case because Jellyfin
+/// clients mix `/Users/Public` and `/users/public`.
+pub(crate) fn is_jellyfin_root(segment: &str) -> bool {
+    matches!(
+        segment.to_ascii_lowercase().as_str(),
+        "audio"
+            | "branding"
+            | "collections"
+            | "emby"
+            | "genres"
+            | "items"
+            | "library"
+            | "persons"
+            | "playlists"
+            | "quickconnect"
+            | "sessions"
+            | "shows"
+            | "socket"
+            | "studios"
+            | "syncplay"
+            | "system"
+            | "userviews"
+            | "users"
+            | "videos"
+    )
+}
+
+/// API, Jellyfin and DLNA paths are worth a line in the default log; static
+/// assets are not.
+fn is_api_path(path: &str) -> bool {
+    if path.starts_with("/api/") || path.starts_with("/dlna/") {
+        return true;
+    }
+    let segment = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    segment.starts_with(|c: char| c.is_ascii_uppercase()) || is_jellyfin_root(segment)
 }
 
 /// Record method, matched path, status and duration for every request.

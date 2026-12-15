@@ -43,8 +43,8 @@ quick-xml = "0.37"
 # Some subtitle providers hand back a zip archive instead of a plain file.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # UI
-rune = { git = "https://github.com/anomalyco/rune", rev = "ec6f2c853372090b6a0a6d70d6cd23ac0818b71f", default-features = false, features = ["web-video", "webgl"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ec6f2c853372090b6a0a6d70d6cd23ac0818b71f", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "0d8a953d5716d460fbbdbcd8b301b95527eefcb5", default-features = false, features = ["web-browser", "web-video", "webgl"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "0d8a953d5716d460fbbdbcd8b301b95527eefcb5", default-features = false }
 wasm-bindgen = "=0.2.129"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Headers", "Request", "RequestInit", "Response", "Window", "Location", "History", "Document", "HtmlVideoElement", "EventSource", "MessageEvent"] }
@@ -107,6 +107,7 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros"] }
 # target needed); see tests/plugins.rs.
 wat = "1"
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "b318e38af33f6163912fbfc3d3c1602d575dc68f" }
+jsonschema = "0.66"
 
 [features]
 default = ["media", "arr", "platform"]
@@ -161,11 +162,9 @@ strip = true
 
 [patch.crates-io]
 # Rune patches (same rev for all git entries).
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ec6f2c853372090b6a0a6d70d6cd23ac0818b71f" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "ec6f2c853372090b6a0a6d70d6cd23ac0818b71f" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "ec6f2c853372090b6a0a6d70d6cd23ac0818b71f" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "ec6f2c853372090b6a0a6d70d6cd23ac0818b71f" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ec6f2c853372090b6a0a6d70d6cd23ac0818b71f" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "0d8a953d5716d460fbbdbcd8b301b95527eefcb5" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "0d8a953d5716d460fbbdbcd8b301b95527eefcb5" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "0d8a953d5716d460fbbdbcd8b301b95527eefcb5" }
 psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "e79e7ee48f28bb3228243b7e4cb808b3e101d604" }
 
 [profile.rune-hot]

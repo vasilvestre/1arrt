@@ -351,7 +351,7 @@ fn image_client() -> &'static reqwest::Client {
 }
 
 /// Fetch an image and serve it with a long cache lifetime: TMDB image URLs never change.
-async fn fetch_image(url: &str) -> Result<Response, ApiError> {
+pub(crate) async fn fetch_image(url: &str) -> Result<Response, ApiError> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|e| ApiError::bad_request(format!("invalid image url: {e}")))?;
     let resp = image_client()
@@ -856,9 +856,9 @@ async fn series_tmdb_id(
     let client = tmdb(state)?;
     let query = MatchQuery::parse(series_name);
     let found = client.search_series(&query.title, query.year).await?;
-    let best = found.into_iter().next();
-    meta["tmdb_id"] = json!(best.as_ref().and_then(|c| c.ids.tmdb));
-    meta["poster_url"] = json!(best.and_then(|c| c.poster).and_then(|p| p.url));
+    let best = evaluate(query, &found).auto.into_iter().next();
+    meta["tmdb_id"] = json!(best.as_ref().and_then(|m| m.candidate.ids.tmdb));
+    meta["poster_url"] = json!(best.and_then(|m| m.candidate.poster).and_then(|p| p.url));
     sqlx::query("UPDATE media_items SET metadata_json = ? WHERE id = ?")
         .bind(meta.to_string())
         .bind(id)

@@ -1,0 +1,16 @@
+# The demo library: local path under the media root, then its download URL.
+# Every title is public domain or CC0 on archive.org. Lines starting with # are skipped.
+movies/Nosferatu (1922)/Nosferatu (1922).mp4	https://archive.org/download/Nosferatu1922/Nosferatu.mp4
+movies/The General (1926)/The General (1926).mp4	https://archive.org/download/the-general-1926_202601/The%20General%20%281926%29.ia.mp4
+movies/Sherlock Jr. (1924)/Sherlock Jr. (1924).mp4	https://archive.org/download/sherlockjr1924_201909/Sherlock%20Jr.%20-%20Buster%20Keaton%20%281924%29%20HD%20%5B720p%5D.mp4
+movies/Detour (1945)/Detour (1945).mp4	https://archive.org/download/detour-1945_202608/Detour_1945.mp4
+movies/Safety Last! (1923)/Safety Last! (1923).mp4	https://archive.org/download/safety-last-1923_202610/Safety%20Last%21%20%281923%29.mp4
+movies/Metropolis (1927)/Metropolis (1927).mp4	https://archive.org/download/metropolis-1927_202511/Metropolis%201927.mp4
+movies/Night of the Living Dead (1968)/Night of the Living Dead (1968).mp4	https://archive.org/download/NightOfTheLivingDead720p1968/NightOfLivingDead720p.mp4
+movies/The Cabinet of Dr. Caligari (1920)/The Cabinet of Dr. Caligari (1920).mp4	https://archive.org/download/thecabinetofdrcaligari/KabinettDesDoktorCaligariDas_512kb.mp4
+tv/Sherlock Holmes (1954)/Season 01/Sherlock Holmes - S01E01 - The Case of the Cunningham Heritage.mp4	https://archive.org/download/SherlockHolmes-TheCaseoftheCunninghamHeritage/TheCaseoftheCunninghamHeritage.mp4
+tv/Sherlock Holmes (1954)/Season 01/Sherlock Holmes - S01E02 - The Case of the Lady Beryl.mp4	https://archive.org/download/SherlockHolmes-TheCaseofLadyBeryl/TheCaseofLadyBeryl.mp4
+tv/Sherlock Holmes (1954)/Season 01/Sherlock Holmes - S01E03 - The Case of the Pennsylvania Gun.mp4	https://archive.org/download/SherlockHolmes-TheCaseofthePennsylvaniaGun/TheCaseofthePennsylvaniaGun.mp4
+tv/Sherlock Holmes (1954)/Season 01/Sherlock Holmes - S01E04 - The Case of the Texas Cowgirl.mp4	https://archive.org/download/SherlockHolmes-TheCaseoftheTexasCowgirl/TheCaseoftheTexasCowgirl.mp4
+tv/Sherlock Holmes (1954)/Season 01/Sherlock Holmes - S01E05 - The Case of the Belligerent Ghost.mp4	https://archive.org/download/SherlockHolmes-TheCaseoftheBelligerentGhost/TheCaseoftheBelligerentGhost.mp4
+tv/Sherlock Holmes (1954)/Season 01/Sherlock Holmes - S01E06 - The Case of the Shy Ballerina.mp4	https://archive.org/download/SherlockHolmes-TheCaseoftheShyBallerina/TheCaseoftheShyBallerina.mp4

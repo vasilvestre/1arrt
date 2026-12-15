@@ -85,9 +85,20 @@ pub(super) async fn token_guard(
     req: Request,
     next: Next,
 ) -> Response {
-    // Login must stay reachable with any header, so a client whose token was
-    // revoked can authenticate again and get a fresh one.
-    if req.uri().path() == "/Users/AuthenticateByName" {
+    // Public endpoints stay reachable with any header, so a client holding a
+    // stale token can still discover the server and log in again.
+    const PUBLIC_PATHS: &[&str] = &[
+        "/Users/AuthenticateByName",
+        "/Users/Public",
+        "/Branding/Configuration",
+        "/System/Info/Public",
+        "/System/Ping",
+        "/QuickConnect/Enabled",
+    ];
+    if PUBLIC_PATHS
+        .iter()
+        .any(|path| path.eq_ignore_ascii_case(req.uri().path()))
+    {
         return next.run(req).await;
     }
     if let Some(token) = auth_token(req.headers()) {
@@ -97,6 +108,10 @@ pub(super) async fn token_guard(
             .map(|tokens| tokens.contains_key(&token))
             .unwrap_or(false);
         if !known {
+            tracing::warn!(
+                method = %req.method(), path = %req.uri().path(),
+                "Jellyfin request rejected: unknown or revoked access token"
+            );
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }

@@ -573,6 +573,74 @@ async fn episodes_lists_what_tmdb_has_with_the_on_disk_flag() {
 }
 
 #[tokio::test]
+async fn episodes_match_the_series_by_year_even_when_tmdb_puts_another_first() {
+    let (_directory, pool) = test_pool().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/tv"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"results":[
+                {"id":799,"name":"Sherlock Holmes","first_air_date":"1984-04-24"},
+                {"id":6560,"name":"Sherlock Holmes","first_air_date":"1954-10-18"}
+            ]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/6560"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":6560,"name":"Sherlock Holmes","seasons":[{"season_number":1,"episode_count":1}]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tv/6560/season/1"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"season_number":1,"episodes":[
+                {"id":1,"episode_number":1,"name":"The Case of the Cunningham Heritage","air_date":"1954-10-18"}
+            ]}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let path = "/tv/Sherlock Holmes (1954)/Season 01/Sherlock Holmes - S01E01 - The Case of the Cunningham Heritage.mp4";
+    sqlx::query(
+        "INSERT INTO media_items (id, kind, title, year, path, size, mtime)
+         VALUES ('e1', 'series', 'Sherlock Holmes - S01E01 - The Case of the Cunningham Heritage', NULL, ?, 1, '2024-01-01')",
+    )
+    .bind(path)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO episodes (id, series_id, season, episode, title, path)
+         VALUES ('ep1', 'series1', 1, 1, 'Sherlock Holmes - S01E01 - The Case of the Cunningham Heritage', ?)",
+    )
+    .bind(path)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let state = AppState::from_pool(pool.clone()).await.unwrap();
+    let provider = TmdbProvider::with_base_url("test-key", server.uri())
+        .unwrap()
+        .with_cache(MetadataCache::new(pool.clone()));
+    *state.tmdb.write().unwrap() = Some(Arc::new(provider));
+    let app = router_with_state(state);
+
+    let response = app.oneshot(get("/api/v1/items/e1/episodes")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["tmdb_id"], 6560);
+    assert_eq!(
+        body["seasons"][0]["episodes"][0]["name"],
+        "The Case of the Cunningham Heritage"
+    );
+}
+
+#[tokio::test]
 async fn a_private_language_does_not_freeze_the_shared_tile_titles() {
     let (_directory, pool) = test_pool().await;
     let server = MockServer::start().await;

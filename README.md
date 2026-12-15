@@ -67,7 +67,7 @@ Open `http://127.0.0.1:8096/`.
 
 ## Demo and showcase
 
-`scripts/demo.sh` runs a server anyone can open: a throwaway library with one public-domain film and, when `ONERARRT_TMDB_API_KEY` is set, real posters and synopses. It downloads the film once (about 450 MB), scans it, and serves.
+`scripts/demo.sh` runs a server anyone can open: a throwaway library with public-domain films and a TV series and, when `ONERARRT_TMDB_API_KEY` is set, real posters and synopses. It downloads the media once (about 5 GB), scans it, and serves.
 
 ```bash
 ONERARRT_TMDB_API_KEY=... scripts/demo.sh
@@ -75,7 +75,7 @@ ONERARRT_TMDB_API_KEY=... scripts/demo.sh
 ```
 
 - Settings shows the TMDB key as read-only and refuses any change, so a visitor cannot replace the demo's key. The guard is the environment variable alone: unset it and the page edits the key again.
-- The film is Plan 9 from Outer Space (1959), CC0 on archive.org. Override the source with `DEMO_FILM_URL`.
+- The library is listed in `scripts/demo-media.tsv`: eight public-domain films (Nosferatu, The General, Sherlock Jr., Detour, Safety Last!, Metropolis, Night of the Living Dead, The Cabinet of Dr. Caligari) and the first six episodes of the 1954 Sherlock Holmes TV series. The files come from archive.org. Add a path and a URL to the file to change the demo library.
 - `DEMO_BIND` picks the address (default `127.0.0.1:8097`); `DEMO_DIR` holds the database and media (default `.demo`, git-ignored). Binding a public address exposes the library to writes, so keep it behind your own proxy and access rules.
 
 `scripts/gallery-web.sh` builds the component gallery for the web and copies the film beside the page, so the watch story plays it:

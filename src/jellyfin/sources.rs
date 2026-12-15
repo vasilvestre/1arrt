@@ -117,15 +117,10 @@ pub(super) fn json(
         "SupportsDirectPlay": direct,
         "SupportsDirectStream": true,
         "SupportsTranscoding": true,
-        "DirectStreamUrl": format!(
-            "/Videos/{}/stream?static=true&MediaSourceId={}",
-            item.id, source_id
-        ),
         "TranscodingUrl": format!(
             "/Videos/{}/master.m3u8?MediaSourceId={}&PlaySessionId={}",
             item.id, source_id, session
         ),
         "TranscodingSubProtocol": "hls",
-        "TranscodeReasons": if direct { serde_json::json!([]) } else { serde_json::json!(["ContainerNotSupported"]) },
     })
 }

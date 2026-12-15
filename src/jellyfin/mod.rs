@@ -13,7 +13,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{MethodRouter, delete, get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -22,6 +22,7 @@ use sqlx::{Row, SqlitePool};
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
+use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 const SERVER_ID_KEY: &str = "onerarrt-server";
@@ -86,6 +87,35 @@ pub fn router() -> Router {
     router_with_state(JellyfinState::new(None))
 }
 
+/// Registers a Jellyfin route under its declared casing and all lowercase, so
+/// clients that send `/users/public` match `/Users/Public` as on Jellyfin.
+trait CaseInsensitiveRoutes {
+    fn route_ci(self, path: &str, method: MethodRouter<JellyfinState>) -> Self;
+}
+
+impl CaseInsensitiveRoutes for Router<JellyfinState> {
+    fn route_ci(self, path: &str, method: MethodRouter<JellyfinState>) -> Self {
+        let mut aliases = vec![path.to_string()];
+        let lower = path.to_ascii_lowercase();
+        if lower != path {
+            aliases.push(lower);
+        }
+        // Jellyfin Web's API client keeps the first segment's casing and
+        // lowercases the rest, as in `/Users/authenticatebyname`.
+        if let Some((first, rest)) = path.trim_start_matches('/').split_once('/') {
+            let mixed = format!("/{first}/{}", rest.to_ascii_lowercase());
+            if !aliases.contains(&mixed) {
+                aliases.push(mixed);
+            }
+        }
+        let mut router = self;
+        for alias in aliases {
+            router = router.route(&alias, method.clone());
+        }
+        router
+    }
+}
+
 pub fn router_with_pool(pool: SqlitePool) -> Router {
     router_with_state(JellyfinState::new(Some(pool)))
 }
@@ -101,97 +131,111 @@ pub fn router_with_pool_events(
 pub fn router_with_state(state: JellyfinState) -> Router {
     let guard_state = state.clone();
     let router = Router::new()
-        .route("/System/Info", get(system_info))
-        .route("/System/Ping", get(system_ping))
-        .route("/System/Info/Public", get(system_info_public))
-        .route("/Users/AuthenticateByName", post(auth_by_name))
-        .route("/Users/Me", get(users_me))
-        .route("/Users", get(users_list))
-        .route("/Users/{id}", get(users_get))
-        .route("/Users/{id}/Policy", get(user_policy).post(set_user_policy))
-        .route("/System/Configuration", get(system_configuration))
-        .route("/Branding/Configuration", get(branding_configuration))
-        .route("/Items", get(items_list))
-        .route("/Items/Latest", get(items_latest))
-        .route("/Items/Counts", get(items_counts))
-        .route("/Items/{id}", get(item_by_id))
-        .route("/Items/{id}/Download", get(item_download))
-        .route("/Items/{id}/Similar", get(similar_items))
-        .route("/Items/{id}/Images", get(item_images))
-        .route("/Items/{id}/MediaSources", get(item_media_sources))
-        .route("/Persons/{id}/Items", get(person_items))
-        .route("/Items/{id}/LocalTrailers", get(local_trailers))
-        .route("/Items/{id}/ThemeMedia", get(theme_media))
-        .route("/Shows/Upcoming", get(shows_upcoming))
-        .route("/Playlists", get(playlists_list).post(create_playlist))
-        .route("/Playlists/{id}", get(playlist_get).delete(playlist_delete))
-        .route("/Playlists/{id}/Items", get(playlist_items))
-        .route("/Collections", get(collections_list))
-        .route("/Collections/{id}/Items", get(collection_items_list))
-        .route("/Items/{id}/Chapters", get(chapters_list))
-        .route(
+        .route_ci("/System/Info", get(system_info))
+        .route_ci("/System/Ping", get(system_ping))
+        .route_ci("/System/Endpoint", get(system_endpoint))
+        .route_ci("/System/Info/Public", get(system_info_public))
+        .route_ci("/Playback/BitrateTest", get(bitrate_test))
+        .route_ci("/QuickConnect/Enabled", get(quick_connect_enabled))
+        .route_ci("/Users/AuthenticateByName", post(auth_by_name))
+        .route_ci("/Users/Me", get(users_me))
+        .route_ci("/Users/Public", get(users_public))
+        .route_ci(
+            "/DisplayPreferences/{id}",
+            get(display_preferences).post(update_display_preferences),
+        )
+        .route_ci("/Users", get(users_list))
+        .route_ci("/Users/{id}", get(users_get))
+        .route_ci("/Users/{id}/Policy", get(user_policy).post(set_user_policy))
+        .route_ci("/System/Configuration", get(system_configuration))
+        .route_ci("/Branding/Configuration", get(branding_configuration))
+        .route_ci("/Items", get(items_list))
+        .route_ci("/Items/Latest", get(items_latest))
+        .route_ci("/Items/Counts", get(items_counts))
+        .route_ci("/Items/{id}", get(item_by_id))
+        .route_ci("/Items/{id}/Download", get(item_download))
+        .route_ci("/Items/{id}/Similar", get(similar_items))
+        .route_ci("/Items/{id}/Images", get(item_images))
+        .route_ci("/Items/{id}/MediaSources", get(item_media_sources))
+        .route_ci("/Persons/{id}/Items", get(person_items))
+        .route_ci("/Items/{id}/LocalTrailers", get(local_trailers))
+        .route_ci("/Items/{id}/ThemeMedia", get(theme_media))
+        .route_ci("/Shows/Upcoming", get(shows_upcoming))
+        .route_ci("/Playlists", get(playlists_list).post(create_playlist))
+        .route_ci("/Playlists/{id}", get(playlist_get).delete(playlist_delete))
+        .route_ci("/Playlists/{id}/Items", get(playlist_items))
+        .route_ci("/Collections", get(collections_list))
+        .route_ci("/Collections/{id}/Items", get(collection_items_list))
+        .route_ci("/Items/{id}/Chapters", get(chapters_list))
+        .route_ci(
             "/Items/{id}/Trickplay/{width}/{index}",
             get(trickplay_image),
         )
-        .route(
+        .route_ci(
             "/Videos/{id}/Trickplay/{width}/{index}",
             get(trickplay_image),
         )
-        .route(
+        .route_ci(
             "/Items/{id}/UserData",
             get(user_data_get).post(user_data_post),
         )
-        .route("/Items/{id}/Images/{image_type}", get(item_image))
-        .route(
+        .route_ci("/Items/{id}/Images/{image_type}", get(item_image))
+        .route_ci(
             "/Items/{id}/Images/{image_type}/{index}",
             get(item_image_indexed),
         )
-        .route(
+        .route_ci(
             "/Items/{id}/PlaybackInfo",
             get(playback_info).post(playback_info),
         )
-        .route("/Shows/{id}/Seasons", get(show_seasons))
-        .route("/Shows/{id}/Episodes", get(show_episodes))
-        .route("/Shows/NextUp", get(shows_next_up))
-        .route("/Genres", get(genres_list))
-        .route("/Persons", get(persons_list))
-        .route("/Persons/{name}", get(person_by_name))
-        .route("/Library/MediaFolders", get(media_folders))
-        .route("/UserViews", get(media_folders))
-        .route("/Users/{id}/Views", get(media_folders))
-        .route("/Users/{id}/Items", get(user_items))
-        .route("/Users/{id}/Items/Latest", get(user_items_latest))
-        .route("/Users/{id}/Items/Resume", get(user_resume_items))
-        .route("/Sessions/Capabilities/Full", post(session_capabilities))
-        .route("/Studios", get(studios_list))
-        .route("/Studios/{name}", get(studio_by_name))
-        .route("/Genres/{name}", get(genre_by_name))
-        .route("/Genres/{id}/Items", get(genre_items))
-        .route("/Users/{id}/FavoriteItems", get(favorite_items))
-        .route("/Videos/{id}/stream", get(video_stream))
-        .route("/Videos/{id}/master.m3u8", get(video_master))
-        .route("/Videos/{id}/{segment}", get(video_segment))
-        .route("/Audio/{id}/stream", get(audio_stream))
-        .route("/Sessions", get(sessions_list))
-        .route(
+        .route_ci("/Shows/{id}/Seasons", get(show_seasons))
+        .route_ci("/Shows/{id}/Episodes", get(show_episodes))
+        .route_ci("/Shows/NextUp", get(shows_next_up))
+        .route_ci("/Genres", get(genres_list))
+        .route_ci("/Persons", get(persons_list))
+        .route_ci("/Persons/{name}", get(person_by_name))
+        .route_ci("/Library/MediaFolders", get(media_folders))
+        .route_ci("/UserViews", get(media_folders))
+        .route_ci("/Users/{id}/Views", get(media_folders))
+        .route_ci("/Users/{id}/Items", get(user_items))
+        .route_ci("/Users/{user}/Items/{item}", get(user_item_by_id))
+        .route_ci("/Users/{id}/Items/Latest", get(user_items_latest))
+        .route_ci("/Users/{id}/Items/Resume", get(user_resume_items))
+        .route_ci("/UserItems/Resume", get(user_resume_all))
+        .route_ci(
+            "/UserItems/{id}/UserData",
+            get(user_data_get).post(user_data_post),
+        )
+        .route_ci("/Sessions/Capabilities/Full", post(session_capabilities))
+        .route_ci("/Studios", get(studios_list))
+        .route_ci("/Studios/{name}", get(studio_by_name))
+        .route_ci("/Genres/{name}", get(genre_by_name))
+        .route_ci("/Genres/{id}/Items", get(genre_items))
+        .route_ci("/Users/{id}/FavoriteItems", get(favorite_items))
+        .route_ci("/Videos/{id}/stream", get(video_stream))
+        .route_ci("/Videos/{id}/master.m3u8", get(video_master))
+        .route_ci("/Videos/{id}/{segment}", get(video_segment))
+        .route_ci("/Audio/{id}/stream", get(audio_stream))
+        .route_ci("/Sessions", get(sessions_list))
+        .route_ci(
             "/Sessions/{id}",
             get(session_detail).delete(sessions::session_revoke),
         )
         // Alias under the onerarrt REST namespace for admin tooling that
         // otherwise talks to `/api/v1`, not the Jellyfin-compat surface.
-        .route("/api/v1/sessions/{id}", delete(sessions::session_revoke))
-        .route("/api/v1/sessions", get(sessions::sessions_api))
-        .route("/Sessions/{id}/Ping", post(session_ping))
-        .route("/Sessions/Logout", post(session_logout))
-        .route("/Users/{id}/PlayingItems", get(user_playing_items))
-        .route("/Users/{id}/ResumeItems", get(user_resume_items))
-        .route("/Users/{id}/Latest", get(user_latest_items))
-        .route("/Sessions/Playing", post(session_playing))
-        .route("/Sessions/Playing/Progress", post(session_progress))
-        .route("/Sessions/Playing/Stopped", post(session_stopped))
-        .route("/Sessions/Progress", post(session_progress))
-        .route("/Sessions/Stopped", post(session_stopped))
-        .route("/socket", get(socket::ws_upgrade));
+        .route_ci("/api/v1/sessions/{id}", delete(sessions::session_revoke))
+        .route_ci("/api/v1/sessions", get(sessions::sessions_api))
+        .route_ci("/Sessions/{id}/Ping", post(session_ping))
+        .route_ci("/Sessions/Logout", post(session_logout))
+        .route_ci("/Users/{id}/PlayingItems", get(user_playing_items))
+        .route_ci("/Users/{id}/ResumeItems", get(user_resume_items))
+        .route_ci("/Users/{id}/Latest", get(user_latest_items))
+        .route_ci("/Sessions/Playing", post(session_playing))
+        .route_ci("/Sessions/Playing/Progress", post(session_progress))
+        .route_ci("/Sessions/Playing/Stopped", post(session_stopped))
+        .route_ci("/Sessions/Progress", post(session_progress))
+        .route_ci("/Sessions/Stopped", post(session_stopped))
+        .route_ci("/socket", get(socket::ws_upgrade));
     #[cfg(feature = "syncplay")]
     let router = router.merge(syncplay::router());
     router
@@ -200,6 +244,9 @@ pub fn router_with_state(state: JellyfinState) -> Router {
             guard_state,
             sessions::token_guard,
         ))
+        // Jellyfin clients load web UI from their own origin, so the API answers
+        // preflights and reflects the caller's origin, as Jellyfin itself does.
+        .layer(CorsLayer::very_permissive())
 }
 
 fn server_id() -> String {
@@ -218,8 +265,32 @@ fn play_session_id(item_id: &str) -> String {
     .to_string()
 }
 
-async fn system_ping() -> &'static str {
-    "pong"
+async fn system_ping() -> Json<&'static str> {
+    Json("pong")
+}
+
+async fn system_endpoint() -> Json<serde_json::Value> {
+    Json(json!({ "IsInNetwork": true, "IsLocal": false }))
+}
+
+#[derive(Deserialize, Default)]
+struct BitrateQuery {
+    #[serde(rename = "Size", alias = "size")]
+    size: Option<usize>,
+}
+
+async fn bitrate_test(Query(q): Query<BitrateQuery>) -> Response {
+    let size = q.size.unwrap_or(500_000).min(4_000_000);
+    let mut response = Response::new(axum::body::Body::from(vec![0u8; size]));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        "application/octet-stream".parse().unwrap(),
+    );
+    response
+}
+
+async fn quick_connect_enabled() -> Json<bool> {
+    Json(false)
 }
 
 async fn session_capabilities() -> StatusCode {
@@ -254,6 +325,169 @@ async fn system_info_public(State(s): State<JellyfinState>) -> Json<serde_json::
     }))
 }
 
+const AUTHENTICATION_PROVIDER_ID: &str =
+    "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
+const PASSWORD_RESET_PROVIDER_ID: &str =
+    "Jellyfin.Server.Implementations.Users.DefaultPasswordResetProvider";
+
+fn user_configuration() -> serde_json::Value {
+    json!({
+        "AudioLanguagePreference": null,
+        "PlayDefaultAudioTrack": true,
+        "SubtitleLanguagePreference": null,
+        "DisplayMissingEpisodes": false,
+        "GroupedFolders": [],
+        "SubtitleMode": "Default",
+        "DisplayCollectionsView": false,
+        "EnableLocalPassword": false,
+        "OrderedViews": [],
+        "LatestItemsExcludes": [],
+        "MyMediaExcludes": [],
+        "HidePlayedInLatest": true,
+        "RememberAudioSelections": true,
+        "RememberSubtitleSelections": true,
+        "EnableNextEpisodeAutoPlay": true,
+        "CastReceiverId": null,
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct UserPolicy {
+    is_administrator: bool,
+    is_hidden: bool,
+    enable_collection_management: bool,
+    enable_subtitle_management: bool,
+    enable_lyric_management: bool,
+    is_disabled: bool,
+    max_parental_rating: Option<i32>,
+    max_parental_sub_rating: Option<i32>,
+    blocked_tags: Vec<String>,
+    allowed_tags: Vec<String>,
+    enable_user_preference_access: bool,
+    access_schedules: Vec<serde_json::Value>,
+    block_unrated_items: Vec<String>,
+    enable_remote_control_of_other_users: bool,
+    enable_shared_device_control: bool,
+    enable_remote_access: bool,
+    enable_live_tv_management: bool,
+    enable_live_tv_access: bool,
+    enable_media_playback: bool,
+    enable_audio_playback_transcoding: bool,
+    enable_video_playback_transcoding: bool,
+    enable_playback_remuxing: bool,
+    force_remote_source_transcoding: bool,
+    enable_content_deletion: bool,
+    enable_content_deletion_from_folders: Vec<String>,
+    enable_content_downloading: bool,
+    enable_sync_transcoding: bool,
+    enable_media_conversion: bool,
+    enabled_devices: Vec<String>,
+    enable_all_devices: bool,
+    enabled_channels: Vec<String>,
+    enable_all_channels: bool,
+    enabled_folders: Vec<String>,
+    enable_all_folders: bool,
+    invalid_login_attempt_count: i32,
+    login_attempts_before_lockout: i32,
+    max_active_sessions: i32,
+    enable_public_sharing: bool,
+    blocked_media_folders: Vec<String>,
+    blocked_channels: Vec<String>,
+    remote_client_bitrate_limit: i32,
+    authentication_provider_id: &'static str,
+    password_reset_provider_id: &'static str,
+    sync_play_access: &'static str,
+}
+
+fn user_policy_json(is_admin: bool) -> serde_json::Value {
+    serde_json::to_value(UserPolicy {
+        is_administrator: is_admin,
+        is_hidden: false,
+        enable_collection_management: is_admin,
+        enable_subtitle_management: is_admin,
+        enable_lyric_management: is_admin,
+        is_disabled: false,
+        max_parental_rating: None,
+        max_parental_sub_rating: None,
+        blocked_tags: Vec::new(),
+        allowed_tags: Vec::new(),
+        enable_user_preference_access: true,
+        access_schedules: Vec::new(),
+        block_unrated_items: Vec::new(),
+        enable_remote_control_of_other_users: is_admin,
+        enable_shared_device_control: false,
+        enable_remote_access: true,
+        enable_live_tv_management: false,
+        enable_live_tv_access: false,
+        enable_media_playback: true,
+        enable_audio_playback_transcoding: true,
+        enable_video_playback_transcoding: true,
+        enable_playback_remuxing: true,
+        force_remote_source_transcoding: false,
+        enable_content_deletion: is_admin,
+        enable_content_deletion_from_folders: Vec::new(),
+        enable_content_downloading: true,
+        enable_sync_transcoding: true,
+        enable_media_conversion: false,
+        enabled_devices: Vec::new(),
+        enable_all_devices: true,
+        enabled_channels: Vec::new(),
+        enable_all_channels: true,
+        enabled_folders: Vec::new(),
+        enable_all_folders: true,
+        invalid_login_attempt_count: 0,
+        login_attempts_before_lockout: -1,
+        max_active_sessions: 0,
+        enable_public_sharing: true,
+        blocked_media_folders: Vec::new(),
+        blocked_channels: Vec::new(),
+        remote_client_bitrate_limit: 0,
+        authentication_provider_id: AUTHENTICATION_PROVIDER_ID,
+        password_reset_provider_id: PASSWORD_RESET_PROVIDER_ID,
+        sync_play_access: "CreateAndJoinGroups",
+    })
+    .unwrap_or(serde_json::Value::Null)
+}
+
+async fn policy_for(pool: Option<&SqlitePool>, id: &str, is_admin: bool) -> serde_json::Value {
+    let mut policy = user_policy_json(is_admin);
+    if let Some(pool) = pool
+        && let Ok(Some(raw)) = sqlx::query_scalar::<_, String>(
+            "SELECT policy_json FROM user_policies WHERE user_id = ?",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        && let Ok(stored) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let (Some(target), Some(source)) = (policy.as_object_mut(), stored.as_object())
+    {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    policy
+}
+
+async fn user_json(
+    pool: Option<&SqlitePool>,
+    id: &str,
+    name: &str,
+    is_admin: bool,
+) -> serde_json::Value {
+    json!({
+        "Name": name,
+        "ServerId": server_id(),
+        "Id": id,
+        "HasPassword": false,
+        "HasConfiguredPassword": false,
+        "HasConfiguredEasyPassword": false,
+        "EnableAutoLogin": false,
+        "Configuration": user_configuration(),
+        "Policy": policy_for(pool, id, is_admin).await,
+    })
+}
+
 #[derive(Deserialize)]
 struct AuthReq {
     #[serde(rename = "Username")]
@@ -281,58 +515,95 @@ async fn auth_by_name(
         .await;
     }
     let token = sessions::issue_token(&s, &uid);
+    let user = user_json(
+        s.pool.as_ref(),
+        &uid,
+        &req.username,
+        uid == user_id("admin"),
+    )
+    .await;
+    tracing::info!(user = %req.username, "Jellyfin login succeeded");
     Ok(Json(json!({
-        "User": { "Id": uid, "Name": req.username },
+        "User": user,
         "AccessToken": token,
         "ServerId": server_id(),
     })))
 }
 
-async fn users_me(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
-    Json(json!({ "Id": user_id("admin"), "Name": "admin" }))
+async fn users_me(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let id = user_id("admin");
+    Json(user_json(s.pool.as_ref(), &id, "admin", true).await)
 }
 
-async fn users_list(State(_s): State<JellyfinState>) -> Json<serde_json::Value> {
-    Json(json!([
-        { "Id": user_id("admin"), "Name": "admin" }
-    ]))
+async fn users_public(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let id = user_id("admin");
+    Json(json!(
+        [user_json(s.pool.as_ref(), &id, "admin", true).await]
+    ))
+}
+
+async fn users_list(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
+    let id = user_id("admin");
+    Json(json!(
+        [user_json(s.pool.as_ref(), &id, "admin", true).await]
+    ))
+}
+
+async fn display_preferences(
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<serde_json::Value> {
+    let client = query.get("client").cloned().unwrap_or_default();
+    Json(json!({
+        "Id": id,
+        "ViewType": null,
+        "SortBy": "SortName",
+        "IndexBy": "SortName",
+        "RememberIndexing": false,
+        "PrimaryImageHeight": 250,
+        "PrimaryImageWidth": 250,
+        "CustomPrefs": {},
+        "ScrollDirection": "Horizontal",
+        "ShowBackdrop": true,
+        "RememberSorting": false,
+        "SortOrder": "Ascending",
+        "ShowSidebar": true,
+        "Client": client,
+    }))
+}
+
+async fn update_display_preferences() -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 async fn users_get(
-    State(_s): State<JellyfinState>,
+    State(s): State<JellyfinState>,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
-    Json(json!({ "Id": id, "Name": "admin" }))
+    let admin = id == user_id("admin");
+    let mut name = if admin {
+        "admin".to_string()
+    } else {
+        id.clone()
+    };
+    if let Some(pool) = &s.pool
+        && let Ok(Some(db_name)) =
+            sqlx::query_scalar::<_, String>("SELECT name FROM users WHERE id = ?")
+                .bind(&id)
+                .fetch_optional(pool)
+                .await
+    {
+        name = db_name;
+    }
+    Json(user_json(s.pool.as_ref(), &id, &name, admin || name == "admin").await)
 }
 
 async fn user_policy(
     State(s): State<JellyfinState>,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
-    let mut policy = json!({
-        "UserId": id,
-        "IsAdministrator": false,
-        "IsDisabled": false,
-        "EnableAllFolders": true,
-        "EnabledFolders": [],
-        "EnableContentDownloading": true,
-        "EnableMediaPlayback": true,
-    });
-    if let Some(pool) = &s.pool
-        && let Ok(Some(raw)) = sqlx::query_scalar::<_, String>(
-            "SELECT policy_json FROM user_policies WHERE user_id = ?",
-        )
-        .bind(&id)
-        .fetch_optional(pool)
-        .await
-        && let Ok(stored) = serde_json::from_str::<serde_json::Value>(&raw)
-        && let (Some(target), Some(source)) = (policy.as_object_mut(), stored.as_object())
-    {
-        for (key, value) in source {
-            target.insert(key.clone(), value.clone());
-        }
-    }
-    Json(policy)
+    let is_admin = id == user_id("admin");
+    Json(policy_for(s.pool.as_ref(), &id, is_admin).await)
 }
 
 async fn set_user_policy(
@@ -383,14 +654,12 @@ async fn system_configuration(State(s): State<JellyfinState>) -> Json<serde_json
     }))
 }
 
-/// Jellyfin's login-screen branding. `ServerSlogan` is not part of the
-/// upstream Jellyfin schema; clients that don't know it simply ignore it.
+/// Jellyfin's login-screen branding, matching `BrandingOptionsDto`.
 async fn branding_configuration(State(s): State<JellyfinState>) -> Json<serde_json::Value> {
     let branding = crate::config::branding::load(s.pool.as_ref()).await;
     Json(json!({
         "LoginDisclaimer": branding.login_disclaimer.unwrap_or_default(),
         "CustomCss": "",
-        "ServerSlogan": branding.server_slogan.unwrap_or_default(),
     }))
 }
 
@@ -469,28 +738,129 @@ fn audio_codec_of(_path: &str) -> &'static str {
     "aac"
 }
 
-fn item_json(it: &DbItem, language: &str) -> serde_json::Value {
+fn item_metadata(it: &DbItem) -> serde_json::Value {
+    it.metadata_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+fn item_image_url(it: &DbItem, kind: &str) -> Option<String> {
+    let key = if kind.eq_ignore_ascii_case("Primary") {
+        "poster_url"
+    } else if kind.eq_ignore_ascii_case("Backdrop") {
+        "backdrop_url"
+    } else {
+        return None;
+    };
+    item_metadata(it)
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+fn meta_id(meta: &serde_json::Value, key: &str) -> Option<String> {
+    match meta.get(key)? {
+        serde_json::Value::String(value) => Some(value.clone()),
+        serde_json::Value::Number(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+fn provider_ids(meta: &serde_json::Value) -> serde_json::Value {
+    let mut ids = serde_json::Map::new();
+    for (key, provider) in [("tmdb_id", "Tmdb"), ("tvdb_id", "Tvdb")] {
+        if let Some(id) = meta_id(meta, key) {
+            ids.insert(provider.to_string(), serde_json::Value::String(id));
+        }
+    }
+    serde_json::Value::Object(ids)
+}
+
+fn empty_user_data(id: &str) -> serde_json::Value {
     json!({
+        "Key": id,
+        "ItemId": id,
+        "Played": false,
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+    })
+}
+
+fn item_json(it: &DbItem, language: &str) -> serde_json::Value {
+    let meta = item_metadata(it);
+    let item_type = jf_type(&it.kind);
+    let is_series = item_type == "Series";
+    let is_movie = item_type == "Movie";
+    let container = container_of(&it.path);
+    let lower_path = it.path.to_ascii_lowercase();
+    let is_hd = ["1080p", "720p", "2160p", "4k", "x265", "hevc"]
+        .iter()
+        .any(|marker| lower_path.contains(marker));
+    let mut value = json!({
         "Id": it.id,
         "Name": display_name(it, language),
-        "Type": jf_type(&it.kind),
+        "Type": item_type,
         "MediaType": media_type(&it.kind),
         "RunTimeTicks": 0,
         "ProductionYear": it.year,
         "Path": it.path,
-        "Size": it.size,
         "DateCreated": it.mtime,
-        "CreatedDate": it.mtime,
         "ImageTags": {},
         "BackdropImageTags": [],
         "ParentId": null,
-    })
+        "UserData": empty_user_data(&it.id),
+        "Genres": [],
+        "GenreItems": [],
+        "Studios": [],
+        "People": [],
+        "ProviderIds": provider_ids(&meta),
+        "Taglines": [],
+        "Tags": [],
+        "LocationType": "FileSystem",
+        "ProductionLocations": [],
+        "RemoteTrailers": [],
+        "MediaSources": [],
+        "MediaStreams": [],
+        "SpecialFeatureCount": 0,
+        "LocalTrailerCount": 0,
+        "TrailerCount": 0,
+        "PlayAccess": "Full",
+        "CanDelete": false,
+        "CanDownload": true,
+        "IsFolder": is_series,
+        "IsMovie": is_movie,
+        "IsSeries": is_series,
+        "IsHD": is_hd,
+        "Etag": format!("{}-{}", it.id, it.mtime),
+        "ServerId": server_id(),
+        "Container": container,
+        "SortName": it.title.clone(),
+        "ImageBlurHashes": {},
+        "MediaSourceCount": 1,
+        "PartCount": 1,
+    });
+    if let Some(overview) = meta.get("overview").and_then(serde_json::Value::as_str)
+        && !overview.is_empty()
+    {
+        value["Overview"] = json!(overview);
+    }
+    if item_image_url(it, "Primary").is_some() {
+        value["ImageTags"] = json!({ "Primary": "primary" });
+        value["PrimaryImageAspectRatio"] = json!(2.0 / 3.0);
+    }
+    if item_image_url(it, "Backdrop").is_some() {
+        value["BackdropImageTags"] = json!(["backdrop"]);
+    }
+    value
 }
 
 #[derive(Deserialize, Default)]
 struct ItemsQuery {
     #[serde(rename = "ParentId")]
-    _parent_id: Option<String>,
+    parent_id: Option<String>,
     #[serde(rename = "Recursive")]
     _recursive: Option<String>,
     #[serde(rename = "IncludeItemTypes")]
@@ -514,12 +884,41 @@ async fn items_list(
     headers: axum::http::HeaderMap,
     Query(q): Query<ItemsQuery>,
 ) -> Json<serde_json::Value> {
-    let language = audio::display_language(&s, &headers).await;
+    items_response(&s, &headers, q).await
+}
+
+async fn user_items(
+    State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
+    Path(_user): Path<String>,
+    Query(q): Query<ItemsQuery>,
+) -> Json<serde_json::Value> {
+    items_response(&s, &headers, q).await
+}
+
+async fn items_response(
+    s: &JellyfinState,
+    headers: &axum::http::HeaderMap,
+    q: ItemsQuery,
+) -> Json<serde_json::Value> {
+    let language = audio::display_language(s, headers).await;
     let mut items = load_items(&s.pool).await;
+    if let Some(parent) = q.parent_id.as_deref() {
+        let parent = parent.to_ascii_lowercase();
+        match parent.as_str() {
+            "movie" | "movies" => items.retain(|it| it.kind == "Movie"),
+            "series" | "tvshows" => items.retain(|it| it.kind == "Series"),
+            "anime" => items.retain(|it| it.kind == "Anime"),
+            _ => {}
+        }
+    }
     // filter by include types
     if let Some(types) = &q.include_item_types {
         let wanted: Vec<String> = types.split(',').map(|x| x.trim().to_lowercase()).collect();
-        items.retain(|it| wanted.contains(&jf_type(&it.kind).to_lowercase()));
+        items.retain(|it| {
+            wanted.contains(&jf_type(&it.kind).to_lowercase())
+                || wanted.contains(&it.kind.to_lowercase())
+        });
     }
     if let Some(term) = &q.search_term {
         let t = term.to_lowercase();
@@ -632,8 +1031,8 @@ async fn items_counts(State(s): State<JellyfinState>) -> Json<serde_json::Value>
         "MovieCount": movie,
         "SeriesCount": series,
         "EpisodeCount": episode,
-        "MusicCount": music,
-        "TotalCount": movie + series + episode + music,
+        "SongCount": music,
+        "ItemCount": movie + series + episode + music,
     }))
 }
 
@@ -641,7 +1040,7 @@ async fn local_trailers(
     State(_s): State<JellyfinState>,
     Path(_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    Json(json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 }))
+    Json(json!([]))
 }
 
 async fn theme_media(
@@ -651,7 +1050,7 @@ async fn theme_media(
     Json(json!({
         "ThemeVideosResult": { "Items": [], "TotalRecordCount": 0, "StartIndex": 0 },
         "ThemeSongsResult": { "Items": [], "TotalRecordCount": 0, "StartIndex": 0 },
-        "ThemeSoundsResult": { "Items": [], "TotalRecordCount": 0, "StartIndex": 0 },
+        "SoundtrackSongsResult": { "Items": [], "TotalRecordCount": 0, "StartIndex": 0 },
     }))
 }
 
@@ -664,13 +1063,83 @@ async fn item_by_id(
     headers: axum::http::HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    let language = audio::display_language(&s, &headers).await;
+    item_response(&s, &headers, &id).await
+}
+
+async fn user_item_by_id(
+    State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
+    Path((_user, id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    item_response(&s, &headers, &id).await
+}
+
+async fn item_response(
+    s: &JellyfinState,
+    headers: &axum::http::HeaderMap,
+    id: &str,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let language = audio::display_language(s, headers).await;
     let items = load_items(&s.pool).await;
     if let Some(it) = items.into_iter().find(|x| x.id == id) {
-        Ok(Json(item_json(&it, &language)))
-    } else {
-        Err(StatusCode::NOT_FOUND)
+        return Ok(Json(item_json(&it, &language)));
     }
+    if let Some(pool) = &s.pool
+        && let Ok(Some(row)) = sqlx::query(
+            "SELECT id, series_id, season, episode, title, path FROM episodes WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+    {
+        let episode_id: String = row.get("id");
+        let series_id: String = row.get("series_id");
+        let season: i64 = row.get("season");
+        let episode: i64 = row.get("episode");
+        let title: String = row.get("title");
+        let path: String = row.get("path");
+        return Ok(Json(episode_json(
+            &series_id,
+            &episode_id,
+            season,
+            episode,
+            &title,
+            &path,
+        )));
+    }
+    Err(StatusCode::NOT_FOUND)
+}
+
+async fn find_playable_item(pool: &Option<SqlitePool>, id: &str) -> Option<DbItem> {
+    let items = load_items(pool).await;
+    if let Some(item) = items.into_iter().find(|item| item.id == id) {
+        return Some(item);
+    }
+    let pool = pool.as_ref()?;
+    let row = sqlx::query("SELECT id, title, path FROM episodes WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()?;
+    let path: String = row.get("path");
+    let meta = std::fs::metadata(&path).ok();
+    let size = meta.as_ref().map(|meta| meta.len() as i64).unwrap_or(0);
+    let mtime = meta
+        .and_then(|meta| meta.modified().ok())
+        .map(chrono::DateTime::<chrono::Utc>::from)
+        .map(|date| date.to_rfc3339())
+        .unwrap_or_default();
+    Some(DbItem {
+        id: id.to_string(),
+        kind: "Episode".to_string(),
+        title: row.get("title"),
+        year: None,
+        path,
+        size,
+        mtime,
+        metadata_json: None,
+    })
 }
 
 async fn item_download(State(s): State<JellyfinState>, Path(id): Path<String>) -> Response {
@@ -1028,17 +1497,92 @@ async fn show_seasons(
         .iter()
         .map(|r| {
             let season: i64 = r.get("season");
+            let season_id = format!("{id}-s{season}");
+            let name = format!("Season {season}");
             json!({
-                "Id": format!("{id}-s{season}"),
-                "Name": format!("Season {season}"),
+                "Id": season_id,
+                "Name": name,
                 "Type": "Season",
                 "IndexNumber": season,
                 "SeriesId": id,
+                "ServerId": server_id(),
+                "IsFolder": true,
+                "IsMovie": false,
+                "IsSeries": false,
+                "IsHD": false,
+                "ImageTags": {},
+                "BackdropImageTags": [],
+                "UserData": empty_user_data(&season_id),
+                "Genres": [],
+                "GenreItems": [],
+                "Studios": [],
+                "People": [],
+                "ProviderIds": {},
+                "Taglines": [],
+                "Tags": [],
+                "LocationType": "FileSystem",
+                "MediaSources": [],
+                "MediaStreams": [],
+                "PlayAccess": "Full",
+                "CanDelete": false,
+                "CanDownload": false,
+                "Etag": season_id,
+                "SortName": name,
+                "ImageBlurHashes": {},
             })
         })
         .collect();
     let total = items.len();
     Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
+}
+
+fn episode_json(
+    series_id: &str,
+    episode_id: &str,
+    season: i64,
+    episode: i64,
+    title: &str,
+    path: &str,
+) -> serde_json::Value {
+    json!({
+        "Id": episode_id,
+        "Name": title,
+        "Type": "Episode",
+        "IndexNumber": episode,
+        "ParentIndexNumber": season,
+        "SeriesId": series_id,
+        "SeasonId": format!("{series_id}-s{season}"),
+        "SeasonName": format!("Season {season}"),
+        "Path": path,
+        "MediaType": "Video",
+        "ServerId": server_id(),
+        "RunTimeTicks": 0,
+        "IsFolder": false,
+        "IsMovie": false,
+        "IsSeries": false,
+        "IsHD": false,
+        "ImageTags": {},
+        "BackdropImageTags": [],
+        "UserData": empty_user_data(episode_id),
+        "Genres": [],
+        "GenreItems": [],
+        "Studios": [],
+        "People": [],
+        "ProviderIds": {},
+        "Taglines": [],
+        "Tags": [],
+        "LocationType": "FileSystem",
+        "MediaSources": [],
+        "MediaStreams": [],
+        "PlayAccess": "Full",
+        "CanDelete": false,
+        "CanDownload": true,
+        "Etag": episode_id,
+        "SortName": title,
+        "ImageBlurHashes": {},
+        "MediaSourceCount": 1,
+        "PartCount": 1,
+    })
 }
 
 async fn show_episodes(
@@ -1047,6 +1591,12 @@ async fn show_episodes(
     q: Query<std::collections::HashMap<String, String>>,
 ) -> Json<serde_json::Value> {
     let season_filter: Option<i64> = q.get("season").and_then(|value| value.parse().ok());
+    let season_id_filter: Option<i64> = q
+        .get("seasonId")
+        .or_else(|| q.get("SeasonId"))
+        .and_then(|value| value.rsplit("-s").next())
+        .and_then(|value| value.parse().ok());
+    let season_filter = season_filter.or(season_id_filter);
     let rows = match &s.pool {
         Some(pool) => sqlx::query(
             "SELECT id, season, episode, title, path FROM episodes WHERE series_id = ? ORDER BY season, episode",
@@ -1066,16 +1616,7 @@ async fn show_episodes(
             let episode: i64 = r.get("episode");
             let title: String = r.get("title");
             let path: String = r.get("path");
-            json!({
-                "Id": episode_id,
-                "Name": title,
-                "Type": "Episode",
-                "IndexNumber": episode,
-                "ParentIndexNumber": season,
-                "SeriesId": id,
-                "Path": path,
-                "MediaType": "Video",
-            })
+            episode_json(&id, &episode_id, season, episode, &title, &path)
         })
         .collect();
     let total = items.len();
@@ -1277,11 +1818,26 @@ async fn media_folders(State(s): State<JellyfinState>) -> Json<serde_json::Value
                 "Music" => "music",
                 _ => "mixed",
             };
+            let id = kind.to_ascii_lowercase();
             json!({
-                "Id": kind.to_ascii_lowercase(),
+                "Id": id,
                 "Name": kind,
                 "Type": "CollectionFolder",
                 "CollectionType": collection,
+                "IsFolder": true,
+                "ImageTags": {},
+                "BackdropImageTags": [],
+                "UserData": empty_user_data(&id),
+                "Genres": [],
+                "Studios": [],
+                "People": [],
+                "ProviderIds": {},
+                "MediaSources": [],
+                "MediaStreams": [],
+                "PlayAccess": "Full",
+                "CanDelete": false,
+                "CanDownload": false,
+                "ServerId": server_id(),
             })
         })
         .collect();
@@ -1289,33 +1845,32 @@ async fn media_folders(State(s): State<JellyfinState>) -> Json<serde_json::Value
     Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
 }
 
-async fn user_items(
-    State(s): State<JellyfinState>,
-    headers: axum::http::HeaderMap,
-    Path(_user): Path<String>,
-) -> Json<serde_json::Value> {
-    let language = audio::display_language(&s, &headers).await;
-    let items = load_items(&s.pool).await;
-    let total = items.len();
-    let items: Vec<serde_json::Value> = items
-        .iter()
-        .map(|item| item_json(item, &language))
-        .collect();
-    Json(json!({ "Items": items, "TotalRecordCount": total, "StartIndex": 0 }))
-}
-
 async fn item_image(
-    State(_s): State<JellyfinState>,
-    Path((_id, _image_type)): Path<(String, String)>,
+    State(s): State<JellyfinState>,
+    Path((id, image_type)): Path<(String, String)>,
 ) -> Response {
-    png_response()
+    item_image_response(&s, &id, &image_type).await
 }
 
 async fn item_image_indexed(
-    State(_s): State<JellyfinState>,
-    Path((_id, _image_type, _index)): Path<(String, String, String)>,
+    State(s): State<JellyfinState>,
+    Path((id, image_type, _index)): Path<(String, String, String)>,
 ) -> Response {
-    png_response()
+    item_image_response(&s, &id, &image_type).await
+}
+
+async fn item_image_response(s: &JellyfinState, id: &str, image_type: &str) -> Response {
+    let items = load_items(&s.pool).await;
+    let Some(item) = items.iter().find(|item| item.id == id) else {
+        return png_response();
+    };
+    let Some(url) = item_image_url(item, image_type) else {
+        return png_response();
+    };
+    match crate::api::library::fetch_image(&url).await {
+        Ok(response) => response,
+        Err(_) => png_response(),
+    }
 }
 
 fn png_response() -> Response {
@@ -1335,10 +1890,6 @@ fn png_response() -> Response {
         .into_response()
 }
 
-fn find_item<'a>(items: &'a [DbItem], id: &str) -> Option<&'a DbItem> {
-    items.iter().find(|x| x.id == id)
-}
-
 #[derive(Deserialize, Default)]
 struct PlaybackInfoRequest {
     #[serde(rename = "DeviceProfile", default)]
@@ -1351,8 +1902,9 @@ async fn playback_info(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    let items = load_items(&s.pool).await;
-    let it = find_item(&items, &id).ok_or(StatusCode::NOT_FOUND)?;
+    let it = find_playable_item(&s.pool, &id)
+        .await
+        .ok_or(StatusCode::NOT_FOUND)?;
 
     let req: PlaybackInfoRequest = if body.is_empty() {
         PlaybackInfoRequest::default()
@@ -1362,7 +1914,7 @@ async fn playback_info(
 
     let psid = play_session_id(&id);
     let preferred = preferred_audio_language(&s, &headers).await;
-    let files = sources::files(s.pool.as_ref(), it).await;
+    let files = sources::files(s.pool.as_ref(), &it).await;
     let infos = tokio::task::spawn_blocking(move || sources::streams(files, &preferred))
         .await
         .unwrap_or_default();
@@ -1376,13 +1928,12 @@ async fn playback_info(
                 audio_codec_of(&path),
                 req.device_profile.as_ref(),
             );
-            sources::json(it, info, mode == Mode::Direct, &psid)
+            sources::json(&it, info, mode == Mode::Direct, &psid)
         })
         .collect();
     Ok(Json(json!({
         "MediaSources": list,
         "PlaySessionId": psid,
-        "ErrorCode": "NoError",
     })))
 }
 
@@ -1445,14 +1996,20 @@ async fn stream_file(
         }
         return streaming::serve_file(&path, range.as_deref()).await;
     }
-    let items = load_items(pool).await;
-    match find_item(&items, id) {
+    match find_playable_item(pool, id).await {
         Some(item) => {
-            let path = sources::resolve(pool.as_ref(), item, media_source).await;
+            let path = sources::resolve(pool.as_ref(), &item, media_source).await;
             streaming::serve_file(&path, range.as_deref()).await
         }
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+fn header_range(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
 }
 
 fn synthetic_playlist(id: &str) -> Response {
@@ -1545,11 +2102,10 @@ async fn video_master(
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let items = load_items(&s.pool).await;
-    let Some(item) = find_item(&items, &id) else {
+    let Some(item) = find_playable_item(&s.pool, &id).await else {
         return synthetic_playlist(&id);
     };
-    let path = sources::resolve(s.pool.as_ref(), item, media_source_param(&q)).await;
+    let path = sources::resolve(s.pool.as_ref(), &item, media_source_param(&q)).await;
     if !path.exists() {
         return synthetic_playlist(&id);
     }
@@ -1569,8 +2125,16 @@ async fn video_master(
 async fn video_segment(
     State(s): State<JellyfinState>,
     Path((id, segment)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(container) = segment.strip_prefix("stream.") {
+        let path = match find_playable_item(&s.pool, &id).await {
+            Some(item) => sources::resolve(s.pool.as_ref(), &item, media_source_param(&q)).await,
+            None => std::path::PathBuf::from(format!("/missing/{id}.{container}")),
+        };
+        return streaming::serve_file(&path, header_range(&headers).as_deref()).await;
+    }
     if segment.contains("..") || segment.contains('/') || segment.contains('\\') {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1616,8 +2180,6 @@ async fn sessions_list(State(s): State<JellyfinState>) -> Json<serde_json::Value
                 .map(|session| {
                     json!({
                         "Id": session.play_session_id,
-                        "PlaySessionId": session.play_session_id,
-                        "ItemId": session.item_id,
                         "UserId": session.user_id,
                         "NowPlayingItem": { "Id": session.item_id },
                         "PlayState": { "PositionTicks": 0, "IsPaused": false },
@@ -1681,7 +2243,21 @@ async fn user_resume_items(
     headers: axum::http::HeaderMap,
     Path(_user): Path<String>,
 ) -> Json<serde_json::Value> {
-    let language = audio::display_language(&s, &headers).await;
+    resume_items_response(&s, &headers).await
+}
+
+async fn user_resume_all(
+    State(s): State<JellyfinState>,
+    headers: axum::http::HeaderMap,
+) -> Json<serde_json::Value> {
+    resume_items_response(&s, &headers).await
+}
+
+async fn resume_items_response(
+    s: &JellyfinState,
+    headers: &axum::http::HeaderMap,
+) -> Json<serde_json::Value> {
+    let language = audio::display_language(s, headers).await;
     let rows = match &s.pool {
         Some(pool) => sqlx::query(
             "SELECT m.id, m.kind, m.title, m.year, m.path, m.size, m.mtime, m.metadata_json
@@ -1821,6 +2397,7 @@ async fn user_data_get(
 ) -> Json<serde_json::Value> {
     let _ = s;
     Json(json!({
+        "Key": id,
         "ItemId": id,
         "Played": false,
         "PlaybackPositionTicks": 0,
@@ -1836,6 +2413,7 @@ async fn user_data_post(
 ) -> Json<serde_json::Value> {
     let _ = s;
     Json(json!({
+        "Key": id,
         "ItemId": id,
         "Played": false,
         "PlaybackPositionTicks": 0,

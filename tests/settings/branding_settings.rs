@@ -186,7 +186,6 @@ async fn round_trips_through_the_api_and_jellyfin_system_info() {
     )
     .await;
     assert_eq!(branding["LoginDisclaimer"], "Staff only");
-    assert_eq!(branding["ServerSlogan"], "Watch anywhere");
 
     // An empty server_name reverts to the default; the UI sends this to "unset" it.
     let cleared = json(app.clone().oneshot(save("", "", "")).await.unwrap()).await;

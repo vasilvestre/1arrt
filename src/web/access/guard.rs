@@ -44,11 +44,10 @@ fn basic_exempt(path: &str, jellyfin_too: bool) -> bool {
     if jellyfin_too {
         return false;
     }
-    // Jellyfin routes are PascalCase (/Items, /System, ...) plus /socket and /emby.
+    // Jellyfin routes are PascalCase (/Items, /System, ...) plus lowercase
+    // aliases such as /users/public, /socket and /emby.
     let seg = path.trim_start_matches('/').split('/').next().unwrap_or("");
-    seg.starts_with(|c: char| c.is_ascii_uppercase())
-        || seg.eq_ignore_ascii_case("socket")
-        || seg.eq_ignore_ascii_case("emby")
+    seg.starts_with(|c: char| c.is_ascii_uppercase()) || crate::web::is_jellyfin_root(seg)
 }
 
 async fn basic_ok(p: &Parsed, headers: &HeaderMap) -> bool {
@@ -128,12 +127,20 @@ pub async fn middleware(State(a): State<Arc<Access>>, mut req: Request, next: Ne
     if !local && !guest_request {
         let ip = ip.expect("non-local has an ip");
         if !p.allow.is_empty() && !p.allow.iter().any(|n| n.contains(&ip)) {
+            tracing::warn!(
+                client = %ip, method = %req.method(), path = %req.uri().path(),
+                "access denied: IP not in allow-list"
+            );
             return (StatusCode::FORBIDDEN, "IP not allowed").into_response();
         }
         if p.basic.is_some()
             && !basic_exempt(req.uri().path(), p.basic_jellyfin)
             && !basic_ok(&p, req.headers()).await
         {
+            tracing::warn!(
+                client = %ip, method = %req.method(), path = %req.uri().path(),
+                "access denied: basic auth missing or invalid"
+            );
             let mut r = (StatusCode::UNAUTHORIZED, "authentication required").into_response();
             r.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
@@ -159,6 +166,7 @@ mod tests {
     #[test]
     fn jellyfin_paths_skip_basic() {
         assert!(basic_exempt("/Items", false));
+        assert!(basic_exempt("/users/public", false));
         assert!(!basic_exempt("/Items", true));
         assert!(!basic_exempt("/api/v1/items", false));
         assert!(basic_exempt("/healthz", true));
