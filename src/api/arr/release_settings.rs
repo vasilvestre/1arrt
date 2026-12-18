@@ -623,15 +623,7 @@ pub async fn run_due_trash_sources(pool: &SqlitePool) {
         let url: String = row.get("url");
         let interval: i64 = row.get("interval_minutes");
         let last_run: Option<String> = row.try_get("last_run").ok();
-        let due = match last_run {
-            Some(lr) => chrono::DateTime::parse_from_rfc3339(&lr)
-                .map(|dt| {
-                    (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_minutes() >= interval
-                })
-                .unwrap_or(true),
-            None => true,
-        };
-        if !due {
+        if !crate::domain::schedule::due(last_run.as_deref(), interval * 60, chrono::Utc::now()) {
             continue;
         }
         if fetch_and_apply(pool, &url).await.is_ok() {
@@ -1249,15 +1241,7 @@ pub async fn run_due_rss_sync(pool: &SqlitePool) {
         };
     let interval: i64 = row.get("interval_minutes");
     let last_run: Option<String> = row.try_get("last_run").ok();
-    let due = match last_run {
-        Some(value) => chrono::DateTime::parse_from_rfc3339(&value)
-            .map(|dt| {
-                (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_minutes() >= interval
-            })
-            .unwrap_or(true),
-        None => true,
-    };
-    if due {
+    if crate::domain::schedule::due(last_run.as_deref(), interval * 60, chrono::Utc::now()) {
         run_rss_sync(pool).await;
     }
 }

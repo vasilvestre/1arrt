@@ -635,15 +635,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
                     let kind: String = row.get("kind");
                     let interval: i64 = row.get("interval_seconds");
                     let last_run: Option<String> = row.try_get("last_run").ok();
-                    let due = match last_run {
-                        Some(lr) => chrono::DateTime::parse_from_rfc3339(&lr)
-                            .map(|dt| {
-                                (now - dt.with_timezone(&chrono::Utc)).num_seconds() >= interval
-                            })
-                            .unwrap_or(true),
-                        None => true,
-                    };
-                    if !due {
+                    if !crate::domain::schedule::due(last_run.as_deref(), interval, now) {
                         continue;
                     }
                     if kind == "scan" {

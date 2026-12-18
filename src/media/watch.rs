@@ -22,15 +22,7 @@ pub async fn run_due(pool: &SqlitePool, cfg: &Config) {
         return;
     }
     let last_run: Option<String> = row.try_get("last_run").ok();
-    let due = match last_run {
-        Some(value) => chrono::DateTime::parse_from_rfc3339(&value)
-            .map(|dt| {
-                (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_seconds() >= interval
-            })
-            .unwrap_or(true),
-        None => true,
-    };
-    if !due {
+    if !crate::domain::schedule::due(last_run.as_deref(), interval, chrono::Utc::now()) {
         return;
     }
     let _ = crate::media::scan::run(pool, cfg, false).await;
